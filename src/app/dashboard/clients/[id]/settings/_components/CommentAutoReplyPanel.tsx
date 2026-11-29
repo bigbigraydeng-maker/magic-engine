@@ -323,8 +323,8 @@ export function CommentAutoReplyPanel({ clientId }: Props) {
     try {
       const res = await fetch(`/api/clients/${clientId}/comment-autoreply-config`)
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const { config, tour_catalog_published } = (await res.json()) as { config: Config; tour_catalog_published?: boolean | null }
-      setState({ phase: 'ready', config, catalogPublished: tour_catalog_published ?? null })
+      const { config, has_published_catalog } = (await res.json()) as { config: Config; has_published_catalog?: boolean | null }
+      setState({ phase: 'ready', config, catalogPublished: has_published_catalog ?? null })
       setDraft({ ...DEFAULT_DRAFT, ...config })
     } catch (err) {
       setState({ phase: 'error', message: err instanceof Error ? err.message : String(err) })

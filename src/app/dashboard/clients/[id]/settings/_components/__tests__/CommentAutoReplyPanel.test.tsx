@@ -48,7 +48,7 @@ function mockApi(
     if (init?.method === 'PATCH') {
       return { ok: true, status: 200, json: async () => ({ config: JSON.parse(String(init.body)) as Record<string, unknown> }) }
     }
-    return { ok: true, status: 200, json: async () => ({ config, tour_catalog_published: catalogPublished }) }
+    return { ok: true, status: 200, json: async () => ({ config, has_published_catalog: catalogPublished }) }
   })
   vi.stubGlobal('fetch', fetchMock)
   return fetchMock

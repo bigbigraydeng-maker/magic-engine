@@ -76,7 +76,7 @@ export async function GET(
   const config = data
     ? { ...data, auto_answer_mode: parseAutoAnswerMode(data.auto_answer_mode) }
     : { client_id: clientId, ...DEFAULTS }
-  return NextResponse.json({ config, tour_catalog_published: await catalogPublished(clientId) })
+  return NextResponse.json({ config, has_published_catalog: await catalogPublished(clientId) })
 }
 
 function bool(v: unknown, fallback: boolean): boolean {

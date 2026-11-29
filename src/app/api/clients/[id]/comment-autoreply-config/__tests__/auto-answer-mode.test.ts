@@ -114,15 +114,15 @@ describe('GET', () => {
   })
 
   it('says whether the client has a published catalog to answer from', async () => {
-    expect((await (await get()).json()).tour_catalog_published).toBe(true)
+    expect((await (await get()).json()).has_published_catalog).toBe(true)
     catalog = { rows: [], error: null }
-    expect((await (await get()).json()).tour_catalog_published).toBe(false)
+    expect((await (await get()).json()).has_published_catalog).toBe(false)
   })
 
   it('says nothing (null) when the catalog could not be read, rather than "no catalog"', async () => {
     catalog = { rows: [], error: { message: 'read failed' } }
     const body = await (await get()).json()
-    expect(body.tour_catalog_published).toBeNull()
+    expect(body.has_published_catalog).toBeNull()
     expect(body.config.auto_answer_mode).toBe('off')
   })
 })
