@@ -2,11 +2,12 @@
 id: 2026-11-30-academy-l3-anonymized-real-ad-cases
 title: Magic Academy 第 3 课（广告）加 3 页真实投放案例，PM 定「匿名」：客户名隐去、数字保留、不放后台截图
 status: done
-owner: claude
+owner: agent
 decided_on: 2026-11-30
 source: session:6310fdee
+verify_how: 已完成的一次性工作，看 done_ref 指向的成品在不在即可
 done_on: 2026-11-30
-done_ref: artifact:https://claude.ai/artifact/TDsvcnPhaubbQ2XQwFc11X
+done_ref: url:https://claude.ai/artifact/TDsvcnPhaubbQ2XQwFc11X
 ---
 PM 11-30 要把我们真实投放的案例数据放进课里，回「匿名」。
 

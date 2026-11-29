@@ -5,6 +5,7 @@ status: done
 owner: agent
 decided_on: 2026-11-30
 source: session:6b17cbaa
+verify_how: 已完成的一次性工作，看 done_ref 指向的成品在不在即可
 done_on: 2026-11-30
 done_ref: doc:docs/ledger/evidence/2026-11-30-mac-local-worktree-cleanup--removed-list.md
 ---
