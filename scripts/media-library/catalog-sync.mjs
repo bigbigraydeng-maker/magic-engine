@@ -18,18 +18,24 @@ export function projectJob(root,job){
     channels_suggested:m.channels_suggested??[],parent_file_path:m.parent_file_path??null,
     generation:m.generation??null,automation_job_id:job.id};
 }
+// A bare file dropped without a sidecar gets a provisional receipt. When the
+// same file is later classified, that provisional receipt must never block or
+// downgrade the classified catalogue record.
+const provisional=x=>x.scope==='unclassified'&&x.source==='unknown';
 export function mergeCatalog(existing,incoming){
-  const assets=[...existing.assets];let added=0,updated=0;
-  for(const next of incoming){
+  const assets=[...existing.assets];let added=0,updated=0,skipped=0;
+  const ordered=[...incoming.filter(x=>!provisional(x)),...incoming.filter(provisional)];
+  for(const next of ordered){
     const index=assets.findIndex(x=>x.relative_path===next.relative_path);
     if(index<0){assets.push(next);added++;continue;}
     const old=assets[index];
+    if(provisional(next)&&!provisional(old)&&old.sha256===next.sha256){skipped++;continue;}
     if(old.sha256!==next.sha256||old.scope!==next.scope||old.company!==next.company)throw new Error('Catalogue ownership/content conflict');
     // Keep reviewed rights, source identity, usage history and production flags.
     assets[index]={...old,tags:next.tags??old.tags,tagging_status:next.tagging_status,tagging_evidence:next.tagging_evidence,
       automation_job_id:next.automation_job_id};updated++;
   }
-  return {catalog:{...existing,assets},added,updated};
+  return {catalog:{...existing,assets},added,updated,skipped};
 }
 export function syncCatalog(root,state){
   const catalogFile=join(root,'99_Catalog','inventory.json'),lock=catalogFile+'.sync-lock';
