@@ -128,23 +128,44 @@ describe('tourFactLines', () => {
     })
     expect(lines).toContain('Included: English-speaking tour guide')
     expect(lines).toContain('Not included: Travel insurance')
-    // "Hundred" now reads as money talk ("two hundred each"), so this place name
-    // is left out too. Losing a highlight is the accepted price of never saying
-    // a spelled-out amount in public.
-    expect(lines).not.toContain('Highlight: Grand Canal cruise and the Hundred Flower Garden')
-    expect(lines.join('\n')).not.toMatch(/fees/)
+    // Place names with "Grand" / "Hundred" and the plain fact "Entrance fees"
+    // are itinerary facts, not money talk: only an amount is.
+    expect(lines).toContain('Highlight: Grand Canal cruise and the Hundred Flower Garden')
+    expect(lines).toContain('Highlight: Entrance fees and meals as specified in the itinerary')
     expect(lines.join('\n')).not.toMatch(/2,699|800/)
+  })
+
+  it.each([
+    'Included: Entrance fees',
+    'Included: Admission fees per itinerary',
+    'Not included: China visa fee (if required)',
+    'Not included: Tips for the driver',
+    'Highlight: Zhangjiajie Grand Canyon glass bridge',
+    'Highlight: Bezeklik Thousand Buddha Caves',
+    'Highlight: Tea in a thousand-year-old water town',
+    'Highlight: A thousand-year-old temple',
+  ])('keeps %j: an inclusion fact or a place name, not an amount', (line) => {
+    const [label, value] = line.split(': ')
+    const over = label === 'Included' ? { inclusions: [value] } : label === 'Not included' ? { exclusions: [value] } : { highlights: [value] }
+    const lines = tourFactLines({ ...LOOP, inclusions: [], exclusions: [], highlights: [], ...over })
+    expect(lines).toContain(line)
   })
 
   it.each([
     'Not included: Gratuities approx 15 a day',
     'Not included: Single room 950 extra',
-    'Included: Entrance fees',
-    'Not included: Tips for the driver',
+  ])('%j stays a fact here; its number keeps it out of public replies (privateOnlyLine)', (line) => {
+    const lines = tourFactLines({ ...LOOP, inclusions: [], exclusions: [line.split(': ')[1]], highlights: [] })
+    expect(lines).toContain(line)
+  })
+
+  it.each([
     'Included: 20 euros of vouchers',
     'Not included: About fifty pounds of spending',
-    'Included: Save on a second traveller',
     'Highlight: Two thousand steps to the summit',
+    'Not included: About three grand all up',
+    'Not included: A hundred each for the show',
+    'Not included: 15 hundred for the upgrade',
     'Not included: 900 NZ airport levy',
     'Not included: 900NZD levy',
     'Not included: 120 AU visa',
@@ -207,8 +228,15 @@ describe('talksMoney: full-width signs and offer words', () => {
     expect(talksMoney(text)).toBe(false)
   })
 
-  it('"Grand" as a word in a place name reads as money talk too: the accepted price of catching "two grand"', () => {
-    expect(talksMoney('Grand Canal cruise')).toBe(true)
+  it.each(['Grand Canal cruise', 'Thousand Island Lake', 'Hundred Flower Garden', 'Entrance fees', 'Tips for the driver'])(
+    '%j is an itinerary fact, not money talk',
+    (text) => {
+      expect(talksMoney(text)).toBe(false)
+    },
+  )
+
+  it.each(['two grand', 'Three thousand all up', 'a hundred each', '2 grand', 'a couple of hundred'])('%j is a spelled-out amount', (text) => {
+    expect(talksMoney(text)).toBe(true)
   })
 
   it('the two price highlights are not offered to the model as facts, and a draft that says them is thrown away', () => {

@@ -146,17 +146,29 @@ function durationAgrees(haystack: string, tour: PublishedTourFact): boolean {
 const MONEY_SHAPE = /[$€£¥%元费价折]|特惠|早鸟|\b(?:NZD|AUD|USD|CNY|RMB|NZ|AU)\s*\d|\d\s*(?:NZD?|AUD?)\b|\b(?:NZD|AUD|USD|CNY|RMB)\b/i
 /**
  * Price talk without a currency sign: "2,699 per person", "supplement 800",
- * "950 extra", "gratuities", "half price", "two thousand".
- * Deliberately wide: a line wrongly taken for money is only left out of a
+ * "half price", "twin share".
+ * Wide on price words, but not on words that are ordinary inclusion facts
+ * ("fees", "tips", "extra"): a line wrongly taken for money is left out of a
  * reply, while money that slips through is said in public under the client's
- * name. ("Hundred", "thousand" and "grand" do drop the odd place name.)
+ * name. Spelled-out amounts are matched by SPELLED_AMOUNT below.
  */
-const PRICE_WORDS = /\b(?:dollars?|bucks|cents?|euros?|pounds?|yuan|price[sd]?|pricing|cost(?:s|ing)?|fees?|fares?\s+from|per\s+person|pp|p\.p\.|twin\s+share|supplements?|surcharges?|extra|discount(?:s|ed)?|sav(?:e|es|ed|ing|ings)|deposit|payment|tips?|gratuit\w*|cheap(?:er|est)?|expensive|half\s+price|free\s+of\s+charge|refund(?:s|able)?|hundred|thousand|grand|\d\s*k)\b/i
+const PRICE_WORDS = /\b(?:dollars?|bucks|cents?|euros?|pounds?|yuan|price[sd]?|pricing|cost(?:s|ing)?|fares?\s+from|per\s+person|pp|p\.p\.|twin\s+share|supplements?|surcharges?|discount(?:s|ed)?|deposit|payment|cheap(?:er|est)?|expensive|half\s+price|free\s+of\s+charge|refund(?:s|able)?|\d\s*k)\b/i
+
+/**
+ * An amount written out: "two thousand", "a hundred", "three grand", "15 hundred".
+ * The bare words are NOT money talk: "Grand Canyon", "Thousand Buddha Caves" and
+ * "thousand-year-old" are itinerary facts customers ask about. Words such as
+ * "fees", "tips" or "extra" are not here either ("Entrance fees" is the most
+ * common inclusion line): an amount needs a number, and any Included / Not
+ * included / Highlight line with a digit is kept out of public replies by
+ * privateOnlyLine in comment-auto-answer.ts.
+ */
+const SPELLED_AMOUNT = /\b(?:(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|couple\s+of|few|several|\d[\d.,]*)\s+(?:hundred|thousand|grand)|a\s+(?:hundred|thousand)(?![-\s]year))\b/i
 
 /** Full-width signs and digits ("￥2999", "＄2999") are folded to their plain form first. */
 export function talksMoney(text: string): boolean {
   const plain = text.normalize('NFKC')
-  return MONEY_SHAPE.test(plain) || PRICE_WORDS.test(plain)
+  return MONEY_SHAPE.test(plain) || PRICE_WORDS.test(plain) || SPELLED_AMOUNT.test(plain)
 }
 
 /**

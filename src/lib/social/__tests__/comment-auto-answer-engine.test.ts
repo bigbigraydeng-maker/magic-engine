@@ -717,11 +717,23 @@ describe('money never reaches a public reply (live)', () => {
     exclusions: ['Gratuities approx 15 a day', 'Single room 950 extra', 'Visa for 2 entries', 'Travel insurance'],
   }
 
-  it('the two charge lines are not even offered to the model as facts', () => {
+  it('the two charge lines stay facts a customer may ask about; picked, they are said in the private message only', async () => {
     const lines = tourFactLines(WITH_CHARGES)
-    expect(lines).not.toContain('Not included: Gratuities approx 15 a day')
-    expect(lines).not.toContain('Not included: Single room 950 extra')
+    expect(lines).toContain('Not included: Gratuities approx 15 a day')
+    expect(lines).toContain('Not included: Single room 950 extra')
     expect(lines).toContain('Not included: Visa for 2 entries')
+
+    withCatalog(WITH_CHARGES)
+    modelPicks([
+      lineNo('Not included: Gratuities approx 15 a day', WITH_CHARGES),
+      lineNo('Not included: Single room 950 extra', WITH_CHARGES),
+      lineNo('Not included: Travel insurance', WITH_CHARGES),
+    ])
+    await run('live', 'What is not covered?', classified('question'))
+
+    expect(publicTexts()).toEqual(['Hi Sam, thanks for asking. Not included: Travel insurance.'])
+    expect(privateTexts()).toHaveLength(1)
+    expect(privateTexts()[0]).toContain('Not included: Gratuities approx 15 a day; Single room 950 extra; Travel insurance.')
   })
 
   it('an "included / not included" line with a number goes to the private message only', async () => {
