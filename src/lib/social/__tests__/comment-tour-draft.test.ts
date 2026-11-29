@@ -127,8 +127,48 @@ describe('tourFactLines', () => {
     })
     expect(lines).toContain('Included: English-speaking tour guide')
     expect(lines).toContain('Not included: Travel insurance')
-    expect(lines).toContain('Highlight: Grand Canal cruise and the Hundred Flower Garden')
+    // "Hundred" now reads as money talk ("two hundred each"), so this place name
+    // is left out too. Losing a highlight is the accepted price of never saying
+    // a spelled-out amount in public.
+    expect(lines).not.toContain('Highlight: Grand Canal cruise and the Hundred Flower Garden')
+    expect(lines.join('\n')).not.toMatch(/fees/)
     expect(lines.join('\n')).not.toMatch(/2,699|800/)
+  })
+
+  it.each([
+    'Not included: Gratuities approx 15 a day',
+    'Not included: Single room 950 extra',
+    'Included: Entrance fees',
+    'Not included: Tips for the driver',
+    'Included: 20 euros of vouchers',
+    'Not included: About fifty pounds of spending',
+    'Included: Save on a second traveller',
+    'Highlight: Two thousand steps to the summit',
+    'Not included: 900 NZ airport levy',
+    'Not included: 900NZD levy',
+    'Not included: 120 AU visa',
+    'Included: 门票费',
+    'Not included: 自费项目 200元',
+    'Included: 团价含早餐',
+    'Not included: 300 yuan',
+  ])('treats %j as money talk and leaves it out of the facts', (line) => {
+    const [label, value] = line.split(': ')
+    const over = label === 'Included' ? { inclusions: [value] } : label === 'Not included' ? { exclusions: [value] } : { highlights: [value] }
+    const lines = tourFactLines({ ...LOOP, inclusions: [], exclusions: [], highlights: [], ...over })
+    expect(lines).not.toContain(line)
+  })
+
+  it('keeps ordinary lines that only look a little like the new money words', () => {
+    const lines = tourFactLines({
+      ...LOOP,
+      inclusions: ['Extraordinary views from the hotel', 'Auckland airport transfers', 'Tipping point lookout walk'],
+      exclusions: [],
+      highlights: ['Safe and comfortable coaches'],
+    })
+    expect(lines).toContain('Included: Extraordinary views from the hotel')
+    expect(lines).toContain('Included: Auckland airport transfers')
+    expect(lines).toContain('Included: Tipping point lookout walk')
+    expect(lines).toContain('Highlight: Safe and comfortable coaches')
   })
 })
 

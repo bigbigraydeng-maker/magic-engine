@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { PublishedTourFact } from '@/lib/tour-catalog/publish-contract'
 import type { CommentCategory } from '../comment-classifier'
-import { routeComment } from '../comment-routing'
+import { routeComment, type CommentIntent } from '../comment-routing'
 import { talksMoney } from '../comment-tour-draft'
 import {
   answerDm,
@@ -17,10 +17,14 @@ import {
   handoffReason,
   intendedPublicText,
   isAutoAnswerMode,
+  isEmptyPlan,
+  MAX_DMS_PER_24H,
+  MIN_CONFIDENCE,
   parseAutoAnswerMode,
   planAutoAnswer,
   pleaseMessageUsLine,
   priceDmFor,
+  privateOnlyLine,
   sentPrivateMessageLine,
   ungroundedDigits,
   type CatalogDraft,
@@ -57,13 +61,23 @@ const DRAFT: CatalogDraft = {
 
 const CTX = { clientName: 'Example Travel', siteUrl: 'https://example.test', authorFirstName: 'Sam' }
 
-/** A plan for one comment, routed by the real keyword router. */
-function plan(message: string, category: CommentCategory, over: Partial<PlanInput> = {}) {
+type DecisionOver = Partial<PlanInput['decision']>
+
+/** A plan for one top-level comment, routed by the real keyword router. The classifier is sure and says "not their own booking". */
+function plan(message: string, category: CommentCategory, over: Partial<PlanInput> = {}, decision: DecisionOver = {}) {
   const intent = routeComment({ category, comment_text: message }).intent
   return planAutoAnswer({
-    decision: { category, confidence: 0.9, publicReply: category === 'praise' ? 'thanks-template' : null, needsHuman: category !== 'praise' },
+    decision: {
+      category,
+      confidence: 0.9,
+      publicReply: category === 'praise' ? 'thanks-template' : null,
+      needsHuman: category !== 'praise',
+      ownBookingIssue: false,
+      ...decision,
+    },
     intent,
     ctx: CTX,
+    isReply: false,
     hasTourCatalog: true,
     tour: null,
     draft: null,
@@ -75,7 +89,7 @@ function plan(message: string, category: CommentCategory, over: Partial<PlanInpu
 }
 
 const GENERIC_DM = 'Hi Sam, thanks for your comment on our page. If you would like tour details, dates or prices, just reply here and tell us which tour you are interested in.'
-/** After a private message that carries the answer (a price). */
+/** After a private message that carries the answer (a price, catalog facts). */
 const SENT_LINE = 'Thanks for asking, Sam — we have sent you a private message with the details.'
 /** After the generic private message: nothing is promised about its content. */
 const SENT_PLAIN = 'Thanks for asking, Sam — we have sent you a private message.'
@@ -104,22 +118,37 @@ describe('mode', () => {
     process.env.SOCIAL_COMMENT_AUTO_ANSWER_KILL = 'true'
     expect(effectiveAutoAnswerMode('live')).toBe('live')
   })
+
+  it('the limits are the ones the settings page tells the operator about', () => {
+    expect(MAX_DMS_PER_24H).toBe(40)
+    expect(MIN_CONFIDENCE).toBe(0.7)
+  })
 })
 
-describe('never answered by the machine', () => {
-  // English and CJK wording straight from comment-routing.ts.
+describe('never answered by the machine: wording', () => {
+  // English and CJK wording from comment-routing.ts, including the phrases that
+  // use price words or none of the older keywords.
   const HUMAN_ONLY: Array<[string, CommentCategory, string]> = [
     ['I want a refund', 'question', 'refund'],
     ['Can I get my money back?', 'question', 'refund'],
     ['I need to cancel my booking', 'other', 'refund'],
+    ['Can I cancel?', 'question', 'refund'],
+    ['My tour got canceled', 'other', 'refund'],
     ['我要退款', 'question', 'refund'],
     ['可以退团吗', 'question', 'refund'],
     ['取消订单', 'other', 'refund'],
+    ['能退吗', 'question', 'refund'],
     ['Can I change my booking to April?', 'question', 'booking_change'],
+    ['Can I change the date of my booking?', 'question', 'booking_change'],
     ['I need to reschedule', 'question', 'booking_change'],
+    ['postpone', 'other', 'booking_change'],
     ['可以改期吗', 'question', 'booking_change'],
+    ['可以改日期吗', 'question', 'booking_change'],
+    ['我想延期', 'question', 'booking_change'],
     ['想换团', 'other', 'booking_change'],
     ['This is a scam', 'other', 'complaint'],
+    ['Why was I charged twice for my deposit?', 'question', 'complaint'],
+    ['I was overcharged, please explain', 'question', 'complaint'],
     ['Terrible service, no reply for weeks', 'praise', 'complaint'],
     ['Very disappointed with this trip', 'question', 'complaint'],
     ['我要投诉', 'other', 'complaint'],
@@ -136,29 +165,68 @@ describe('never answered by the machine', () => {
     const result = plan(message, category, { tour: tour(), draft: DRAFT })
     expect(result).toMatchObject({ rule: 'handoff', handoff: reason, dm: null, publicAfterDm: null, publicNoDm: null })
     expect(intendedPublicText(result)).toBeNull()
+    expect(isEmptyPlan(result)).toBe(true)
   })
 
   it('the classifier calling it a complaint is enough on its own, whatever intent the caller passes', () => {
     // The router already maps this category to the complaint intent; this is the
     // second lock for a caller that worked the intent out some other way.
     for (const intent of ['greeting', 'praise', 'faq_visa', 'price', 'unknown'] as const) {
-      expect(handoffReason('complaint', 0.9, intent)).toBe('complaint')
+      expect(handoffReason('complaint', 0.9, intent, false)).toBe('complaint')
       const result = planAutoAnswer({
-        decision: { category: 'complaint', confidence: 0.9, publicReply: 'sorry-template', needsHuman: true },
-        intent, ctx: CTX, hasTourCatalog: true, tour: tour(), draft: DRAFT,
+        decision: { category: 'complaint', confidence: 0.9, publicReply: 'sorry-template', needsHuman: true, ownBookingIssue: false },
+        intent, ctx: CTX, isReply: false, hasTourCatalog: true, tour: tour(), draft: DRAFT,
         allowDm: true, allowPublicPraise: true, allowPublicQuestion: true,
       })
       expect(result).toMatchObject({ rule: 'handoff', dm: null, publicAfterDm: null, publicNoDm: null })
     }
   })
+})
 
-  it('spam and an unsure classifier are handed off too', () => {
-    expect(handoffReason('spam', 0.9, 'unknown')).toBe('spam')
-    expect(handoffReason('other', 0, 'unknown')).toBe('classifier_unsure')
-    expect(handoffReason('other', Number.NaN, 'greeting')).toBe('classifier_unsure')
-    expect(handoffReason(null, 0.9, 'unknown')).toBe('classifier_unsure')
-    expect(handoffReason('other', 0.6, 'unknown')).toBeNull()
-    expect(handoffReason('question', 0, 'unknown')).toBeNull()
+describe('never answered by the machine: what the classifier says', () => {
+  const ANSWERABLE: Array<[string, CommentCategory]> = [
+    ['How much is this tour?', 'question'],
+    ['Are they guided?', 'question'],
+    ['What a wonderful day out', 'praise'],
+    ['wow', 'other'],
+  ]
+
+  it.each(ANSWERABLE)('%j: the writer\'s own booking problem is handed off, keywords or not', (message, category) => {
+    const result = plan(message, category, { tour: tour(), draft: DRAFT }, { ownBookingIssue: true })
+    expect(result).toMatchObject({ rule: 'handoff', handoff: 'own_booking_issue', dm: null, publicAfterDm: null, publicNoDm: null })
+  })
+
+  it.each(ANSWERABLE)('%j: a classifier that did not say whether it is their own booking is not trusted', (message, category) => {
+    for (const missing of [undefined, null] as const) {
+      const result = plan(message, category, { tour: tour(), draft: DRAFT }, { ownBookingIssue: missing })
+      expect(result).toMatchObject({ rule: 'handoff', handoff: 'classifier_unsure', dm: null, publicAfterDm: null, publicNoDm: null })
+    }
+  })
+
+  it('only an explicit "no" lets a comment through', () => {
+    expect(handoffReason('question', 0.95, 'unknown', false)).toBeNull()
+    expect(handoffReason('question', 0.95, 'unknown', true)).toBe('own_booking_issue')
+    expect(handoffReason('question', 0.95, 'unknown', null)).toBe('classifier_unsure')
+    expect(handoffReason('question', 0.95, 'unknown', undefined)).toBe('classifier_unsure')
+  })
+
+  it.each(ANSWERABLE)('%j: under 0.7 confidence nothing is answered, whatever the category', (message, category) => {
+    for (const confidence of [0, 0.3, 0.69, Number.NaN]) {
+      const result = plan(message, category, { tour: tour(), draft: DRAFT }, { confidence })
+      expect(result).toMatchObject({ rule: 'handoff', handoff: 'classifier_unsure' })
+    }
+    for (const confidence of [0.7, 0.85, 1]) {
+      expect(plan(message, category, { tour: tour(), draft: DRAFT }, { confidence }).rule).not.toBe('handoff')
+    }
+  })
+
+  it('spam, a missing category and an unknown category are handed off', () => {
+    const intents: CommentIntent[] = ['unknown', 'greeting', 'price']
+    for (const intent of intents) {
+      expect(handoffReason('spam', 0.9, intent, false)).toBe('spam')
+      expect(handoffReason(null, 0.9, intent, false)).toBe('classifier_unsure')
+      expect(handoffReason('weird', 0.9, intent, false)).toBe('classifier_unsure')
+    }
   })
 })
 
@@ -203,12 +271,21 @@ describe('price questions', () => {
     expect(leftover).toBe('Hi, thanks for asking about . Price: . Single supplement: . If you have any other questions, just reply here.')
   })
 
+  const override = [{ departOn: '2027-04-10', displayDate: '10 April 2027', status: 'open' as const, priceTextOverride: 'NZD $2,300 per person' }]
   it.each([
     ['the post names no single tour', { tour: null }],
     ['the tour has no published price', { tour: tour({ displayPriceText: null }) }],
     ['the published price is blank', { tour: tour({ displayPriceText: '  ' }) }],
-    ['a departure is priced differently from the tour', { tour: tour({ departures: [{ departOn: '2027-04-10', displayDate: '10 April 2027', status: 'open' as const, priceTextOverride: 'NZD $2,300 per person' }] }) }],
+    ['a departure is priced differently from the tour', { tour: tour({ departures: override }) }],
     ['the published price carries a link', { tour: tour({ displayPriceText: 'see www.example.test' }) }],
+    ['the published price carries a bare domain', { tour: tour({ displayPriceText: 'NZD $2,000, book at example.co.nz' }) }],
+    ['the published price has a line break in it', { tour: tour({ displayPriceText: 'NZD $2,000 per person\nCall now for a secret deal' }) }],
+    ['the published price carries a phone number', { tour: tour({ displayPriceText: 'NZD $2,000, ring 09 123 4567' }) }],
+    ['the published price carries an @', { tour: tour({ displayPriceText: 'NZD $2,000, ask sales@example.test' }) }],
+    ['the single supplement has a line break in it', { tour: tour({ singleSupplement: 'NZD $400\r\nor message us' }) }],
+    ['the single supplement carries a phone number', { tour: tour({ singleSupplement: 'call +64 21 555 0100' }) }],
+    ['the single supplement carries an @', { tour: tour({ singleSupplement: '@someone' }) }],
+    ['the single supplement carries a link', { tour: tour({ singleSupplement: 'https://example.test/single' }) }],
   ])('falls back to the generic message when %s', (_why, over) => {
     const result = plan('How much is it?', 'question', over)
     // The generic message carries no answer, so the public line does not say "with the details".
@@ -217,6 +294,12 @@ describe('price questions', () => {
       needsHumanAfterDm: true, needsHumanNoDm: true,
     })
     expect(result.dm).not.toMatch(/\d/)
+  })
+
+  it('a trailing line break or full stop on a plain price is tidied, not refused', () => {
+    const result = plan('How much is it?', 'question', { tour: tour({ displayPriceText: ' NZD $2,000 per person.\n', singleSupplement: 'NZD $400. ' }) })
+    expect(result.rule).toBe('price_from_catalog')
+    expect(result.dm).toContain('Price: NZD $2,000 per person. Single supplement: NZD $400. If you have')
   })
 
   it('a number the catalog does not contain forces the generic message', () => {
@@ -231,6 +314,7 @@ describe('price questions', () => {
   it('a number must be the whole number, not a piece of a published one', () => {
     expect(ungroundedDigits('Price: NZD $2,000. Single supplement: NZD $400.', tour())).toEqual([])
     expect(ungroundedDigits('Price: NZD $200.', tour())).toEqual(['200'])
+    expect(ungroundedDigits('Only 2 left at NZD $2,000.', tour())).toEqual(['2'])
     expect(ungroundedDigits('Price: NZD $２，０００.', tour())).toEqual([])
   })
 
@@ -283,6 +367,131 @@ describe('other questions', () => {
   })
 })
 
+describe('"included / not included" lines with a number in them stay out of public replies', () => {
+  // The reviewer's reproduction: two charges that sit in the catalog as "not included" lines.
+  const GRATUITIES = 'Not included: Gratuities approx 15 a day'
+  const SINGLE_ROOM = 'Not included: Single room 950 extra'
+
+  it('knows which lines are private-message only', () => {
+    expect(privateOnlyLine(GRATUITIES)).toBe(true)
+    expect(privateOnlyLine(SINGLE_ROOM)).toBe(true)
+    expect(privateOnlyLine('Included: 13 meals')).toBe(true)
+    expect(privateOnlyLine('Included: １３ meals')).toBe(true)
+    expect(privateOnlyLine('Included: English-speaking tour guide')).toBe(false)
+    // Lengths and dates are not charges; they stay public.
+    expect(privateOnlyLine('Duration: 10 Days')).toBe(false)
+    expect(privateOnlyLine('Departure date: 25 March 2027')).toBe(false)
+    expect(privateOnlyLine('Highlight: 3 nights by the lake')).toBe(false)
+  })
+
+  it('when every picked line is such a line: nothing of it is said in public, the private message carries it', () => {
+    const draft: CatalogDraft = {
+      reply: 'Hi Sam, thanks for asking. Not included: Gratuities approx 15 a day; Single room 950 extra.',
+      tourName: DRAFT.tourName,
+      evidence: [GRATUITIES, SINGLE_ROOM],
+    }
+    const result = plan('What is not covered?', 'question', { draft })
+    expect(result).toMatchObject({
+      rule: 'answer_from_catalog',
+      publicAfterDm: SENT_LINE,
+      publicNoDm: NO_DM,
+      needsHumanAfterDm: false,
+      needsHumanNoDm: true,
+      publicIsCatalogDraft: false,
+    })
+    for (const text of [result.publicAfterDm, result.publicNoDm]) {
+      expect(text).not.toMatch(/Gratuit|950|15|Single room|extra/i)
+    }
+    expect(result.dm).toContain('Not included: Gratuities approx 15 a day; Single room 950 extra.')
+  })
+
+  it('when some picked lines are such lines: the public reply keeps only the others', () => {
+    const draft: CatalogDraft = {
+      reply: 'Hi Sam, thanks for asking. Tour length: 10 Days. Included in this tour: English-speaking tour guide; 13 meals. Not included: Single room 950 extra; Travel insurance.',
+      tourName: DRAFT.tourName,
+      evidence: ['Duration: 10 Days', 'Included: English-speaking tour guide', 'Included: 13 meals', SINGLE_ROOM, 'Not included: Travel insurance'],
+    }
+    const result = plan('What is included?', 'question', { draft })
+    const publicText = 'Hi Sam, thanks for asking. Tour length: 10 Days. Included in this tour: English-speaking tour guide. Not included: Travel insurance.'
+    expect(result).toMatchObject({
+      rule: 'answer_from_catalog', publicAfterDm: publicText, publicNoDm: publicText, publicIsCatalogDraft: true,
+      needsHumanAfterDm: false,
+      // Without the private message the answer is incomplete.
+      needsHumanNoDm: true,
+    })
+    expect(result.dm).toContain('Included in this tour: English-speaking tour guide; 13 meals.')
+    expect(result.dm).toContain('Not included: Single room 950 extra; Travel insurance.')
+  })
+
+  it('a draft that still reads as money talk is not posted at all', () => {
+    const draft: CatalogDraft = { reply: 'Thanks for asking. Highlights include: a free of charge upgrade.', tourName: DRAFT.tourName, evidence: ['Highlight: a free of charge upgrade'] }
+    const result = plan('Any upgrades?', 'question', { draft })
+    expect(result.publicAfterDm).toBe(SENT_LINE)
+    expect(result.publicNoDm).toBe(NO_DM)
+  })
+})
+
+describe('a reply under another comment', () => {
+  const nested = (message: string, category: CommentCategory, over: Partial<PlanInput> = {}) =>
+    plan(message, category, { isReply: true, ...over })
+
+  it('never gets a private message, whatever it says', () => {
+    const cases: Array<[string, CommentCategory, Partial<PlanInput>]> = [
+      ['How much is this tour?', 'question', { tour: tour() }],
+      ['How much is this tour?', 'question', {}],
+      ['Are they guided?', 'question', { draft: DRAFT }],
+      ['Is it suitable for slow walkers?', 'question', {}],
+      ['Thank you so much!', 'praise', {}],
+      ['@Alex look at this', 'other', {}],
+      ['😍', 'other', {}],
+    ]
+    for (const [message, category, over] of cases) expect(nested(message, category, over).dm).toBeNull()
+  })
+
+  it('a question the catalog answers gets the public answer', () => {
+    expect(nested('Are they guided?', 'question', { draft: DRAFT })).toMatchObject({
+      rule: 'answer_from_catalog', dm: null, publicNoDm: DRAFT.reply, needsHumanNoDm: false, publicIsCatalogDraft: true,
+    })
+  })
+
+  it('a question it cannot answer in public gets "please send us a message" and still needs a person', () => {
+    for (const result of [
+      nested('Is it suitable for slow walkers?', 'question'),
+      nested('How much is this tour?', 'question', { tour: tour() }),
+      nested('How much is this tour?', 'praise', { tour: tour() }),
+    ]) {
+      expect(result).toMatchObject({ dm: null, publicNoDm: NO_DM, needsHumanNoDm: true, tourName: null })
+      expect(intendedPublicText(result)).toBe(NO_DM)
+      expect(result.publicNoDm).not.toMatch(/\d/)
+    }
+    expect(nested('How much is this tour?', 'question', { tour: tour() }).rule).toBe('price_generic')
+    expect(nested('Is it suitable for slow walkers?', 'question').rule).toBe('question_generic')
+  })
+
+  it('a catalog answer whose lines are all private-message only is not delivered, so it needs a person', () => {
+    const draft: CatalogDraft = { reply: 'x', tourName: DRAFT.tourName, evidence: ['Included: 13 meals'] }
+    expect(nested('How many meals?', 'question', { draft })).toMatchObject({ dm: null, publicNoDm: NO_DM, needsHumanNoDm: true })
+  })
+
+  it('anything that is not a question gets no action at all: no thanks for the thanks', () => {
+    for (const [message, category] of [['Thank you so much!', 'praise'], ['Lovely trip', 'praise'], ['@Alex look', 'other'], ['😍', 'other']] as const) {
+      const result = nested(message, category)
+      expect(result).toMatchObject({ rule: 'no_action', dm: null, publicAfterDm: null, publicNoDm: null, needsHumanAfterDm: false, needsHumanNoDm: false })
+      expect(isEmptyPlan(result)).toBe(true)
+    }
+  })
+
+  it('a refund or complaint under another comment is still handed off', () => {
+    expect(nested('I want a refund', 'question').rule).toBe('handoff')
+    expect(nested('This is a scam', 'other').rule).toBe('handoff')
+  })
+
+  it('the same comments at top level behave as before', () => {
+    expect(plan('Thank you so much!', 'praise')).toMatchObject({ rule: 'keep_public', dm: GENERIC_DM, publicAfterDm: 'thanks-template' })
+    expect(plan('😍', 'other')).toMatchObject({ rule: 'dm_only', dm: GENERIC_DM })
+  })
+})
+
 describe('praise and everything else', () => {
   it('praise keeps the thank-you it always got and gets the generic private message', () => {
     const result = plan('What a wonderful day out', 'praise')
@@ -300,7 +509,7 @@ describe('the client switches', () => {
   it('no private messages: the plan has none and uses the no-message wording', () => {
     const result = plan('How much is it?', 'question', { tour: tour(), allowDm: false })
     expect(result.dm).toBeNull()
-    expect(intendedPublicText(result)).toBe(result.publicNoDm)
+    expect(intendedPublicText(result)).toBe(NO_DM)
     expect(result.needsHumanNoDm).toBe(true)
   })
 
@@ -314,6 +523,11 @@ describe('the client switches', () => {
     expect(plan('Lovely trip', 'praise', { allowPublicPraise: false })).toMatchObject({ publicAfterDm: null, dm: GENERIC_DM })
     expect(plan('Lovely trip', 'praise', { allowPublicQuestion: false }).publicAfterDm).toBe('thanks-template')
     expect(plan('Are they guided?', 'question', { draft: DRAFT, allowPublicPraise: false }).publicAfterDm).toBe(DRAFT.reply)
+  })
+
+  it('everything switched off leaves nothing to send', () => {
+    expect(isEmptyPlan(plan('wow', 'other', { allowDm: false }))).toBe(true)
+    expect(isEmptyPlan(plan('wow', 'other'))).toBe(false)
   })
 })
 
@@ -343,7 +557,7 @@ describe('wording', () => {
     expect(result.dm).not.toMatch(/tour/i)
   })
 
-  it('our own strings carry no link, no emoji, no digit and no promise that someone will be in touch', () => {
+  it('our own strings carry no link, no emoji, no number and no promise that someone will be in touch', () => {
     const ours = [
       genericDm('Sam', true), genericDm(null, false),
       sentPrivateMessageLine('Sam', true), sentPrivateMessageLine('Sam', false), pleaseMessageUsLine('Sam'),
@@ -354,6 +568,12 @@ describe('wording', () => {
       expect(text).not.toMatch(/\p{Extended_Pictographic}/u)
       expect(text).not.toMatch(/\d/)
       expect(text).not.toMatch(/in touch|contact you|get back to you|shortly|soon|within/i)
+    }
+  })
+
+  it('the public lines we wrote are not themselves money talk under the wider detector', () => {
+    for (const text of [sentPrivateMessageLine('Sam', true), sentPrivateMessageLine(null, false), pleaseMessageUsLine('Sam'), pleaseMessageUsLine(null)]) {
+      expect(talksMoney(text)).toBe(false)
     }
   })
 
@@ -378,7 +598,12 @@ describe('row flags', () => {
   })
 
   it('replanning replaces the old markers instead of stacking them', () => {
-    const carried = ['not_greeting_or_faq', 'tour_draft', 'tour:Old Tour', 'auto_answer_dry_run']
+    const carried = ['not_greeting_or_faq', 'tour_draft', 'tour:Old Tour', 'auto_answer_dry_run', 'dm_cap_reached', 'dm_cap_unknown']
     expect(autoAnswerFlags(carried, 'live', { tourName: null, publicIsCatalogDraft: false })).toEqual(['not_greeting_or_faq', 'auto_answer'])
+  })
+
+  it('carries the reason a private message was held back', () => {
+    expect(autoAnswerFlags([], 'live', { tourName: null, publicIsCatalogDraft: false }, ['dm_cap_reached']))
+      .toEqual(['dm_cap_reached', 'auto_answer'])
   })
 })

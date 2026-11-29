@@ -23,6 +23,8 @@ export interface PageComment {
   createdAt: string
   /** True when this comment was written by the Page itself (skip — avoids reply loops). */
   isFromPage: boolean
+  /** The comment this one replies to. Null / absent for a top-level comment on the post. */
+  parentId?: string | null
 }
 
 interface RawComment {
@@ -30,6 +32,21 @@ interface RawComment {
   message?: string
   created_time?: string
   from?: { id?: string; name?: string }
+  parent?: { id?: string }
+}
+
+function toPageComment(raw: RawComment, postId: string, pageId: string): PageComment {
+  const fromId = raw.from?.id ?? null
+  return {
+    commentId: raw.id,
+    postId,
+    message: raw.message ?? '',
+    fromId,
+    fromName: raw.from?.name ?? null,
+    createdAt: raw.created_time ?? new Date().toISOString(),
+    isFromPage: fromId === pageId,
+    parentId: typeof raw.parent?.id === 'string' ? raw.parent.id : null,
+  }
 }
 
 /**
@@ -117,15 +134,21 @@ export function classifyCommentFetchError(rawBody: string): CommentFetchFailure 
  * makes Graph resolve it as a legacy singular status object and answer #12.
  *
  * `pageId` is used only to mark self-authored comments (isFromPage).
+ *
+ * `withParent` also asks for each comment's `parent`, which tells a reply
+ * under another comment from a top-level comment. It is asked for only by the
+ * callers that need it (the auto-answer modes), so every other read stays the
+ * request it has always been.
  */
 export async function fetchPostCommentsResult(
   postId: string,
   pageId: string,
   pageAccessToken: string,
   limit = 50,
+  options: { withParent?: boolean } = {},
 ): Promise<CommentFetchResult> {
   const params = new URLSearchParams({
-    fields: 'id,message,created_time,from',
+    fields: options.withParent ? 'id,message,created_time,from,parent' : 'id,message,created_time,from',
     // 'stream' returns ALL comments (top-level + nested replies + comments that
     // arrived via paid/boosted delivery), whereas the default 'toplevel' hides
     // most of them on a boosted post/Reel.
@@ -159,19 +182,7 @@ export async function fetchPostCommentsResult(
   }
 
   const json = (await res.json()) as { data?: RawComment[] }
-  const comments = (json.data ?? []).map((c) => {
-    const fromId = c.from?.id ?? null
-    return {
-      commentId: c.id,
-      postId,
-      message: c.message ?? '',
-      fromId,
-      fromName: c.from?.name ?? null,
-      createdAt: c.created_time ?? new Date().toISOString(),
-      isFromPage: fromId === pageId,
-    }
-  })
-  return { ok: true, comments }
+  return { ok: true, comments: (json.data ?? []).map((c) => toPageComment(c, postId, pageId)) }
 }
 
 /**
@@ -279,6 +290,42 @@ export async function sendPrivateReply(
   }
 
   return { ok: true }
+}
+
+/**
+ * The comment this comment replies to.
+ *   a string   it is a reply under that comment
+ *   null       it is a top-level comment on the post
+ *   undefined  we could not find out
+ *
+ * For a comment we no longer have the list row of (the backlog replay).
+ */
+export async function fetchCommentParentId(
+  commentId: string,
+  pageAccessToken: string,
+): Promise<string | null | undefined> {
+  const url = `${GRAPH_BASE}/${commentId}?fields=id,parent&access_token=${encodeURIComponent(pageAccessToken)}`
+  let res: Response
+  try {
+    res = await fetch(url)
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    console.error('[meta/comments] fetchCommentParentId error:', withoutToken(message, pageAccessToken))
+    return undefined
+  }
+  if (!res.ok) {
+    const body = await res.text().catch(() => '')
+    console.error('[meta/comments] fetchCommentParentId failed:', graphFailureSummary(res.status, body, pageAccessToken))
+    return undefined
+  }
+  try {
+    const json = (await res.json()) as RawComment & { error?: unknown }
+    // An answer that is not this comment (an error body, an empty object) tells us nothing.
+    if (json.error || typeof json.id !== 'string') return undefined
+    return typeof json.parent?.id === 'string' ? json.parent.id : null
+  } catch {
+    return undefined
+  }
 }
 
 /**

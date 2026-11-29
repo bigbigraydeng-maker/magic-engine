@@ -36,7 +36,7 @@ type AutoAnswerMode = 'off' | 'dry_run' | 'live'
 /** 「机器自己回留言」三档。文案给不懂技术的运营看，写的是做了之后会发生什么。 */
 const AUTO_ANSWER_CHOICES: ReadonlyArray<{ value: AutoAnswerMode; label: string; hint: string }> = [
   { value: 'off', label: '关', hint: '只自己回问候、夸奖和固定问答，其余留给人' },
-  { value: 'dry_run', label: '演练', hint: '算出会怎么回并记下来，不发出去' },
+  { value: 'dry_run', label: '演练', hint: '原来会自己回的照旧；新增的部分只算出来记下，不发出去' },
   { value: 'live', label: '开', hint: '自己回留言并给留言的人发一条私信；投诉、退款、改订单仍留给人' },
 ]
 
@@ -52,7 +52,7 @@ interface PostSummary {
 type PanelState =
   | { phase: 'loading' }
   | { phase: 'error'; message: string }
-  | { phase: 'ready'; config: Config }
+  | { phase: 'ready'; config: Config; catalogPublished: boolean | null }
 
 interface ProbeResult {
   token_resolved: boolean
@@ -115,15 +115,18 @@ const REPLAY_SKIP_LABEL: Record<string, string> = {
   too_old: '超过 7 天',
   page_already_replied: '主页已回过',
   reply_check_failed: '没法确认主页回没回过',
-  already_reviewed: '已有人看过',
-  not_classified: '还没分过类',
-  nothing_to_send: '私信和公开回复都关着，没东西可发',
+  plan_changed: '和演练时算的不一样，已跳过',
+  own_reply: '是我们自己发的回复',
+  parent_check_failed: '没法确认是不是回复别人的留言',
+  classifier_error: '机器没分出类',
+  nothing_to_send: '没有要发的内容',
   claimed_elsewhere: '别处正在处理',
   'handoff:complaint': '投诉，只留给人',
   'handoff:refund': '退款，只留给人',
   'handoff:booking_change': '改订单，只留给人',
+  'handoff:own_booking_issue': '说的是自己的订单或付款，只留给人',
   'handoff:spam': '垃圾留言',
-  'handoff:classifier_unsure': '机器没看懂，留给人',
+  'handoff:classifier_unsure': '机器拿不准，留给人',
   'handoff:plan_error': '没算出来，留给人',
 }
 
@@ -211,6 +214,65 @@ function ReplaySummary({ result }: { result: ReplayResult }) {
   )
 }
 
+const LIVE_SAVE_CONFIRM =
+  '打开后，除投诉、退款、改订单外的每条留言都会被自动回复，并收到一条私信（每天最多 40 条私信）。发出去的撤不回。确定打开吗？'
+
+/**
+ * 这次保存会不会让机器开始真发：从别的档改成「开」，或者档位本来就是「开」、这次把总开关打开。
+ * 已经在真发的客户改别的设置再保存，不再问一遍。
+ */
+function turnsLiveOn(saved: Config, draft: Config): boolean {
+  if (draft.auto_answer_mode !== 'live') return false
+  return saved.auto_answer_mode !== 'live' || (!saved.enabled && draft.enabled)
+}
+
+/** 「机器自己回留言」三选一，连同它下面的几行说明和「重算」按钮。 */
+function AutoAnswerModeControl({ clientId, value, savedMode, catalogPublished, disabled, onChange }: {
+  clientId: string
+  value: AutoAnswerMode
+  /** 已经存进库里的那一档。重算按钮只看它（演练或开才出现），不看页面上还没保存的选择。 */
+  savedMode: AutoAnswerMode | undefined
+  /** 这个客户有没有已发布的产品目录；读不到是 null，这时什么都不提示。 */
+  catalogPublished: boolean | null
+  disabled: boolean
+  onChange: (mode: AutoAnswerMode) => void
+}) {
+  const groupId = `auto-answer-mode-${clientId}`
+  const replayMode = savedMode === 'dry_run' || savedMode === 'live' ? savedMode : null
+  return (
+    <div role="radiogroup" aria-labelledby={groupId} className="mt-3 rounded-lg border border-slate-200 p-3">
+      <div id={groupId} className="text-sm font-bold text-slate-700">机器自己回留言</div>
+      <div className="mt-1 divide-y divide-slate-100">
+        {AUTO_ANSWER_CHOICES.map(choice => (
+          <label key={choice.value} className="flex cursor-pointer items-start gap-3 py-2">
+            <input
+              type="radio"
+              name={groupId}
+              value={choice.value}
+              checked={value === choice.value}
+              onChange={() => onChange(choice.value)}
+              disabled={disabled}
+              className="mt-0.5 h-4 w-4 flex-shrink-0 accent-cyan-600 disabled:opacity-50"
+            />
+            <span className="min-w-0">
+              <span className="block text-sm font-semibold text-slate-700">{choice.label}</span>
+              <span className="block text-xs text-slate-500">{choice.hint}</span>
+              {choice.value === 'live' && catalogPublished === false && (
+                <span className="mt-0.5 block text-xs font-semibold text-amber-700">
+                  这个客户没有已发布的产品目录，机器只会发通用的客气话，答不了具体问题。
+                </span>
+              )}
+            </span>
+          </label>
+        ))}
+      </div>
+      <p className="mt-1 text-xs text-slate-500">开档下，投诉、退款、改订单的留言仍然只留给人。</p>
+      <p className="text-xs text-slate-500">改档位后最长要等一小时（下一轮）才生效。</p>
+      {replayMode && <ReplayHeldComments clientId={clientId} mode={replayMode} />}
+    </div>
+  )
+}
+
 function Toggle({ label, hint, checked, onChange, disabled }: {
   label: string; hint?: string; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean
 }) {
@@ -260,8 +322,8 @@ export function CommentAutoReplyPanel({ clientId }: Props) {
     try {
       const res = await fetch(`/api/clients/${clientId}/comment-autoreply-config`)
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const { config } = (await res.json()) as { config: Config }
-      setState({ phase: 'ready', config })
+      const { config, tour_catalog_published } = (await res.json()) as { config: Config; tour_catalog_published?: boolean | null }
+      setState({ phase: 'ready', config, catalogPublished: tour_catalog_published ?? null })
       setDraft({ ...DEFAULT_DRAFT, ...config })
     } catch (err) {
       setState({ phase: 'error', message: err instanceof Error ? err.message : String(err) })
@@ -271,6 +333,8 @@ export function CommentAutoReplyPanel({ clientId }: Props) {
   useEffect(() => { void load() }, [load])
 
   const handleSave = async () => {
+    // 要开始真发之前先问一句；取消就什么都不存。
+    if (state.phase === 'ready' && turnsLiveOn(state.config, draft) && !window.confirm(LIVE_SAVE_CONFIRM)) return
     setSaving(true)
     setErrMsg(null)
     try {
@@ -284,7 +348,7 @@ export function CommentAutoReplyPanel({ clientId }: Props) {
         throw new Error(error)
       }
       const { config } = (await res.json()) as { config: Config }
-      setState({ phase: 'ready', config })
+      setState(prev => ({ phase: 'ready', config, catalogPublished: prev.phase === 'ready' ? prev.catalogPublished : null }))
       setDraft({ ...DEFAULT_DRAFT, ...config })
       setSavedAt(new Date().toLocaleTimeString('zh-CN'))
     } catch (err) {
@@ -314,10 +378,6 @@ export function CommentAutoReplyPanel({ clientId }: Props) {
   }
 
   const isDirty = JSON.stringify(draft) !== JSON.stringify({ ...DEFAULT_DRAFT, ...state.config })
-  // 重算按钮看的是已经存进库里的那一档，不是页面上还没保存的选择。
-  const savedMode = state.config.auto_answer_mode === 'dry_run' || state.config.auto_answer_mode === 'live'
-    ? state.config.auto_answer_mode
-    : null
   const set = <K extends keyof Config>(k: K, v: Config[K]) => setDraft(d => ({ ...d, [k]: v }))
 
   const runProbe = async () => {
@@ -475,34 +535,10 @@ export function CommentAutoReplyPanel({ clientId }: Props) {
       )}
 
       {/* Auto-answer mode */}
-      <div
-        role="radiogroup"
-        aria-labelledby={`auto-answer-mode-${clientId}`}
-        className="mt-3 rounded-lg border border-slate-200 p-3"
-      >
-        <div id={`auto-answer-mode-${clientId}`} className="text-sm font-bold text-slate-700">机器自己回留言</div>
-        <div className="mt-1 divide-y divide-slate-100">
-          {AUTO_ANSWER_CHOICES.map(choice => (
-            <label key={choice.value} className="flex cursor-pointer items-start gap-3 py-2">
-              <input
-                type="radio"
-                name={`auto-answer-mode-${clientId}`}
-                value={choice.value}
-                checked={draft.auto_answer_mode === choice.value}
-                onChange={() => set('auto_answer_mode', choice.value)}
-                disabled={saving}
-                className="mt-0.5 h-4 w-4 flex-shrink-0 accent-cyan-600 disabled:opacity-50"
-              />
-              <span className="min-w-0">
-                <span className="block text-sm font-semibold text-slate-700">{choice.label}</span>
-                <span className="block text-xs text-slate-500">{choice.hint}</span>
-              </span>
-            </label>
-          ))}
-        </div>
-        <p className="mt-1 text-xs text-slate-500">开档下，投诉、退款、改订单的留言仍然只留给人。</p>
-        {savedMode && <ReplayHeldComments clientId={clientId} mode={savedMode} />}
-      </div>
+      <AutoAnswerModeControl
+        clientId={clientId} value={draft.auto_answer_mode} savedMode={state.config.auto_answer_mode}
+        catalogPublished={state.catalogPublished} disabled={saving} onChange={v => set('auto_answer_mode', v)}
+      />
 
       {/* Category toggles */}
       <div className="mt-3 divide-y divide-slate-100 border-t border-slate-100">
@@ -510,7 +546,7 @@ export function CommentAutoReplyPanel({ clientId }: Props) {
         <Toggle label="回应提问评论" hint="只自动回问候和常见问答。问价、投诉、退款和夸赞交给人。垃圾评论自动隐藏。" checked={draft.auto_reply_question} onChange={v => set('auto_reply_question', v)} disabled={saving} />
         <Toggle label="回应负面评论" hint="只自动回问候和常见问答。问价、投诉、退款和夸赞交给人。垃圾评论自动隐藏。" checked={draft.auto_reply_complaint} onChange={v => set('auto_reply_complaint', v)} disabled={saving} />
         <Toggle label="自动隐藏垃圾评论" hint="默认关（保守）" checked={draft.auto_hide_spam} onChange={v => set('auto_hide_spam', v)} disabled={saving} />
-        <Toggle label="允许私信引导" hint="对有购买意向的评论发私信引导（Meta 7 天窗内）" checked={draft.private_reply_enabled} onChange={v => set('private_reply_enabled', v)} disabled={saving} />
+        <Toggle label="允许私信引导" hint="「机器自己回留言」是「关」时，不发任何私信。「演练」「开」档下，打开它才允许给每条留言的人发一条私信（留言 7 天内）。" checked={draft.private_reply_enabled} onChange={v => set('private_reply_enabled', v)} disabled={saving} />
       </div>
 
       {/* Numeric limits */}

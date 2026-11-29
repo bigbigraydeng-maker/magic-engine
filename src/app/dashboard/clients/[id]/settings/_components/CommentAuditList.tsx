@@ -45,6 +45,20 @@ const STATUS_LABEL: Record<string, string> = {
   pending: '待人工', skipped: '未处理', reverted: '已撤回', failed: '失败',
 }
 
+/**
+ * 演练行：机器只把打算怎么回记了下来，什么都没发。
+ * `showPublic` 为 false 时不重复显示公开回复（它已经作为可发的草稿显示在上面了）。
+ */
+function DryRunPlan({ item, showPublic }: { item: Engagement; showPublic: boolean }) {
+  return (
+    <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
+      <p className="text-xs font-bold text-slate-600">演练：机器打算这样回，还没发出去</p>
+      {showPublic && item.public_reply_text && <p className="mt-1">公开回复：{item.public_reply_text}</p>}
+      {item.private_reply_text && <p className="mt-1">私信：{item.private_reply_text}</p>}
+    </div>
+  )
+}
+
 export function CommentAuditList({ clientId }: Props) {
   const [items, setItems] = useState<Engagement[] | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -174,13 +188,7 @@ export function CommentAuditList({ clientId }: Props) {
               </div>
             )}
 
-            {isDryRun && (
-              <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
-                <p className="text-xs font-bold text-slate-600">演练：机器打算这样回，还没发出去</p>
-                {!isDraft && it.public_reply_text && <p className="mt-1">公开回复：{it.public_reply_text}</p>}
-                {it.private_reply_text && <p className="mt-1">私信：{it.private_reply_text}</p>}
-              </div>
-            )}
+            {isDryRun && <DryRunPlan item={it} showPublic={!isDraft} />}
 
             {!isDraft && !isDryRun && it.public_reply_text && (
               <p className="mt-1 rounded-lg bg-cyan-50 px-3 py-2 text-sm text-cyan-900">

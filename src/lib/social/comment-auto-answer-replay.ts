@@ -1,25 +1,41 @@
 /**
  * Backlog replay: re-plan comments that were left waiting (reply_status
- * 'pending', nothing sent) under the client's current auto-answer mode.
+ * 'pending', nothing sent, not yet reviewed by a person) under the client's
+ * current auto-answer mode.
  *
  *   off      refused
  *   dry_run  the intended texts are stored on each row and returned as a table;
- *            the post text may be read, nothing is written to Meta
+ *            Meta is only read (the post text, the comment's parent), never
+ *            written to
  *   live     only comments at most 7 days old (Meta's private-reply window);
  *            skipped when the Page has already replied or we cannot tell; each
  *            row is claimed before anything is sent, so calling twice sends once
  *
- * The stored classification is reused as it is: a replay never asks the
- * classifier again, so the table a dry run shows is what a live run would send.
- * Rows a person has already reviewed are left alone.
+ * Every row is classified again, exactly as the hourly run classifies a new
+ * comment, so the wording can differ between two replays of the same row. The
+ * person who approves a dry run approves the text they saw, so a live replay
+ * never sends different text unseen: when a row carries a stored dry-run plan
+ * and the public reply or private message worked out now is not the one stored,
+ * the row is skipped as `plan_changed` and stays with a person (run a dry run
+ * again to see the new text).
+ *
+ * A row the stored classification already called a complaint is never
+ * re-opened, whatever the classifier says this time.
  */
 
 import { supabaseAdmin } from '@/lib/supabase'
 import { authorizeConfiguredPage } from '@/lib/meta/page-sync-authorization'
-import { pageHasReplied } from '@/lib/meta/comments'
-import { decideByCategory, type CommentCategory, type CommentDecision } from './comment-classifier'
+import { fetchCommentParentId, pageHasReplied } from '@/lib/meta/comments'
+import { classifyComment, type CommentDecision } from './comment-classifier'
 import type { ReplyContext } from './comment-guardrails'
-import { effectiveAutoAnswerMode, type ActiveAutoAnswerMode, type AutoAnswerPlan } from './comment-auto-answer'
+import {
+  AUTO_ANSWER_DRY_RUN_FLAG,
+  effectiveAutoAnswerMode,
+  intendedPublicText,
+  isEmptyPlan,
+  type ActiveAutoAnswerMode,
+  type AutoAnswerPlan,
+} from './comment-auto-answer'
 import {
   prepareAutoAnswer,
   recordDryRun,
@@ -32,14 +48,15 @@ import {
   isKilled,
   isTourDraftKilled,
   loadClientContext,
+  ownReplyIds,
   recordFlywheel,
   seedFrom,
 } from './comment-autoreply-engine'
 
 export const REPLAY_MAX_DAYS = 30
 export const REPLAY_MAX_ROWS = 40
-/** Meta accepts a private reply only within 7 days of the comment. */
-const PRIVATE_REPLY_WINDOW_MS = 7 * 86_400_000
+/** Meta accepts a private reply only within 7 days of the comment; a live replay looks no further back. */
+export const REPLAY_LIVE_MAX_DAYS = 7
 const DAY_MS = 86_400_000
 
 export interface ReplayRow {
@@ -93,10 +110,10 @@ interface HeldRow {
   comment_text: string | null
   comment_created_at: string | null
   category: string | null
-  category_confidence: number | string | null
   needs_human: boolean
   guardrail_flags: string[] | null
-  reviewed_at: string | null
+  public_reply_text: string | null
+  private_reply_text: string | null
 }
 
 interface ReplayRun {
@@ -107,10 +124,12 @@ interface ReplayRun {
   switches: AnswerSwitches
   scratch: AnswerScratch
   now: number
+  /** Comment ids among the loaded rows that are our own public replies. */
+  ownReplies: ReadonlySet<string>
 }
 
 const HELD_COLUMNS =
-  'id, post_id, comment_id, author_name, comment_text, comment_created_at, category, category_confidence, needs_human, guardrail_flags, reviewed_at'
+  'id, post_id, comment_id, author_name, comment_text, comment_created_at, category, needs_human, guardrail_flags, public_reply_text, private_reply_text'
 
 function refuse(status: 400 | 409 | 502 | 503, error: string): ReplayResult {
   return { ok: false, status, error }
@@ -121,17 +140,22 @@ function clampInt(value: number | undefined, max: number): number {
   return Math.min(max, Math.max(1, Math.round(value)))
 }
 
-/** Rows that are waiting and to which nothing has been sent, newest comment first. */
-async function loadHeldRows(run: ReplayRun, days: number, limit: number): Promise<HeldRow[] | null> {
+/**
+ * Rows that are waiting, to which nothing has been sent and which no person
+ * has reviewed, newest comment first. Reviewed rows are left out in the query
+ * itself so they cannot fill the page of rows a call looks at.
+ */
+async function loadHeldRows(clientId: string, pageId: string, since: string, limit: number): Promise<HeldRow[] | null> {
   const { data, error } = await supabaseAdmin
     .from('social_comment_engagements')
     .select(HELD_COLUMNS)
-    .eq('client_id', run.clientId)
-    .eq('page_id', run.pageId)
+    .eq('client_id', clientId)
+    .eq('page_id', pageId)
     .eq('reply_status', 'pending')
     .is('public_reply_id', null)
     .eq('private_reply_sent', false)
-    .gte('comment_created_at', new Date(run.now - days * DAY_MS).toISOString())
+    .is('reviewed_at', null)
+    .gte('comment_created_at', since)
     .order('comment_created_at', { ascending: false })
     .limit(limit)
   if (error) {
@@ -141,24 +165,10 @@ async function loadHeldRows(run: ReplayRun, days: number, limit: number): Promis
   return (data ?? []) as HeldRow[]
 }
 
-const CATEGORIES: readonly CommentCategory[] = ['praise', 'question', 'complaint', 'spam', 'other']
-
-/** The decision the stored classification stands for, or null when the row was never classified. */
-function storedDecision(row: HeldRow, ctx: ReplyContext): CommentDecision | null {
-  const category = CATEGORIES.find((c) => c === row.category)
-  if (!category) return null
-  const confidence = Number(row.category_confidence)
-  return decideByCategory(
-    { category, confidence: Number.isFinite(confidence) ? confidence : 0, purchase_intent: row.needs_human, praise_reply: null },
-    ctx,
-    seedFrom(row.comment_id),
-  )
-}
-
-function withinPrivateReplyWindow(createdAt: string | null, now: number): boolean {
+function withinLiveWindow(createdAt: string | null, now: number): boolean {
   if (!createdAt) return false
   const at = new Date(createdAt).getTime()
-  return Number.isFinite(at) && now - at <= PRIVATE_REPLY_WINDOW_MS
+  return Number.isFinite(at) && now - at <= REPLAY_LIVE_MAX_DAYS * DAY_MS
 }
 
 function describe(row: HeldRow): ReplayRow {
@@ -197,6 +207,15 @@ async function claimHeldRow(rowId: string, clientId: string): Promise<boolean> {
   return Boolean(data)
 }
 
+/**
+ * True when the row holds a dry-run plan whose text is not what was worked out
+ * now. The person who approved the dry run approved the stored text.
+ */
+function differsFromStoredPlan(row: HeldRow, plan: AutoAnswerPlan): boolean {
+  if (!(row.guardrail_flags ?? []).includes(AUTO_ANSWER_DRY_RUN_FLAG)) return false
+  return (row.public_reply_text ?? null) !== intendedPublicText(plan) || (row.private_reply_text ?? null) !== plan.dm
+}
+
 async function sendOne(
   row: HeldRow,
   plan: AutoAnswerPlan,
@@ -204,13 +223,16 @@ async function sendOne(
   planned: ReplayRow,
   run: ReplayRun,
 ): Promise<ReplayRow> {
+  if (differsFromStoredPlan(row, plan)) return { ...planned, reason: 'plan_changed' }
+  // Stricter than the hourly run on purpose: these are old comments a person
+  // may have answered by hand, so "cannot tell" also means "do not send".
   const replied = await pageHasReplied(row.comment_id, run.pageId, run.scratch.pageToken)
   if (replied === true) return { ...planned, reason: 'page_already_replied' }
   if (replied === null) return { ...planned, reason: 'reply_check_failed' }
   if (!(await claimHeldRow(row.id, run.clientId))) return { ...planned, reason: 'claimed_elsewhere' }
 
   const target = { rowId: row.id, commentId: row.comment_id, pageId: run.pageId }
-  const sent = await sendPlanned(target, plan, recorded, run.scratch.pageToken)
+  const sent = await sendPlanned(target, plan, recorded, run.scratch)
   const landed = sent.publicReplyId !== null || sent.dmSent
   if (landed) {
     await recordFlywheel({ commentId: row.comment_id }, { client_id: run.clientId }, recorded, {
@@ -227,30 +249,45 @@ async function sendOne(
   }
 }
 
+/** Why this row is not even classified, or null. No model call and no Meta call is made for these. */
+function screen(row: HeldRow, run: ReplayRun): string | null {
+  if (run.ownReplies.has(row.comment_id)) return 'own_reply'
+  if (row.category === 'complaint') return 'handoff:complaint'
+  if (run.mode === 'live' && !withinLiveWindow(row.comment_created_at, run.now)) return 'too_old'
+  return null
+}
+
 async function replayOne(row: HeldRow, run: ReplayRun): Promise<ReplayRow> {
   const base = describe(row)
-  if (row.reviewed_at) return { ...base, reason: 'already_reviewed' }
-  const ctx: ReplyContext = { ...run.ctx, authorFirstName: firstName(row.author_name) }
-  const decision = storedDecision(row, ctx)
-  if (!decision) return { ...base, reason: 'not_classified' }
-  if (run.mode === 'live' && !withinPrivateReplyWindow(row.comment_created_at, run.now)) {
-    return { ...base, reason: 'too_old' }
-  }
+  const screened = screen(row, run)
+  if (screened !== null) return { ...base, reason: screened }
 
-  const comment = { postId: row.post_id, message: row.comment_text ?? '' }
-  const prepared = await prepareAutoAnswer(comment, decision, ctx, run.switches, run.scratch)
-  if (prepared.kind === 'handoff') return { ...base, intent: prepared.intent, reason: `handoff:${prepared.reason}` }
+  const ctx: ReplyContext = { ...run.ctx, authorFirstName: firstName(row.author_name) }
+  const message = row.comment_text ?? ''
+  let decision: CommentDecision
+  try {
+    decision = await classifyComment(message, ctx, seedFrom(row.comment_id))
+  } catch {
+    return { ...base, reason: 'classifier_error' }
+  }
+  const classified: ReplayRow = { ...base, category: decision.category }
+  if (decision.shouldHide) return { ...classified, reason: 'handoff:spam' }
+
+  const parentId = await fetchCommentParentId(row.comment_id, run.scratch.pageToken)
+  if (parentId === undefined) return { ...classified, reason: 'parent_check_failed' }
+
+  const subject = { postId: row.post_id, message, isReply: parentId !== null }
+  const prepared = await prepareAutoAnswer(subject, decision, ctx, run.switches, run.scratch)
+  if (prepared.kind === 'handoff') return { ...classified, intent: prepared.intent, reason: `handoff:${prepared.reason}` }
   const { plan } = prepared
-  const planned: ReplayRow = { ...base, intent: prepared.intent, tour_name: plan.tourName }
-  if (plan.dm === null && plan.publicNoDm === null) return { ...planned, reason: 'nothing_to_send' }
+  const planned: ReplayRow = { ...classified, intent: prepared.intent, tour_name: plan.tourName }
+  if (isEmptyPlan(plan)) return { ...planned, reason: 'nothing_to_send' }
 
   // What is already on the row stays as it is: the human queue does not move in a dry run.
   const recorded: CommentDecision = { ...decision, needsHuman: row.needs_human, guardrailFlags: row.guardrail_flags ?? [] }
-  if (run.mode === 'dry_run') {
-    const stored = await recordDryRun(row.id, plan, recorded)
-    return { ...planned, action: 'planned', reason: plan.rule, public_reply: stored.publicText, private_reply: stored.dmText }
-  }
-  return sendOne(row, plan, recorded, planned, run)
+  if (run.mode === 'live') return sendOne(row, plan, recorded, planned, run)
+  const stored = await recordDryRun(row.id, plan, recorded)
+  return { ...planned, action: 'planned', reason: plan.rule, public_reply: stored.publicText, private_reply: stored.dmText }
 }
 
 async function loadConfig(clientId: string): Promise<ReplayConfig | null> {
@@ -290,9 +327,25 @@ function summarise(mode: ActiveAutoAnswerMode, days: number, rows: ReplayRow[]):
   }
 }
 
+/** One row after another; a row that throws is reported and left as it is. */
+async function replayRows(held: HeldRow[], run: ReplayRun): Promise<ReplayRow[]> {
+  const rows: ReplayRow[] = []
+  for (const row of held) {
+    try {
+      rows.push(await replayOne(row, run))
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'unknown'
+      console.error('[auto-answer-replay] row failed; leaving it as it is:', message)
+      rows.push({ ...describe(row), action: 'failed', reason: 'error', error: message.slice(0, 200) })
+    }
+  }
+  return rows
+}
+
 /**
  * Re-plan this client's held comments. Sequential, at most REPLAY_MAX_ROWS rows
- * of the last `days` days (newest first). Never throws.
+ * of the last `days` days (newest first; never more than 7 days in live).
+ * Never throws.
  */
 export async function reprocessHeldComments(
   clientId: string,
@@ -308,6 +361,11 @@ export async function reprocessHeldComments(
   if (!auth.ok) return refuse(502, 'Could not resolve the Page token for this client')
 
   const now = Date.now()
+  const days = clampInt(opts.days, mode === 'live' ? REPLAY_LIVE_MAX_DAYS : REPLAY_MAX_DAYS)
+  const since = new Date(now - days * DAY_MS).toISOString()
+  const held = await loadHeldRows(clientId, config.fb_page_id, since, clampInt(opts.limit, REPLAY_MAX_ROWS))
+  if (held === null) return refuse(502, 'Could not read the held comments')
+
   const run: ReplayRun = {
     mode,
     clientId,
@@ -321,20 +379,7 @@ export async function reprocessHeldComments(
     },
     scratch: { clientId, pageToken: auth.pageToken, today: new Date(now).toISOString().slice(0, 10), posts: new Map() },
     now,
+    ownReplies: await ownReplyIds(clientId, held.map((r) => r.comment_id)),
   }
-  const days = clampInt(opts.days, REPLAY_MAX_DAYS)
-  const held = await loadHeldRows(run, days, clampInt(opts.limit, REPLAY_MAX_ROWS))
-  if (held === null) return refuse(502, 'Could not read the held comments')
-
-  const rows: ReplayRow[] = []
-  for (const row of held) {
-    try {
-      rows.push(await replayOne(row, run))
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'unknown'
-      console.error('[auto-answer-replay] row failed; leaving it as it is:', message)
-      rows.push({ ...describe(row), action: 'failed', reason: 'error', error: message.slice(0, 200) })
-    }
-  }
-  return summarise(mode, days, rows)
+  return summarise(mode, days, await replayRows(held, run))
 }

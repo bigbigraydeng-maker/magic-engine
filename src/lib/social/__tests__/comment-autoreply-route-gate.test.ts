@@ -27,6 +27,7 @@ vi.mock('@/lib/meta/comments', () => ({
   replyToComment: vi.fn(),
   sendPrivateReply: vi.fn(),
   hideComment: vi.fn(),
+  pageHasReplied: vi.fn(),
 }))
 vi.mock('../comment-classifier', () => ({ classifyComment: vi.fn() }))
 vi.mock('../comment-routing', async (importOriginal) => {
@@ -63,12 +64,15 @@ const config: CommentConfig = {
 interface DbResult {
   data: unknown
   error: { message: string } | null
+  /** Rows counted by a head/count read (the 24-hour private-message count). */
+  count?: number
 }
 
 interface Query {
   select: (...args: unknown[]) => Query
   eq: (...args: unknown[]) => Query
   in: (...args: unknown[]) => Query
+  gte: (...args: unknown[]) => Query
   insert: (row: unknown) => Query
   update: (row: unknown) => Query
   maybeSingle: () => Promise<DbResult>
@@ -88,6 +92,7 @@ function query(resolve: () => DbResult, onUpdate?: (row: unknown) => void, onIns
     select: () => q,
     eq: () => q,
     in: () => q,
+    gte: () => q,
     insert: (row) => {
       mode = 'insert'
       onInsert?.(row)
@@ -115,7 +120,7 @@ function installDb(): void {
       return rowQuery({ name: 'Example Travel', domain: 'example.test', meta_ad_account_id: null }) as never
     }
     if (table === 'social_comment_config') return rowQuery({ unreadable_post_ids: [] }) as never
-    if (table === 'social_comment_engagements') return query(() => ({ data: [], error: null }), (row) => engagementUpdates.push(row)) as never
+    if (table === 'social_comment_engagements') return query(() => ({ data: [], error: null, count: 0 }), (row) => engagementUpdates.push(row)) as never
     if (table === 'flywheel_actions') return query(() => ({ data: null, error: null }), undefined, (row) => flywheelInserts.push(row)) as never
     throw new Error(`unexpected table ${table}`)
   })
@@ -351,7 +356,8 @@ describe('comment auto-reply route gate', () => {
   })
 
   it('the same FAQ with auto-answer live gets one private message first, then the public reply', async () => {
-    const res = await run('Do I need a visa?', wouldSend(), { auto_answer_mode: 'live' })
+    // Live only answers when the classifier says this is not the writer's own booking problem.
+    const res = await run('Do I need a visa?', wouldSend({ ownBookingIssue: false }), { auto_answer_mode: 'live' })
     expect(hideComment).not.toHaveBeenCalled()
     expect(sendPrivateReply).toHaveBeenCalledTimes(1)
     expect(sendPrivateReply).toHaveBeenCalledWith(
@@ -367,6 +373,15 @@ describe('comment auto-reply route gate', () => {
     // Neither of the old templates is used once auto-answer is on.
     expect(sendPrivateReply).not.toHaveBeenCalledWith('comment-1', 'private-template', PAGE, 'page-token')
     expect(res).toMatchObject({ public_replies: 1, private_replies: 1, hidden: 0, failed: 0 })
+  })
+
+  it('the same FAQ in a dry run is handled exactly as with auto-answer off', async () => {
+    const res = await run('Do I need a visa?', wouldSend({ ownBookingIssue: false }), { auto_answer_mode: 'dry_run' })
+    expect(sendPrivateReply).not.toHaveBeenCalled()
+    expect(replyToComment).toHaveBeenCalledTimes(1)
+    expect(replyToComment).toHaveBeenCalledWith('comment-1', 'public-template', 'page-token')
+    expect(res).toMatchObject({ public_replies: 1, private_replies: 0, hidden: 0, failed: 0 })
+    expect(engagementUpdates[0]).toMatchObject({ reply_status: 'replied', guardrail_flags: [] })
   })
 })
 

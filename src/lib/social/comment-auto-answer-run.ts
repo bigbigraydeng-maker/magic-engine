@@ -22,20 +22,29 @@ import { draftTourAnswer, resolvePostTour } from './comment-tour-draft'
 import { loadSocialFactSource, type SocialFactSource } from './weekly-loop/fact-aliases'
 import {
   autoAnswerFlags,
+  DM_CAP_FLAG,
+  DM_CAP_UNKNOWN_FLAG,
   intendedPublicText,
   handoffReason,
+  MAX_DMS_PER_24H,
   planAutoAnswer,
   type AutoAnswerPlan,
   type CatalogDraft,
 } from './comment-auto-answer'
 
-/** Per-run memo: the catalog is read at most once per run, a post's text at most once per post. */
+/**
+ * Per-run memo: the catalog is read at most once per run, a post's text at
+ * most once per post, and the client's private-message count for the last 24
+ * hours once per run (messages sent during the run are then counted locally).
+ */
 export interface AnswerScratch {
   clientId: string
   pageToken: string
   today: string
   facts?: Promise<SocialFactSource>
   posts: Map<string, Promise<PostText | null>>
+  dmSentLast24h?: Promise<number | null>
+  dmSentThisRun?: number
 }
 
 /** The client's own switches, plus the catalog kill switch. */
@@ -45,6 +54,14 @@ export interface AnswerSwitches {
   allowPublicQuestion: boolean
   /** True stops every catalog-grounded answer (drafts and prices); the generic wording is used instead. */
   catalogKilled: boolean
+}
+
+/** The part of a comment the plan is made from. */
+export interface AnswerSubject {
+  postId: string
+  message: string
+  /** A reply under another comment, not a top-level comment on the post. */
+  isReply: boolean
 }
 
 export type PreparedAnswer =
@@ -68,7 +85,7 @@ function readPost(postId: string, scratch: AnswerScratch): Promise<PostText | nu
 
 /** What the catalog can say about this comment's post. Reads only; never a Meta write. */
 async function loadTourContext(
-  comment: { postId: string; message: string },
+  comment: AnswerSubject,
   decision: CommentDecision,
   intent: CommentIntent,
   ctx: ReplyContext,
@@ -104,7 +121,7 @@ async function loadTourContext(
  * the comment then stays with a person, as it did before auto-answer existed.
  */
 export async function prepareAutoAnswer(
-  comment: { postId: string; message: string },
+  comment: AnswerSubject,
   decision: CommentDecision,
   ctx: ReplyContext,
   switches: AnswerSwitches,
@@ -113,11 +130,11 @@ export async function prepareAutoAnswer(
   let intent: CommentIntent | null = null
   try {
     intent = routeComment({ category: decision.category, comment_text: comment.message }).intent
-    const handoff = handoffReason(decision.category, decision.confidence, intent)
+    const handoff = handoffReason(decision.category, decision.confidence, intent, decision.ownBookingIssue)
     if (handoff !== null) return { kind: 'handoff', reason: handoff, intent }
 
     const tourContext = await loadTourContext(comment, decision, intent, ctx, switches, scratch)
-    const plan = planAutoAnswer({ decision, intent, ctx, ...tourContext, ...switches })
+    const plan = planAutoAnswer({ decision, intent, ctx, isReply: comment.isReply, ...tourContext, ...switches })
     if (plan.rule === 'handoff') return { kind: 'handoff', reason: plan.handoff ?? 'handoff', intent }
     return { kind: 'plan', plan, intent }
   } catch (err) {
@@ -126,12 +143,19 @@ export async function prepareAutoAnswer(
   }
 }
 
-async function writeRow(rowId: string, patch: Record<string, unknown>): Promise<void> {
-  const save = () =>
-    supabaseAdmin
+/**
+ * Update one comment row. `onlyUnsent` restricts the write to a row that is
+ * still waiting and has no public reply on record: a stored plan must never
+ * turn a row that was answered in the meantime back into an unsent one.
+ */
+async function writeRow(rowId: string, patch: Record<string, unknown>, onlyUnsent = false): Promise<void> {
+  const save = () => {
+    const update = supabaseAdmin
       .from('social_comment_engagements')
       .update({ ...patch, updated_at: new Date().toISOString() })
       .eq('id', rowId)
+    return onlyUnsent ? update.in('reply_status', ['pending', 'processing']).is('public_reply_id', null) : update
+  }
   let { error } = await save()
   // One more try: a row left in 'processing' after a send can be neither re-sent nor reverted.
   if (error) ({ error } = await save())
@@ -164,8 +188,34 @@ export async function recordDryRun(
     private_reply_sent: false,
     hidden: false,
     error_message: null,
-  })
+  }, true)
   return { publicText, dmText: plan.dm, storedCatalogDraft }
+}
+
+async function countRecentDms(clientId: string): Promise<number | null> {
+  const since = new Date(Date.now() - 86_400_000).toISOString()
+  const { count, error } = await supabaseAdmin
+    .from('social_comment_engagements')
+    .select('id', { count: 'exact', head: true })
+    .eq('client_id', clientId)
+    .eq('private_reply_sent', true)
+    .gte('updated_at', since)
+  if (error || typeof count !== 'number') {
+    console.error('[auto-answer] could not count recent private messages; none will be sent:', error?.message ?? 'no count')
+    return null
+  }
+  return count
+}
+
+/**
+ * How many more private messages this client may send right now (rolling 24
+ * hours, MAX_DMS_PER_24H). Null when the count could not be read: the caller
+ * then sends none, rather than guess.
+ */
+async function dmBudgetLeft(scratch: AnswerScratch): Promise<number | null> {
+  scratch.dmSentLast24h ??= countRecentDms(scratch.clientId)
+  const before = await scratch.dmSentLast24h
+  return before === null ? null : MAX_DMS_PER_24H - before - (scratch.dmSentThisRun ?? 0)
 }
 
 export interface SendTarget {
@@ -184,45 +234,58 @@ export interface SendOutcome {
   dmText: string | null
   /** A private message was tried and Meta did not accept it. */
   dmFailed: boolean
+  /** Set when the private message was held back by the 24-hour cap (or the count could not be read). */
+  capFlag: string | null
   needsHuman: boolean
   error: string | null
 }
 
 const PUBLIC_REPLY_FAILED = 'replyToComment returned null (check pages_manage_engagement scope / rate limit)'
 
+interface DmAttempt { sent: boolean; error: string | null; capFlag: string | null }
+
+/** Try the private message, unless the client's 24-hour cap says no. */
+async function attemptDm(target: SendTarget, dm: string | null, scratch: AnswerScratch): Promise<DmAttempt> {
+  if (dm === null) return { sent: false, error: null, capFlag: null }
+  const left = await dmBudgetLeft(scratch)
+  if (left === null) return { sent: false, error: null, capFlag: DM_CAP_UNKNOWN_FLAG }
+  if (left <= 0) return { sent: false, error: null, capFlag: DM_CAP_FLAG }
+
+  const result = await sendPrivateReply(target.commentId, dm, target.pageId, scratch.pageToken)
+  if (result.ok) {
+    scratch.dmSentThisRun = (scratch.dmSentThisRun ?? 0) + 1
+    return { sent: true, error: null, capFlag: null }
+  }
+  // Kept on the row even when the public reply then succeeds: a private
+  // message that never arrives must not look like one that did.
+  return { sent: false, error: `dm: ${result.error}`, capFlag: null }
+}
+
 /**
  * The two Meta writes, private message first, so the public "we have sent you a
  * private message" wording is only used when it landed.
  */
-async function deliver(target: SendTarget, plan: AutoAnswerPlan, pageToken: string): Promise<SendOutcome> {
-  let dmSent = false
-  let dmError: string | null = null
-  if (plan.dm !== null) {
-    const sent = await sendPrivateReply(target.commentId, plan.dm, target.pageId, pageToken)
-    dmSent = sent.ok
-    // Kept on the row even when the public reply then succeeds: a private
-    // message that never arrives must not look like one that did.
-    if (!sent.ok) dmError = `dm: ${sent.error}`
-  }
-
-  const wanted = dmSent ? plan.publicAfterDm : plan.publicNoDm
-  const publicReplyId = wanted !== null ? await replyToComment(target.commentId, wanted, pageToken) : null
+async function deliver(target: SendTarget, plan: AutoAnswerPlan, scratch: AnswerScratch): Promise<SendOutcome> {
+  const dm = await attemptDm(target, plan.dm, scratch)
+  const wanted = dm.sent ? plan.publicAfterDm : plan.publicNoDm
+  const publicReplyId = wanted !== null ? await replyToComment(target.commentId, wanted, scratch.pageToken) : null
   const publicFailed = wanted !== null && publicReplyId === null
-  const needsHuman = dmSent ? plan.needsHumanAfterDm : plan.needsHumanNoDm
+  const needsHuman = dm.sent ? plan.needsHumanAfterDm : plan.needsHumanNoDm
   const status: SendOutcome['status'] = publicReplyId ? 'replied'
-    : dmSent ? 'dm_sent'
+    : dm.sent ? 'dm_sent'
     : publicFailed ? 'failed'
     : needsHuman ? 'pending'
     : 'skipped'
-  const errors = [dmError, publicFailed ? PUBLIC_REPLY_FAILED : null].filter((e): e is string => e !== null)
+  const errors = [dm.error, publicFailed ? PUBLIC_REPLY_FAILED : null].filter((e): e is string => e !== null)
 
   return {
     status,
     publicReplyId,
     publicText: publicReplyId ? wanted : null,
-    dmSent,
-    dmText: dmSent ? plan.dm : null,
-    dmFailed: dmError !== null,
+    dmSent: dm.sent,
+    dmText: dm.sent ? plan.dm : null,
+    dmFailed: dm.error !== null,
+    capFlag: dm.capFlag,
     needsHuman,
     error: errors.length > 0 ? errors.join(' | ') : null,
   }
@@ -233,15 +296,15 @@ export async function sendPlanned(
   target: SendTarget,
   plan: AutoAnswerPlan,
   recorded: CommentDecision,
-  pageToken: string,
+  scratch: AnswerScratch,
 ): Promise<SendOutcome> {
-  const sent = await deliver(target, plan, pageToken)
+  const sent = await deliver(target, plan, scratch)
   const landed = sent.publicReplyId !== null || sent.dmSent
   await writeRow(target.rowId, {
     category: recorded.category,
     category_confidence: recorded.confidence,
     needs_human: sent.needsHuman,
-    guardrail_flags: autoAnswerFlags(recorded.guardrailFlags, 'live', plan),
+    guardrail_flags: autoAnswerFlags(recorded.guardrailFlags, 'live', plan, sent.capFlag ? [sent.capFlag] : []),
     // Praise keeps the source of its thank-you; everything else we send is assembled from templates.
     reply_source: landed && plan.rule !== 'keep_public' ? 'fallback' : recorded.replySource,
     reply_status: sent.status,

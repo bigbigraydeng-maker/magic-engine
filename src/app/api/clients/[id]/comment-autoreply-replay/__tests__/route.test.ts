@@ -1,7 +1,7 @@
 /**
- * POST comment-autoreply-replay: who may call it, what body it takes, and that
- * a refusal from the replay (auto-answer off, kill switch) reaches the caller
- * with its own status instead of a blanket 200 or 500.
+ * POST comment-autoreply-replay: who may call it (admin tier only), what body
+ * it takes, and that a refusal from the replay (auto-answer off, kill switch)
+ * reaches the caller with its own status instead of a blanket 200 or 500.
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -29,11 +29,20 @@ const PLANNED = {
   public_replies: 0, private_replies: 0, failed: 0, skipped: 0, rows: [],
 }
 
+/** Who is calling. `admin` is our own staff; the other two are a client's own accounts. */
+function callerIs(tier: 'admin' | 'paid_client' | 'self_serve'): void {
+  vi.mocked(requireDashboardClientAccess).mockResolvedValue({
+    ok: true,
+    user: { email: 'someone@example.test' },
+    role: tier === 'admin' ? 'admin' : 'client-viewer',
+    tier,
+    allowedClientId: tier === 'admin' ? null : CLIENT,
+  } as never)
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
-  vi.mocked(requireDashboardClientAccess).mockResolvedValue({
-    ok: true, user: { email: 'staff@example.test' }, role: 'admin', tier: 'full', allowedClientId: null,
-  } as never)
+  callerIs('admin')
   vi.mocked(reprocessHeldComments).mockResolvedValue(PLANNED)
 })
 
@@ -44,6 +53,23 @@ describe('POST comment-autoreply-replay', () => {
     expect(res.status).toBe(403)
     expect(requireDashboardClientAccess).toHaveBeenCalledWith(CLIENT)
     expect(reprocessHeldComments).not.toHaveBeenCalled()
+  })
+
+  it.each(['paid_client', 'self_serve'] as const)('a client-tier account (%s) passes the client gate but may not replay: 403', async (tier) => {
+    callerIs(tier)
+    const res = await post(JSON.stringify({ days: 7 }))
+    expect(res.status).toBe(403)
+    expect((await res.json()).error).toMatch(/Magic Engine 内部人员/)
+    expect(reprocessHeldComments).not.toHaveBeenCalled()
+  })
+
+  it('a scoped admin (our staff, limited to this client) may replay', async () => {
+    vi.mocked(requireDashboardClientAccess).mockResolvedValue({
+      ok: true, user: { email: 'fde@example.test' }, role: 'admin', tier: 'admin', allowedClientId: CLIENT,
+    } as never)
+    const res = await post()
+    expect(res.status).toBe(200)
+    expect(reprocessHeldComments).toHaveBeenCalledTimes(1)
   })
 
   it('no body means the default window', async () => {

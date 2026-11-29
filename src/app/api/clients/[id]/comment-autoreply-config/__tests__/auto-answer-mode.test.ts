@@ -3,7 +3,9 @@
  *
  * The mode decides whether the machine sends messages to real customers, so:
  * a value that is not one of the three modes is refused, a missing value never
- * changes what is stored, and a row from before the column existed reads as off.
+ * changes what is stored, a row from before the column existed reads as off,
+ * and only the admin tier may turn it on (anyone who may save the form may
+ * turn it off).
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -24,8 +26,10 @@ let stored: Row | null
 const upserts: Row[] = []
 /** True = the database has no auto_answer_mode column yet: any upsert that names it fails. */
 let missingColumn: boolean
+/** What the published-catalog table answers: rows, or an error. */
+let catalog: { rows: Row[]; error: { message: string } | null }
 
-function table() {
+function configTable() {
   let pending: Row | null = null
   const q = {
     select: () => q,
@@ -43,6 +47,15 @@ function table() {
   return q
 }
 
+function catalogTable() {
+  const q = {
+    select: () => q,
+    eq: () => q,
+    limit: () => Promise.resolve({ data: catalog.error ? null : catalog.rows, error: catalog.error }),
+  }
+  return q
+}
+
 function patch(body: Row) {
   return PATCH(
     new NextRequest(`http://localhost/api/clients/${CLIENT}/comment-autoreply-config`, {
@@ -56,15 +69,29 @@ const get = () => GET(new NextRequest(`http://localhost/api/clients/${CLIENT}/co
 
 const FORM = { enabled: true, fb_page_id: '123', lookback_days: 7, max_replies_per_run: 20 }
 
+/** Who is calling. `admin` is our own staff; the other two are a client's own accounts. */
+function callerIs(tier: 'admin' | 'paid_client' | 'self_serve'): void {
+  vi.mocked(requireDashboardClientAccess).mockResolvedValue({
+    ok: true,
+    user: { email: 'someone@example.test' },
+    role: tier === 'admin' ? 'admin' : 'client-viewer',
+    tier,
+    allowedClientId: tier === 'admin' ? null : CLIENT,
+  } as never)
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   stored = null
   upserts.length = 0
   missingColumn = false
-  vi.mocked(supabaseAdmin.from).mockImplementation(() => table() as never)
-  vi.mocked(requireDashboardClientAccess).mockResolvedValue({
-    ok: true, user: { email: 'staff@example.test' }, role: 'admin', tier: 'full', allowedClientId: null,
-  } as never)
+  catalog = { rows: [{ version: 3 }], error: null }
+  vi.mocked(supabaseAdmin.from).mockImplementation((table: string) => {
+    if (table === 'social_comment_config') return configTable() as never
+    if (table === 'tour_catalog_published') return catalogTable() as never
+    throw new Error(`unexpected table ${table}`)
+  })
+  callerIs('admin')
 })
 
 describe('GET', () => {
@@ -84,6 +111,19 @@ describe('GET', () => {
     expect((await (await get()).json()).config.auto_answer_mode).toBe('dry_run')
     stored = { client_id: CLIENT, auto_answer_mode: 'yes please' }
     expect((await (await get()).json()).config.auto_answer_mode).toBe('off')
+  })
+
+  it('says whether the client has a published catalog to answer from', async () => {
+    expect((await (await get()).json()).tour_catalog_published).toBe(true)
+    catalog = { rows: [], error: null }
+    expect((await (await get()).json()).tour_catalog_published).toBe(false)
+  })
+
+  it('says nothing (null) when the catalog could not be read, rather than "no catalog"', async () => {
+    catalog = { rows: [], error: { message: 'read failed' } }
+    const body = await (await get()).json()
+    expect(body.tour_catalog_published).toBeNull()
+    expect(body.config.auto_answer_mode).toBe('off')
   })
 })
 
@@ -110,6 +150,13 @@ describe('PATCH', () => {
     expect(upserts).toHaveLength(1)
     expect('auto_answer_mode' in upserts[0]).toBe(false)
     expect(stored).toMatchObject({ auto_answer_mode: 'live' })
+  })
+
+  it('still refuses to enable with no Page id', async () => {
+    const res = await patch({ enabled: true, fb_page_id: ' ', auto_answer_mode: 'off' })
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toMatch(/fb_page_id/)
+    expect(upserts).toEqual([])
   })
 
   it('before the column exists: saving "off" still saves the rest of the form', async () => {
@@ -141,5 +188,58 @@ describe('PATCH', () => {
       expect((await res.json()).error).toMatch(/auto_answer_mode/)
     }
     expect(stored).toBeNull()
+  })
+})
+
+describe.each(['paid_client', 'self_serve'] as const)('PATCH by a client-tier account (%s)', (tier) => {
+  beforeEach(() => callerIs(tier))
+
+  it.each(['dry_run', 'live'])('may not turn auto-answer to %s: 403 and nothing is saved', async (mode) => {
+    stored = { client_id: CLIENT, enabled: true, fb_page_id: '123', auto_answer_mode: 'off' }
+    const res = await patch({ ...FORM, auto_answer_mode: mode })
+    expect(res.status).toBe(403)
+    expect((await res.json()).error).toMatch(/Magic Engine 内部人员/)
+    expect(upserts).toEqual([])
+    expect(stored).toMatchObject({ auto_answer_mode: 'off' })
+  })
+
+  it('may not turn it on for a client that has no configuration yet either', async () => {
+    const res = await patch({ ...FORM, auto_answer_mode: 'live' })
+    expect(res.status).toBe(403)
+    expect(upserts).toEqual([])
+    expect(stored).toBeNull()
+  })
+
+  it('may not move it from dry run to live', async () => {
+    stored = { client_id: CLIENT, auto_answer_mode: 'dry_run' }
+    const res = await patch({ ...FORM, auto_answer_mode: 'live' })
+    expect(res.status).toBe(403)
+    expect(upserts).toEqual([])
+    expect(stored).toMatchObject({ auto_answer_mode: 'dry_run' })
+  })
+
+  it.each(['dry_run', 'live'])('may turn it off when it is %s', async (was) => {
+    stored = { client_id: CLIENT, auto_answer_mode: was }
+    const res = await patch({ ...FORM, auto_answer_mode: 'off' })
+    expect(res.status).toBe(200)
+    expect(upserts[0]).toMatchObject({ auto_answer_mode: 'off' })
+    expect(stored).toMatchObject({ auto_answer_mode: 'off' })
+  })
+
+  it('may save the rest of the form while it is on: the mode is left exactly as stored, not rewritten', async () => {
+    stored = { client_id: CLIENT, enabled: true, fb_page_id: '123', auto_answer_mode: 'live', lookback_days: 7 }
+    // The form always sends the mode it was loaded with.
+    const res = await patch({ ...FORM, lookback_days: 14, auto_answer_mode: 'live' })
+    expect(res.status).toBe(200)
+    expect(upserts).toHaveLength(1)
+    expect('auto_answer_mode' in upserts[0]).toBe(false)
+    expect(stored).toMatchObject({ auto_answer_mode: 'live', lookback_days: 14 })
+  })
+
+  it('may save a form that does not mention the mode', async () => {
+    stored = { client_id: CLIENT, auto_answer_mode: 'live' }
+    const res = await patch(FORM)
+    expect(res.status).toBe(200)
+    expect(stored).toMatchObject({ auto_answer_mode: 'live' })
   })
 })

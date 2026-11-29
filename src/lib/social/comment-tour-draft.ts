@@ -139,9 +139,19 @@ function durationAgrees(haystack: string, tour: PublishedTourFact): boolean {
 // Step 2: facts the model may use
 // ---------------------------------------------------------------------------
 
-const MONEY_SHAPE = /[$€£¥%]|\b(?:NZD|AUD|USD|CNY|RMB|NZ|AU)\s*\d|\b(?:NZD|AUD|USD|CNY|RMB)\b/i
-/** Price talk without a currency sign: "2,699 per person", "supplement 800", "half price", "two thousand". */
-const PRICE_WORDS = /\b(?:dollars?|bucks|cents?|price[sd]?|pricing|cost(?:s|ing)?|fares?\s+from|per\s+person|pp|p\.p\.|supplements?|surcharges?|discount(?:s|ed)?|deposit|payment|cheap(?:er|est)?|expensive|half\s+price|free\s+of\s+charge|refund(?:s|able)?|\d\s*k)\b/i
+/**
+ * A currency sign or code, in either order around a number ("NZD 900", "900 NZ"),
+ * or a Chinese money character (元 / 费 / 价).
+ */
+const MONEY_SHAPE = /[$€£¥%元费价]|\b(?:NZD|AUD|USD|CNY|RMB|NZ|AU)\s*\d|\d\s*(?:NZD?|AUD?)\b|\b(?:NZD|AUD|USD|CNY|RMB)\b/i
+/**
+ * Price talk without a currency sign: "2,699 per person", "supplement 800",
+ * "950 extra", "gratuities", "half price", "two thousand".
+ * Deliberately wide: a line wrongly taken for money is only left out of a
+ * reply, while money that slips through is said in public under the client's
+ * name. ("Hundred" and "thousand" do drop the odd place name.)
+ */
+const PRICE_WORDS = /\b(?:dollars?|bucks|cents?|euros?|pounds?|yuan|price[sd]?|pricing|cost(?:s|ing)?|fees?|fares?\s+from|per\s+person|pp|p\.p\.|supplements?|surcharges?|extra|discount(?:s|ed)?|sav(?:e|es|ed|ing|ings)|deposit|payment|tips?|gratuit\w*|cheap(?:er|est)?|expensive|half\s+price|free\s+of\s+charge|refund(?:s|able)?|hundred|thousand|\d\s*k)\b/i
 
 export function talksMoney(text: string): boolean {
   return MONEY_SHAPE.test(text) || PRICE_WORDS.test(text)

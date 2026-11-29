@@ -7,8 +7,9 @@
  *   dry_run  stores the intended texts on each row and returns them as a table
  *   live     sends, for comments at most 7 days old the Page has not answered
  *
- * Body: { days?: number }  (default 30, at most 30). At most 40 rows per call.
- * Same access gate as the other comment auto-reply routes.
+ * Body: { days?: number }  (default 30, at most 30; a live replay never looks
+ * further back than 7 days). At most 40 rows per call.
+ * Admin tier only.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -25,6 +26,12 @@ export async function POST(
   const { id: clientId } = await params
   const access = await requireDashboardClientAccess(clientId)
   if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status })
+  // A replay sends (or plans) messages to real customers in bulk: admin tier
+  // only, like turning the mode on. Client-tier accounts pass the gate above
+  // for other routes, not for this one.
+  if (access.tier !== 'admin') {
+    return NextResponse.json({ error: '只有 Magic Engine 内部人员可以重算留给人的留言。' }, { status: 403 })
+  }
 
   // An empty body means "the default window".
   let body: { days?: unknown } = {}

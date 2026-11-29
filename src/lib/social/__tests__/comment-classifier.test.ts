@@ -119,3 +119,25 @@ describe('decideByCategory — complaint / spam / other', () => {
     expect(d.publicReply).toBeNull()
   })
 })
+
+describe('decideByCategory — the writer\'s own booking problem', () => {
+  const base = { confidence: 0.9, purchase_intent: false, praise_reply: null }
+
+  it('carries the classifier\'s yes or no onto the decision, for every category', () => {
+    for (const category of ['praise', 'question', 'complaint', 'spam', 'other'] as const) {
+      expect(decideByCategory({ ...base, category, own_booking_issue: true }, CTX).ownBookingIssue).toBe(true)
+      expect(decideByCategory({ ...base, category, own_booking_issue: false }, CTX).ownBookingIssue).toBe(false)
+    }
+  })
+
+  it('an answer that leaves the field out, or gives null, is "did not say" — never a quiet "no"', () => {
+    expect(decideByCategory({ ...base, category: 'question' }, CTX).ownBookingIssue).toBeNull()
+    expect(decideByCategory({ ...base, category: 'question', own_booking_issue: null }, CTX).ownBookingIssue).toBeNull()
+  })
+
+  it('the reply templates are the same whatever the field says', () => {
+    const { ownBookingIssue: _a, ...yes } = decideByCategory({ ...base, category: 'question', own_booking_issue: true }, CTX)
+    const { ownBookingIssue: _b, ...no } = decideByCategory({ ...base, category: 'question', own_booking_issue: false }, CTX)
+    expect(yes).toEqual(no)
+  })
+})

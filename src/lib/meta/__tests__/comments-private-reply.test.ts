@@ -8,7 +8,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { pageHasReplied, sendPrivateReply } from '../comments'
+import { fetchCommentParentId, fetchPostCommentsResult, pageHasReplied, sendPrivateReply } from '../comments'
 
 const TOKEN = 'EAAG-secret-page-token/with+odd=chars'
 const PAGE = '1616575215312482'
@@ -159,6 +159,68 @@ describe('pageHasReplied', () => {
     expect(await pageHasReplied(COMMENT, PAGE, TOKEN)).toBeNull()
     vi.stubGlobal('fetch', respond(200, { nothing: true }))
     expect(await pageHasReplied(COMMENT, PAGE, TOKEN)).toBeNull()
+    expect(JSON.stringify(log.mock.calls)).not.toContain(TOKEN)
+  })
+})
+
+describe('telling a reply under another comment from a top-level comment', () => {
+  const listed = {
+    data: [
+      { id: 'c-top', message: 'How much?', created_time: '2026-11-29T00:00:00Z' },
+      { id: 'c-reply', message: 'Thanks!', created_time: '2026-11-29T01:00:00Z', parent: { id: 'c-top' } },
+    ],
+  }
+
+  it('when asked to, the comment list asks Meta for each comment\'s parent and carries it', async () => {
+    const fetchMock = respond(200, listed)
+    vi.stubGlobal('fetch', fetchMock)
+    const result = await fetchPostCommentsResult(`${PAGE}_post-1`, PAGE, TOKEN, 100, { withParent: true })
+    expect(new URL(String(fetchMock.mock.calls[0][0])).searchParams.get('fields')).toBe('id,message,created_time,from,parent')
+    expect(result.ok && result.comments.map((c) => [c.commentId, c.parentId])).toEqual([['c-top', null], ['c-reply', 'c-top']])
+  })
+
+  it('when not asked to, the request is the one it has always been: no parent field', async () => {
+    for (const call of [
+      () => fetchPostCommentsResult(`${PAGE}_post-1`, PAGE, TOKEN),
+      () => fetchPostCommentsResult(`${PAGE}_post-1`, PAGE, TOKEN, 100),
+      () => fetchPostCommentsResult(`${PAGE}_post-1`, PAGE, TOKEN, 100, { withParent: false }),
+    ]) {
+      const fetchMock = respond(200, listed)
+      vi.stubGlobal('fetch', fetchMock)
+      await call()
+      const url = new URL(String(fetchMock.mock.calls[0][0]))
+      expect(url.searchParams.get('fields')).toBe('id,message,created_time,from')
+      expect(url.searchParams.get('filter')).toBe('stream')
+      expect(url.searchParams.get('order')).toBe('reverse_chronological')
+    }
+  })
+
+  it('looks one comment up: the parent id for a reply, null for a top-level comment', async () => {
+    const fetchMock = respond(200, { id: COMMENT, parent: { id: 'parent-1' } })
+    vi.stubGlobal('fetch', fetchMock)
+    expect(await fetchCommentParentId(COMMENT, TOKEN)).toBe('parent-1')
+    const url = new URL(String(fetchMock.mock.calls[0][0]))
+    expect(url.pathname.endsWith(`/${COMMENT}`)).toBe(true)
+    expect(url.searchParams.get('fields')).toBe('id,parent')
+    expect(fetchMock.mock.calls[0][1]).toBeUndefined()
+
+    vi.stubGlobal('fetch', respond(200, { id: COMMENT }))
+    expect(await fetchCommentParentId(COMMENT, TOKEN)).toBeNull()
+  })
+
+  it('undefined when it cannot tell, and the log line has no token in it', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.stubGlobal('fetch', respond(400, { error: { message: 'Unsupported get request', code: 100, error_subcode: 33 } }))
+    expect(await fetchCommentParentId(COMMENT, TOKEN)).toBeUndefined()
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error(`ECONNRESET access_token=${TOKEN}`)))
+    expect(await fetchCommentParentId(COMMENT, TOKEN)).toBeUndefined()
+    vi.stubGlobal('fetch', respond(200, 'not json'))
+    expect(await fetchCommentParentId(COMMENT, TOKEN)).toBeUndefined()
+    // An answer that is not this comment must not read as "top-level".
+    vi.stubGlobal('fetch', respond(200, {}))
+    expect(await fetchCommentParentId(COMMENT, TOKEN)).toBeUndefined()
+    vi.stubGlobal('fetch', respond(200, { error: { message: 'nope', code: 1 } }))
+    expect(await fetchCommentParentId(COMMENT, TOKEN)).toBeUndefined()
     expect(JSON.stringify(log.mock.calls)).not.toContain(TOKEN)
   })
 })

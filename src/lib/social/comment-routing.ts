@@ -39,7 +39,14 @@ const REFUND_ASCII = [
   'refund',
   'refunds',
   'refunded',
+  'reimburse',
+  'reimbursed',
+  'reimbursement',
+  'cancel',
   'cancelled',
+  'canceled',
+  'cancelling',
+  'canceling',
   'chargeback',
   'money back',
   'get my money back',
@@ -53,19 +60,34 @@ const REFUND_ASCII = [
   'cancellation',
 ]
 const REFUND_CJK = ['退款', '退钱', '还钱', '退团', '退订', '取消']
+/**
+ * Any 退 that is not 退休 (retired): 能退吗 / 退吗 / 退不退 / 退票 / 退费 all ask
+ * for money back without saying 退款. A stray hit only sends the comment to a
+ * person, which is the safe side.
+ */
+const REFUND_CJK_PATTERN = /退(?!休)/
 
 const BOOKING_CHANGE_ASCII = [
   'change booking',
   'change my booking',
   'change date',
   'change dates',
+  'change the date',
+  'change my date',
   'reschedule',
   'rebook',
+  'postpone',
+  'postponed',
+  'postponing',
   'move my trip',
+  'move my booking',
   'change tour',
   'swap tour',
 ]
-const BOOKING_CHANGE_CJK = ['改期', '改单', '改团', '换团', '改人数', '改行程', '改出发', '出发日期', '改一下']
+const BOOKING_CHANGE_CJK = [
+  '改期', '改单', '改团', '换团', '改人数', '改行程', '改出发', '出发日期', '改一下',
+  '改日期', '改时间', '延期', '换日期',
+]
 
 const COMPLAINT_ASCII = [
   'complain',
@@ -88,6 +110,13 @@ const COMPLAINT_ASCII = [
   'disappointed',
   'worst',
   'scammed',
+  // A charge someone disputes is a complaint about their own payment, not a price question.
+  'overcharged',
+  'charged twice',
+  'charged me twice',
+  'double charged',
+  'compensation',
+  'compensate',
 ]
 const COMPLAINT_CJK = [
   '投诉',
@@ -121,7 +150,6 @@ const PRICE_ASCII = [
   'charge',
   'charged',
   'charges',
-  'overcharged',
   'cheap',
   'expensive',
   'payment',
@@ -180,6 +208,51 @@ function isMostlyEmojiOrEmpty(raw: string): boolean {
   return !hasLetter(trimmed)
 }
 
+type HumanOnlyIntent = 'refund' | 'booking_change' | 'complaint'
+
+/**
+ * Refund, booking change or complaint wording, in that order, or null.
+ * Decided BEFORE price on purpose: "why was I charged twice for my deposit?"
+ * is a complaint that happens to use price words, and must never be answered
+ * as a price question.
+ */
+function humanOnlyIntent(folded: string, category: string | null): HumanOnlyIntent | null {
+  if (
+    includesAsciiPhrase(folded, REFUND_ASCII) ||
+    includesCjkPhrase(folded, REFUND_CJK) ||
+    REFUND_CJK_PATTERN.test(folded)
+  ) {
+    return 'refund'
+  }
+  if (includesAsciiPhrase(folded, BOOKING_CHANGE_ASCII) || includesCjkPhrase(folded, BOOKING_CHANGE_CJK)) {
+    return 'booking_change'
+  }
+  if (
+    includesAsciiPhrase(folded, COMPLAINT_ASCII) ||
+    includesCjkPhrase(folded, COMPLAINT_CJK) ||
+    category === 'complaint'
+  ) {
+    return 'complaint'
+  }
+  return null
+}
+
+type AutoOkIntent = 'faq_itinerary' | 'faq_visa' | 'faq_signup' | 'greeting' | 'praise'
+
+/** FAQ, greeting or genuine praise wording, or null. Only reached when nothing above matched. */
+function autoOkIntent(folded: string, category: string | null): AutoOkIntent | null {
+  if (includesAsciiPhrase(folded, FAQ_ITINERARY_ASCII) || includesCjkPhrase(folded, FAQ_ITINERARY_CJK)) {
+    return 'faq_itinerary'
+  }
+  if (includesAsciiPhrase(folded, FAQ_VISA_ASCII) || includesCjkPhrase(folded, FAQ_VISA_CJK)) return 'faq_visa'
+  if (includesAsciiPhrase(folded, FAQ_SIGNUP_ASCII) || includesCjkPhrase(folded, FAQ_SIGNUP_CJK)) return 'faq_signup'
+  if (includesAsciiPhrase(folded, GREETING_ASCII) || includesCjkPhrase(folded, GREETING_CJK)) return 'greeting'
+  // Genuine praise (classifier category) with none of the human-only keywords
+  // above. The reply text is the guardrailed praise template/draft (no number,
+  // link or claim), so it is safe to send without a person.
+  return category === 'praise' ? 'praise' : null
+}
+
 /** Keyword routing for one comment row (pure, no DB writes). */
 export function routeComment(input: CommentRoutingInput): CommentRoutingResult {
   const raw = input.comment_text ?? ''
@@ -189,51 +262,15 @@ export function routeComment(input: CommentRoutingInput): CommentRoutingResult {
 
   const folded = foldText(raw)
 
-  if (includesAsciiPhrase(folded, REFUND_ASCII) || includesCjkPhrase(folded, REFUND_CJK)) {
-    return { route: 'human', intent: 'refund', guide_to_dm: false }
-  }
-
-  if (
-    includesAsciiPhrase(folded, BOOKING_CHANGE_ASCII) ||
-    includesCjkPhrase(folded, BOOKING_CHANGE_CJK)
-  ) {
-    return { route: 'human', intent: 'booking_change', guide_to_dm: false }
-  }
-
-  if (
-    includesAsciiPhrase(folded, COMPLAINT_ASCII) ||
-    includesCjkPhrase(folded, COMPLAINT_CJK) ||
-    input.category === 'complaint'
-  ) {
-    return { route: 'human', intent: 'complaint', guide_to_dm: false }
-  }
+  const humanOnly = humanOnlyIntent(folded, input.category)
+  if (humanOnly !== null) return { route: 'human', intent: humanOnly, guide_to_dm: false }
 
   if (includesAsciiPhrase(folded, PRICE_ASCII) || includesCjkPhrase(folded, PRICE_CJK)) {
     return { route: 'human', intent: 'price', guide_to_dm: true }
   }
 
-  if (includesAsciiPhrase(folded, FAQ_ITINERARY_ASCII) || includesCjkPhrase(folded, FAQ_ITINERARY_CJK)) {
-    return { route: 'auto_ok', intent: 'faq_itinerary', guide_to_dm: false }
-  }
-
-  if (includesAsciiPhrase(folded, FAQ_VISA_ASCII) || includesCjkPhrase(folded, FAQ_VISA_CJK)) {
-    return { route: 'auto_ok', intent: 'faq_visa', guide_to_dm: false }
-  }
-
-  if (includesAsciiPhrase(folded, FAQ_SIGNUP_ASCII) || includesCjkPhrase(folded, FAQ_SIGNUP_CJK)) {
-    return { route: 'auto_ok', intent: 'faq_signup', guide_to_dm: false }
-  }
-
-  if (includesAsciiPhrase(folded, GREETING_ASCII) || includesCjkPhrase(folded, GREETING_CJK)) {
-    return { route: 'auto_ok', intent: 'greeting', guide_to_dm: false }
-  }
-
-  // Genuine praise (classifier category) with none of the human-only keywords
-  // above. The reply text is the guardrailed praise template/draft (no digit,
-  // link or claim), so it is safe to send without a person.
-  if (input.category === 'praise') {
-    return { route: 'auto_ok', intent: 'praise', guide_to_dm: false }
-  }
+  const autoOk = autoOkIntent(folded, input.category)
+  if (autoOk !== null) return { route: 'auto_ok', intent: autoOk, guide_to_dm: false }
 
   return { route: 'human', intent: 'unknown', guide_to_dm: false }
 }

@@ -18,8 +18,9 @@ describe('routeComment', () => {
   })
 
   it('review examples: overcharged / worst / 导游态度', () => {
+    // A disputed charge is a complaint about the writer's own payment, not a price question.
     expect(routeComment({ category: 'question', comment_text: 'Hi there, I was overcharged' }).intent).toBe(
-      'price',
+      'complaint',
     )
     expect(
       routeComment({ category: 'other', comment_text: 'Thanks for nothing, worst experience ever' }).intent,
@@ -112,6 +113,51 @@ describe('routeComment', () => {
     expect(routeComment({ category: 'other', comment_text: 'random gibberish xyzzy' }).route).toBe(
       'human',
     )
+  })
+})
+
+describe('routeComment: complaint, refund and booking change are decided before price', () => {
+  // Each of these uses price words, or none of the older keywords, and each must reach a person.
+  const HUMAN_ONLY: Array<[string, 'complaint' | 'refund' | 'booking_change']> = [
+    ['Why was I charged twice for my deposit?', 'complaint'],
+    ['I was overcharged, please explain', 'complaint'],
+    ['You charged me twice', 'complaint'],
+    ['I got double charged for the single supplement', 'complaint'],
+    ['I expect compensation for this', 'complaint'],
+    ['Can I cancel?', 'refund'],
+    ['My tour got canceled', 'refund'],
+    ['We are cancelling', 'refund'],
+    ['Thinking of canceling, what is the fee?', 'refund'],
+    ['Will you reimburse the deposit?', 'refund'],
+    ['Can I change the date of my booking?', 'booking_change'],
+    ['Need to change my date', 'booking_change'],
+    ['postpone', 'booking_change'],
+    ['Can we postpone? How much does that cost?', 'booking_change'],
+    ['Please move my booking to May', 'booking_change'],
+    ['能退吗', 'refund'],
+    ['退吗', 'refund'],
+    ['到底退不退', 'refund'],
+    ['订金可以退吗多少钱', 'refund'],
+    ['可以改日期吗', 'booking_change'],
+    ['想改时间', 'booking_change'],
+    ['我想延期', 'booking_change'],
+    ['能换日期吗，费用多少', 'booking_change'],
+  ]
+
+  it.each(HUMAN_ONLY)('%j is %s, whatever the classifier called it', (text, intent) => {
+    for (const category of ['question', 'praise', 'other', 'complaint', null]) {
+      const routed = routeComment({ category, comment_text: text })
+      expect(routed).toMatchObject({ route: 'human', guide_to_dm: false })
+      // A complaint category is itself a complaint; otherwise the wording decides.
+      expect(routed.intent).toBe(category === 'complaint' && intent === 'complaint' ? 'complaint' : intent)
+    }
+  })
+
+  it('retired (退休) is not a refund, and plain price questions are still price questions', () => {
+    expect(routeComment({ category: 'praise', comment_text: '退休后第一次出国，太开心了' }).intent).toBe('praise')
+    expect(routeComment({ category: 'question', comment_text: 'What are the charges?' }).intent).toBe('price')
+    expect(routeComment({ category: 'question', comment_text: 'Is there a deposit?' }).intent).toBe('price')
+    expect(routeComment({ category: 'question', comment_text: '团费多少' }).intent).toBe('price')
   })
 })
 

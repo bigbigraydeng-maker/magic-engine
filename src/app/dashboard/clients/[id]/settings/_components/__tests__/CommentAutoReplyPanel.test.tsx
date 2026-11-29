@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
+import { MAX_DMS_PER_24H } from '@/lib/social/comment-auto-answer'
 import { CommentAutoReplyPanel } from '../CommentAutoReplyPanel'
 
 const CLIENT_ID = 'c0000000-0000-0000-0000-00000000test'
@@ -30,21 +31,33 @@ const STORED = {
 const REPLAY_URL = `/api/clients/${CLIENT_ID}/comment-autoreply-replay`
 
 /**
- * GET returns `config`; PATCH echoes what was sent, like the real route.
- * The replay route answers with `replay` (200 unless a status is given).
+ * GET returns `config` and whether the client has a published catalog; PATCH
+ * echoes what was sent, like the real route. The replay route answers with
+ * `replay` (200 unless a status is given).
  */
-function mockApi(config: Record<string, unknown>, replay?: { status?: number; body: unknown }) {
+function mockApi(
+  config: Record<string, unknown>,
+  replay?: { status?: number; body: unknown },
+  catalogPublished: boolean | null = true,
+) {
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     if (String(url) === REPLAY_URL) {
       const status = replay?.status ?? 200
       return { ok: status >= 200 && status < 300, status, json: async () => replay?.body ?? {} }
     }
-    const saved = init?.method === 'PATCH' ? (JSON.parse(String(init.body)) as Record<string, unknown>) : config
-    return { ok: true, status: 200, json: async () => ({ config: saved }) }
+    if (init?.method === 'PATCH') {
+      return { ok: true, status: 200, json: async () => ({ config: JSON.parse(String(init.body)) as Record<string, unknown> }) }
+    }
+    return { ok: true, status: 200, json: async () => ({ config, tour_catalog_published: catalogPublished }) }
   })
   vi.stubGlobal('fetch', fetchMock)
   return fetchMock
 }
+
+const patchCalls = (fetchMock: ReturnType<typeof mockApi>) => fetchMock.mock.calls.filter(([, init]) => init?.method === 'PATCH')
+const saveButton = () => screen.getByRole('button', { name: '保存' })
+const LIVE_SAVE_CONFIRM =
+  '打开后，除投诉、退款、改订单外的每条留言都会被自动回复，并收到一条私信（每天最多 40 条私信）。发出去的撤不回。确定打开吗？'
 
 const replayCalls = (fetchMock: ReturnType<typeof mockApi>) => fetchMock.mock.calls.filter(([url]) => String(url) === REPLAY_URL)
 const replayButton = () => screen.queryByRole('button', { name: '重算最近 30 天留给人的留言' })
@@ -65,7 +78,7 @@ describe('CommentAutoReplyPanel「机器自己回留言」', () => {
     expect(await screen.findByRole('radiogroup', { name: '机器自己回留言' })).toBeInTheDocument()
     expect(screen.getAllByRole('radio')).toHaveLength(3)
     expect(screen.getByText('只自己回问候、夸奖和固定问答，其余留给人')).toBeInTheDocument()
-    expect(screen.getByText('算出会怎么回并记下来，不发出去')).toBeInTheDocument()
+    expect(screen.getByText('原来会自己回的照旧；新增的部分只算出来记下，不发出去')).toBeInTheDocument()
     expect(screen.getByText('自己回留言并给留言的人发一条私信；投诉、退款、改订单仍留给人')).toBeInTheDocument()
   })
 
@@ -90,6 +103,7 @@ describe('CommentAutoReplyPanel「机器自己回留言」', () => {
     ['开', 'live'],
     ['演练', 'dry_run'],
   ])('选「%s」再保存，发给后端的是 %s', async (label, mode) => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
     const fetchMock = mockApi({ ...STORED, auto_answer_mode: 'off' })
     render(<CommentAutoReplyPanel clientId={CLIENT_ID} />)
     await screen.findByRole('radiogroup', { name: '机器自己回留言' })
@@ -154,7 +168,7 @@ describe('CommentAutoReplyPanel「重算最近 30 天留给人的留言」', () 
         ok: true, mode: 'dry_run', scanned: 5,
         rows: [
           row('planned', 'price_from_catalog'), row('planned', 'dm_only'),
-          row('skipped', 'handoff:refund'), row('skipped', 'already_reviewed'), row('skipped', 'handoff:refund'),
+          row('skipped', 'handoff:refund'), row('skipped', 'handoff:own_booking_issue'), row('skipped', 'handoff:refund'),
         ],
       },
     })
@@ -173,7 +187,7 @@ describe('CommentAutoReplyPanel「重算最近 30 天留给人的留言」', () 
     const [, init] = replayCalls(fetchMock)[0]
     expect(init?.method).toBe('POST')
     expect(JSON.parse(String(init?.body))).toEqual({ days: 30 })
-    expect(document.body.textContent).toContain('跳过的原因：退款，只留给人 2 条、已有人看过 1 条')
+    expect(document.body.textContent).toContain('跳过的原因：退款，只留给人 2 条、说的是自己的订单或付款，只留给人 1 条')
     expect(document.body.textContent).not.toMatch(/已发 \d+ 条/)
   })
 
@@ -199,11 +213,12 @@ describe('CommentAutoReplyPanel「重算最近 30 天留给人的留言」', () 
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     const fetchMock = mockApi({ ...STORED, auto_answer_mode: 'live' }, {
       body: {
-        ok: true, mode: 'live', scanned: 9,
+        ok: true, mode: 'live', scanned: 10,
         rows: [
           row('sent', 'price_from_catalog'), row('sent', 'dm_only'), row('failed', 'dm_only'),
           row('skipped', 'too_old'), row('skipped', 'too_old'), row('skipped', 'page_already_replied'),
-          row('skipped', 'reply_check_failed'), row('skipped', 'handoff:complaint'), row('skipped', 'some_new_reason'),
+          row('skipped', 'reply_check_failed'), row('skipped', 'handoff:complaint'), row('skipped', 'plan_changed'),
+          row('skipped', 'some_new_reason'),
         ],
       },
     })
@@ -211,13 +226,13 @@ describe('CommentAutoReplyPanel「重算最近 30 天留给人的留言」', () 
     await screen.findByRole('radiogroup', { name: '机器自己回留言' })
     await userEvent.click(replayButton()!)
 
-    await waitFor(() => expect(document.body.textContent).toContain('处理了 9 条 · 已发 2 条 · 没发成 1 条 · 跳过 6 条'))
+    await waitFor(() => expect(document.body.textContent).toContain('处理了 10 条 · 已发 2 条 · 没发成 1 条 · 跳过 7 条'))
     expect(replayCalls(fetchMock)).toHaveLength(1)
     expect(document.body.textContent).toContain(
-      '跳过的原因：超过 7 天 2 条、主页已回过 1 条、没法确认主页回没回过 1 条、投诉，只留给人 1 条、其他原因 1 条',
+      '跳过的原因：超过 7 天 2 条、主页已回过 1 条、没法确认主页回没回过 1 条、投诉，只留给人 1 条、和演练时算的不一样，已跳过 1 条、其他原因 1 条',
     )
     // 接口里的英文原因代号一个都不该漏到页面上。
-    expect(document.body.textContent).not.toMatch(/too_old|page_already_replied|reply_check_failed|handoff|some_new_reason/)
+    expect(document.body.textContent).not.toMatch(/too_old|page_already_replied|reply_check_failed|handoff|plan_changed|some_new_reason/)
   })
 
   it('接口拒绝（比如急停开着）时把原因显示出来，不显示成成功', async () => {
@@ -229,5 +244,138 @@ describe('CommentAutoReplyPanel「重算最近 30 天留给人的留言」', () 
 
     expect(await screen.findByText(/重算失败：Auto-answer is off for this client\./)).toBeInTheDocument()
     expect(document.body.textContent).not.toContain('处理了')
+  })
+})
+
+describe('CommentAutoReplyPanel 打开「开」之前先确认', () => {
+  it('确认框里的每天上限和后台真正的上限是同一个数', () => {
+    expect(LIVE_SAVE_CONFIRM).toContain(`每天最多 ${MAX_DMS_PER_24H} 条私信`)
+  })
+
+  it('选「开」点保存：先弹确认，原话一字不差；取消就什么都不存', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const fetchMock = mockApi({ ...STORED, auto_answer_mode: 'off' })
+    render(<CommentAutoReplyPanel clientId={CLIENT_ID} />)
+    await screen.findByRole('radiogroup', { name: '机器自己回留言' })
+
+    await userEvent.click(option('开'))
+    await userEvent.click(saveButton())
+
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
+    expect(confirmSpy).toHaveBeenCalledWith(LIVE_SAVE_CONFIRM)
+    expect(patchCalls(fetchMock)).toHaveLength(0)
+    // 选择还在，没有被悄悄存掉，也没有被悄悄改回去。
+    expect(option('开')).toBeChecked()
+    expect(saveButton()).toBeEnabled()
+  })
+
+  it('确认之后才存', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const fetchMock = mockApi({ ...STORED, auto_answer_mode: 'dry_run' })
+    render(<CommentAutoReplyPanel clientId={CLIENT_ID} />)
+    await screen.findByRole('radiogroup', { name: '机器自己回留言' })
+
+    await userEvent.click(option('开'))
+    await userEvent.click(saveButton())
+
+    await waitFor(() => expect(patchCalls(fetchMock)).toHaveLength(1))
+    expect(JSON.parse(String(patchCalls(fetchMock)[0][1]?.body))).toMatchObject({ auto_answer_mode: 'live' })
+  })
+
+  it.each([
+    ['演练', 'off'],
+    ['关', 'live'],
+    ['演练', 'live'],
+  ])('存成「%s」不用确认（原来是 %s）', async (label, was) => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const fetchMock = mockApi({ ...STORED, auto_answer_mode: was })
+    render(<CommentAutoReplyPanel clientId={CLIENT_ID} />)
+    await screen.findByRole('radiogroup', { name: '机器自己回留言' })
+
+    await userEvent.click(option(label))
+    await userEvent.click(saveButton())
+
+    await waitFor(() => expect(patchCalls(fetchMock)).toHaveLength(1))
+    expect(confirmSpy).not.toHaveBeenCalled()
+  })
+
+  it('已经是「开」的客户改别的设置再保存，不再问一遍', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const fetchMock = mockApi({ ...STORED, auto_answer_mode: 'live' })
+    render(<CommentAutoReplyPanel clientId={CLIENT_ID} />)
+    await screen.findByRole('radiogroup', { name: '机器自己回留言' })
+
+    await userEvent.click(screen.getByRole('switch', { name: /自动隐藏垃圾评论/ }))
+    await userEvent.click(saveButton())
+
+    await waitFor(() => expect(patchCalls(fetchMock)).toHaveLength(1))
+    expect(confirmSpy).not.toHaveBeenCalled()
+    expect(JSON.parse(String(patchCalls(fetchMock)[0][1]?.body))).toMatchObject({ auto_answer_mode: 'live', auto_hide_spam: true })
+  })
+
+  it('档位已经是「开」、总开关是关着的：这次把总开关打开也要先确认', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const fetchMock = mockApi({ ...STORED, enabled: false, auto_answer_mode: 'live' })
+    render(<CommentAutoReplyPanel clientId={CLIENT_ID} />)
+    await screen.findByRole('radiogroup', { name: '机器自己回留言' })
+
+    // 总开关是页面上第一个开关。
+    await userEvent.click(screen.getAllByRole('switch')[0])
+    await userEvent.click(saveButton())
+
+    expect(confirmSpy).toHaveBeenCalledWith(LIVE_SAVE_CONFIRM)
+    expect(patchCalls(fetchMock)).toHaveLength(0)
+  })
+})
+
+describe('CommentAutoReplyPanel 档位旁边的说明', () => {
+  it('写明改档位最长要等一小时才生效', async () => {
+    mockApi({ ...STORED, auto_answer_mode: 'off' })
+    render(<CommentAutoReplyPanel clientId={CLIENT_ID} />)
+    await screen.findByRole('radiogroup', { name: '机器自己回留言' })
+    expect(screen.getByText('改档位后最长要等一小时（下一轮）才生效。')).toBeInTheDocument()
+  })
+
+  it('私信开关的说明在三档下都是真话：关档不发任何私信', async () => {
+    mockApi({ ...STORED, auto_answer_mode: 'off' })
+    render(<CommentAutoReplyPanel clientId={CLIENT_ID} />)
+    await screen.findByRole('radiogroup', { name: '机器自己回留言' })
+    expect(screen.getByText('「机器自己回留言」是「关」时，不发任何私信。「演练」「开」档下，打开它才允许给每条留言的人发一条私信（留言 7 天内）。')).toBeInTheDocument()
+    expect(screen.queryByText(/对有购买意向的评论发私信引导/)).not.toBeInTheDocument()
+  })
+
+  const NO_CATALOG = '这个客户没有已发布的产品目录，机器只会发通用的客气话，答不了具体问题。'
+
+  it('客户没有已发布的产品目录：「开」旁边写明机器答不了具体问题', async () => {
+    mockApi({ ...STORED, auto_answer_mode: 'off' }, undefined, false)
+    render(<CommentAutoReplyPanel clientId={CLIENT_ID} />)
+    await screen.findByRole('radiogroup', { name: '机器自己回留言' })
+    expect(screen.getByText(NO_CATALOG)).toBeInTheDocument()
+    // 这句话挂在「开」这一档上，不在别的档上。
+    expect(option('开').closest('label')?.textContent).toContain(NO_CATALOG)
+    expect(option('演练').closest('label')?.textContent).not.toContain(NO_CATALOG)
+    expect(option('关').closest('label')?.textContent).not.toContain(NO_CATALOG)
+  })
+
+  it.each([
+    ['有目录', true],
+    ['读不到有没有目录', null],
+  ])('%s的时候不提这句', async (_what, published) => {
+    mockApi({ ...STORED, auto_answer_mode: 'off' }, undefined, published)
+    render(<CommentAutoReplyPanel clientId={CLIENT_ID} />)
+    await screen.findByRole('radiogroup', { name: '机器自己回留言' })
+    expect(screen.queryByText(NO_CATALOG)).not.toBeInTheDocument()
+  })
+
+  it('保存之后这句还在（保存接口不带目录信息，不能因此把提示弄丢）', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const fetchMock = mockApi({ ...STORED, auto_answer_mode: 'off' }, undefined, false)
+    render(<CommentAutoReplyPanel clientId={CLIENT_ID} />)
+    await screen.findByRole('radiogroup', { name: '机器自己回留言' })
+    await userEvent.click(option('演练'))
+    await userEvent.click(saveButton())
+    await waitFor(() => expect(patchCalls(fetchMock)).toHaveLength(1))
+    await waitFor(() => expect(replayButton()).toBeInTheDocument())
+    expect(screen.getByText(NO_CATALOG)).toBeInTheDocument()
   })
 })
