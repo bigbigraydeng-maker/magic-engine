@@ -16,7 +16,10 @@ vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { from: vi.fn() } }))
 vi.mock('@/lib/meta/page-sync-authorization', () => ({ authorizeConfiguredPage: vi.fn() }))
 vi.mock('@/lib/meta/token-manager', () => ({ getMetaTokenForClient: vi.fn() }))
 vi.mock('@/lib/meta/page-posts', () => ({ fetchPagePosts: vi.fn(), fetchPageReels: vi.fn(), fetchPostText: vi.fn() }))
-vi.mock('../comment-tour-draft', () => ({ draftTourAnswer: vi.fn() }))
+vi.mock('../comment-tour-draft', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../comment-tour-draft')>()
+  return { ...actual, draftTourAnswer: vi.fn() }
+})
 vi.mock('../weekly-loop/fact-aliases', () => ({ loadSocialFactSource: vi.fn() }))
 vi.mock('@/lib/meta/ads-posts', () => ({ fetchAdStoryIds: vi.fn() }))
 vi.mock('@/lib/meta/comments', () => ({
@@ -133,7 +136,7 @@ function wouldSend(over: Partial<CommentDecision> = {}): CommentDecision {
   }
 }
 
-async function run(message: string, decision: CommentDecision | Error) {
+async function run(message: string, decision: CommentDecision | Error, over: Partial<CommentConfig> = {}) {
   if (decision instanceof Error) vi.mocked(classifyComment).mockRejectedValue(decision)
   else vi.mocked(classifyComment).mockResolvedValue(decision)
   vi.mocked(fetchPagePosts).mockResolvedValue([{
@@ -160,7 +163,7 @@ async function run(message: string, decision: CommentDecision | Error) {
       isFromPage: false,
     }],
   })
-  return processClientComments(config)
+  return processClientComments({ ...config, ...over })
 }
 
 function expectNoMetaWrite(): void {
@@ -185,6 +188,7 @@ beforeEach(() => {
   engagementUpdates.length = 0
   flywheelInserts.length = 0
   delete process.env.SOCIAL_COMMENT_AUTOREPLY_KILL
+  delete process.env.SOCIAL_COMMENT_AUTO_ANSWER_KILL
   delete process.env.SOCIAL_COMMENT_TOUR_DRAFT_KILL
   // Default: the client has no published catalog, so nothing is ever drafted.
   vi.mocked(loadSocialFactSource).mockResolvedValue({ ok: false, reason: 'catalog_not_published' })
@@ -325,11 +329,43 @@ describe('comment auto-reply route gate', () => {
     expect(res).toMatchObject({ public_replies: 1, needs_human: 0, failed: 0 })
   })
 
-  it('an FAQ still gets the private reply and the public reply', async () => {
+  // The private-reply call never delivered a message before the transport was
+  // fixed, so with auto-answer off a customer has only ever seen the "no DM"
+  // public wording. Off must keep exactly that: no private message is attempted.
+  it('an FAQ with auto-answer off gets the "no DM" public reply and no private message', async () => {
     const res = await run('Do I need a visa?', wouldSend())
     expect(hideComment).not.toHaveBeenCalled()
-    expect(sendPrivateReply).toHaveBeenCalledWith('comment-1', 'private-template', PAGE, 'page-token')
-    expect(replyToComment).toHaveBeenCalledWith('comment-1', 'public-after-dm', 'page-token')
+    expect(sendPrivateReply).not.toHaveBeenCalled()
+    expect(replyToComment).toHaveBeenCalledTimes(1)
+    expect(replyToComment).toHaveBeenCalledWith('comment-1', 'public-template', 'page-token')
+    expect(res).toMatchObject({ public_replies: 1, private_replies: 0, hidden: 0, failed: 0 })
+    expect(engagementUpdates[0]).toMatchObject({
+      reply_status: 'replied', public_reply_text: 'public-template', private_reply_sent: false, private_reply_text: null,
+    })
+  })
+
+  it.each([undefined, 'off', 'anything else'])('auto_answer_mode %j is off: still no private message', async (mode) => {
+    await run('Do I need a visa?', wouldSend(), mode === undefined ? {} : { auto_answer_mode: mode })
+    expect(sendPrivateReply).not.toHaveBeenCalled()
+    expect(replyToComment).toHaveBeenCalledWith('comment-1', 'public-template', 'page-token')
+  })
+
+  it('the same FAQ with auto-answer live gets one private message first, then the public reply', async () => {
+    const res = await run('Do I need a visa?', wouldSend(), { auto_answer_mode: 'live' })
+    expect(hideComment).not.toHaveBeenCalled()
+    expect(sendPrivateReply).toHaveBeenCalledTimes(1)
+    expect(sendPrivateReply).toHaveBeenCalledWith(
+      'comment-1',
+      'Hi Sam, thanks for your comment on our page. If you would like more details or prices, just reply here and tell us what you are interested in.',
+      PAGE,
+      'page-token',
+    )
+    expect(replyToComment).toHaveBeenCalledTimes(1)
+    expect(replyToComment).toHaveBeenCalledWith('comment-1', 'Thanks for asking, Sam — we have sent you a private message.', 'page-token')
+    expect(vi.mocked(sendPrivateReply).mock.invocationCallOrder[0])
+      .toBeLessThan(vi.mocked(replyToComment).mock.invocationCallOrder[0])
+    // Neither of the old templates is used once auto-answer is on.
+    expect(sendPrivateReply).not.toHaveBeenCalledWith('comment-1', 'private-template', PAGE, 'page-token')
     expect(res).toMatchObject({ public_replies: 1, private_replies: 1, hidden: 0, failed: 0 })
   })
 })

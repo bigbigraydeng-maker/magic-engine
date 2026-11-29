@@ -98,6 +98,119 @@ const DEFAULT_DRAFT: Config = {
   auto_answer_mode: 'off',
 }
 
+/** 「重算留给人的留言」接口返回的一行。 */
+interface ReplayRow {
+  action: 'planned' | 'sent' | 'failed' | 'skipped'
+  reason: string
+}
+
+interface ReplayResult {
+  mode: 'dry_run' | 'live'
+  scanned: number
+  rows: ReplayRow[]
+}
+
+/** 跳过原因，说成运营看得懂的话。接口新增原因而这里没跟上时，显示成「其他原因」而不是英文代号。 */
+const REPLAY_SKIP_LABEL: Record<string, string> = {
+  too_old: '超过 7 天',
+  page_already_replied: '主页已回过',
+  reply_check_failed: '没法确认主页回没回过',
+  already_reviewed: '已有人看过',
+  not_classified: '还没分过类',
+  nothing_to_send: '私信和公开回复都关着，没东西可发',
+  claimed_elsewhere: '别处正在处理',
+  'handoff:complaint': '投诉，只留给人',
+  'handoff:refund': '退款，只留给人',
+  'handoff:booking_change': '改订单，只留给人',
+  'handoff:spam': '垃圾留言',
+  'handoff:classifier_unsure': '机器没看懂，留给人',
+  'handoff:plan_error': '没算出来，留给人',
+}
+
+const REPLAY_LIVE_CONFIRM =
+  '会真的发出去：给最近 7 天内、主页还没回过的留言发私信，有的还会公开回复。发出去撤不回。确定现在发吗？'
+
+/** 跳过的留言按原因归拢成「原因 × 条数」，条数多的在前。 */
+function skipBreakdown(rows: ReplayRow[]): Array<{ label: string; count: number }> {
+  const counts = new Map<string, number>()
+  for (const row of rows) {
+    if (row.action !== 'skipped') continue
+    const label = REPLAY_SKIP_LABEL[row.reason] ?? '其他原因'
+    counts.set(label, (counts.get(label) ?? 0) + 1)
+  }
+  return Array.from(counts, ([label, count]) => ({ label, count })).sort((a, b) => b.count - a.count)
+}
+
+/**
+ * 「重算最近 30 天留给人的留言」。只在已保存的档位是「演练」或「开」时出现
+ * （看的是存进库里的那一档，不是页面上还没保存的选择）。「开」档会真发，先确认。
+ */
+function ReplayHeldComments({ clientId, mode }: { clientId: string; mode: 'dry_run' | 'live' }) {
+  const [busy, setBusy] = useState(false)
+  const [result, setResult] = useState<ReplayResult | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const run = async () => {
+    if (mode === 'live' && !window.confirm(REPLAY_LIVE_CONFIRM)) return
+    setBusy(true)
+    setResult(null)
+    setError(null)
+    try {
+      const res = await fetch(`/api/clients/${clientId}/comment-autoreply-replay`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ days: 30 }),
+      })
+      const body = (await res.json()) as Partial<ReplayResult> & { error?: string }
+      if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`)
+      setResult({ mode: body.mode ?? mode, scanned: body.scanned ?? 0, rows: body.rows ?? [] })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '重算失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="mt-3 border-t border-slate-100 pt-3">
+      <button
+        type="button" onClick={run} disabled={busy}
+        className="rounded-lg border border-cyan-300 bg-cyan-50 px-3 py-1.5 text-xs font-bold text-cyan-800 transition hover:bg-cyan-100 disabled:opacity-50"
+      >
+        {busy ? '重算中…' : '重算最近 30 天留给人的留言'}
+      </button>
+      <p className="mt-1 text-xs text-slate-500">
+        {mode === 'live' ? '会真的发出去：只补 7 天内、主页还没回过的留言' : '只算不发，结果记在下面的留言记录里'}
+      </p>
+      {error && (
+        <div className="mt-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">⚠ 重算失败：{error}</div>
+      )}
+      {result && <ReplaySummary result={result} />}
+    </div>
+  )
+}
+
+/** 重算结果：处理了几条、打算发（演练）或已发（开）几条、跳过几条和各自的原因。 */
+function ReplaySummary({ result }: { result: ReplayResult }) {
+  const count = (action: ReplayRow['action']) => result.rows.filter(r => r.action === action).length
+  const skipped = skipBreakdown(result.rows)
+  return (
+    <div className="mt-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
+      <p>
+        处理了 {result.scanned} 条
+        {' · '}{result.mode === 'live' ? `已发 ${count('sent')} 条` : `打算发 ${count('planned')} 条`}
+        {count('failed') > 0 && ` · 没发成 ${count('failed')} 条`}
+        {' · '}跳过 {count('skipped')} 条
+      </p>
+      {skipped.length > 0 && (
+        <p className="mt-1 text-emerald-700">
+          跳过的原因：{skipped.map(s => `${s.label} ${s.count} 条`).join('、')}
+        </p>
+      )}
+    </div>
+  )
+}
+
 function Toggle({ label, hint, checked, onChange, disabled }: {
   label: string; hint?: string; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean
 }) {
@@ -201,6 +314,10 @@ export function CommentAutoReplyPanel({ clientId }: Props) {
   }
 
   const isDirty = JSON.stringify(draft) !== JSON.stringify({ ...DEFAULT_DRAFT, ...state.config })
+  // 重算按钮看的是已经存进库里的那一档，不是页面上还没保存的选择。
+  const savedMode = state.config.auto_answer_mode === 'dry_run' || state.config.auto_answer_mode === 'live'
+    ? state.config.auto_answer_mode
+    : null
   const set = <K extends keyof Config>(k: K, v: Config[K]) => setDraft(d => ({ ...d, [k]: v }))
 
   const runProbe = async () => {
@@ -383,6 +500,8 @@ export function CommentAutoReplyPanel({ clientId }: Props) {
             </label>
           ))}
         </div>
+        <p className="mt-1 text-xs text-slate-500">开档下，投诉、退款、改订单的留言仍然只留给人。</p>
+        {savedMode && <ReplayHeldComments clientId={clientId} mode={savedMode} />}
       </div>
 
       {/* Category toggles */}

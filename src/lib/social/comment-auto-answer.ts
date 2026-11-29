@@ -24,7 +24,7 @@
 
 import type { PublishedTourFact } from '@/lib/tour-catalog/publish-contract'
 import type { CommentDecision } from './comment-classifier'
-import { safeQuestionPublicReplyNoDm, type ReplyContext } from './comment-guardrails'
+import type { ReplyContext } from './comment-guardrails'
 import type { CommentIntent } from './comment-routing'
 import { answerSentences, safeFirstName, talksMoney } from './comment-tour-draft'
 
@@ -140,9 +140,23 @@ export function genericDm(name: string | null, hasTourCatalog: boolean): string 
   return `${hi(name)}, thanks for your comment on our page. ${invite}`
 }
 
-/** The public reply once a private message has landed. Says nothing about the answer itself. */
-export function sentPrivateMessageLine(name: string | null): string {
-  return `Thanks for asking${name ? `, ${name}` : ''} — we have sent you a private message with the details.`
+/**
+ * The public reply once a private message has landed. It says nothing about
+ * the answer itself. "with the details" is only said when the private message
+ * carries an answer (a price or catalog facts), not after the generic one.
+ */
+export function sentPrivateMessageLine(name: string | null, withDetails: boolean): string {
+  const tail = withDetails ? ' with the details' : ''
+  return `Thanks for asking${name ? `, ${name}` : ''} — we have sent you a private message${tail}.`
+}
+
+/**
+ * The public reply when no private message landed. Plain on purpose: the
+ * engine's older wording for this case carries an emoji and a link, and stays
+ * in use only for a client whose auto-answer is off.
+ */
+export function pleaseMessageUsLine(name: string | null): string {
+  return `Thanks for asking${name ? `, ${name}` : ''}. Please send us a message and we will be glad to help.`
 }
 
 /** A published catalog string, trimmed, without the full stop we add ourselves. */
@@ -262,13 +276,16 @@ function moneyFree(text: string): string | null {
   return talksMoney(text) ? null : text
 }
 
-/** The two public replies for "we could not answer here": with and without a private message. */
-function genericPublicPair(ctx: ReplyContext, name: string | null): PublicPair {
-  const named: ReplyContext = { ...ctx, authorFirstName: name ?? undefined }
-  const unnamed: ReplyContext = { ...ctx, authorFirstName: undefined }
+/**
+ * The two public replies that point to a private message instead of answering
+ * here: one for when it landed, one for when it did not. A first name that
+ * reads as money talk is dropped rather than sent.
+ */
+function publicPair(name: string | null, dmHasDetails: boolean): PublicPair {
   return {
-    publicAfterDm: moneyFree(sentPrivateMessageLine(name)) ?? moneyFree(sentPrivateMessageLine(null)),
-    publicNoDm: moneyFree(safeQuestionPublicReplyNoDm(named)) ?? moneyFree(safeQuestionPublicReplyNoDm(unnamed)),
+    publicAfterDm:
+      moneyFree(sentPrivateMessageLine(name, dmHasDetails)) ?? moneyFree(sentPrivateMessageLine(null, dmHasDetails)),
+    publicNoDm: moneyFree(pleaseMessageUsLine(name)) ?? moneyFree(pleaseMessageUsLine(null)),
   }
 }
 
@@ -284,13 +301,19 @@ const NOTHING: Omit<AutoAnswerPlan, 'rule'> = {
 }
 
 function pricePlan(input: PlanInput, name: string | null): AutoAnswerPlan {
-  const pair = genericPublicPair(input.ctx, name)
   const priceDm = priceDmFor(input.tour, name, input.composePrice)
   if (priceDm !== null && input.tour !== null) {
     // Answered only if the private message lands: the public reply carries no price.
-    return { ...NOTHING, rule: 'price_from_catalog', dm: priceDm, ...pair, needsHumanAfterDm: false, tourName: input.tour.name }
+    return {
+      ...NOTHING,
+      rule: 'price_from_catalog',
+      dm: priceDm,
+      ...publicPair(name, true),
+      needsHumanAfterDm: false,
+      tourName: input.tour.name,
+    }
   }
-  return { ...NOTHING, rule: 'price_generic', dm: genericDm(name, input.hasTourCatalog), ...pair }
+  return { ...NOTHING, rule: 'price_generic', dm: genericDm(name, input.hasTourCatalog), ...publicPair(name, false) }
 }
 
 function questionPlan(input: PlanInput, name: string | null): AutoAnswerPlan {
@@ -309,7 +332,7 @@ function questionPlan(input: PlanInput, name: string | null): AutoAnswerPlan {
       publicIsCatalogDraft: true,
     }
   }
-  return { ...NOTHING, rule: 'question_generic', dm: genericDm(name, input.hasTourCatalog), ...genericPublicPair(input.ctx, name) }
+  return { ...NOTHING, rule: 'question_generic', dm: genericDm(name, input.hasTourCatalog), ...publicPair(name, false) }
 }
 
 /** Praise keeps the thank-you it always got; the private message is the generic one. */

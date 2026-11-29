@@ -69,8 +69,12 @@ const PRICE_DM =
   'Hi Sam, thanks for asking about Land Classic — Harbour Loop. Price: NZD $2,000 per person. Single supplement: NZD $400. If you have any other questions, just reply here.'
 const GENERIC_DM =
   'Hi Sam, thanks for your comment on our page. If you would like tour details, dates or prices, just reply here and tell us which tour you are interested in.'
+/** Public reply after a private message that carries the answer. */
 const SENT_LINE = 'Thanks for asking, Sam — we have sent you a private message with the details.'
-const NO_DM_LINE = "Thanks for asking, Sam! You can reach our team any time at https://example.test and we'll be glad to help. 😊"
+/** Public reply after the generic private message. */
+const SENT_PLAIN = 'Thanks for asking, Sam — we have sent you a private message.'
+/** Public reply when no private message landed (auto-answer modes only). */
+const NO_DM_LINE = 'Thanks for asking, Sam. Please send us a message and we will be glad to help.'
 
 function config(mode: string | undefined, over: Partial<CommentConfig> = {}): CommentConfig {
   return {
@@ -227,12 +231,19 @@ describe.each([
     expect(res).toMatchObject({ public_replies: 0, private_replies: 0, needs_human: 1, auto_answer_dry_run_plans: 0, auto_answer_dms: 0 })
   })
 
-  it('an FAQ gets the old private message and the old public reply', async () => {
+  // Before this change the private-reply call never delivered a message, so
+  // "off" has always meant: the "no DM" public wording and no private message.
+  // The transport now works; off must still not use it.
+  it('an FAQ gets the "no DM" public reply and no private message is attempted', async () => {
     const res = await run(mode, 'Do I need a visa?', classified('question'))
-    expect(sendPrivateReply).toHaveBeenCalledWith('comment-1', 'old-consultant-will-be-in-touch', PAGE, 'page-token')
-    expect(replyToComment).toHaveBeenCalledWith('comment-1', 'old-public-after-dm', 'page-token')
-    expect(res).toMatchObject({ public_replies: 1, private_replies: 1, auto_answer_public_replies: 0, auto_answer_dms: 0 })
-    expect(rowUpdates[0].guardrail_flags).toEqual([])
+    expect(sendPrivateReply).not.toHaveBeenCalled()
+    expect(replyToComment).toHaveBeenCalledTimes(1)
+    expect(replyToComment).toHaveBeenCalledWith('comment-1', 'old-public-no-dm', 'page-token')
+    expect(res).toMatchObject({ public_replies: 1, private_replies: 0, auto_answer_public_replies: 0, auto_answer_dms: 0 })
+    expect(rowUpdates[0]).toMatchObject({
+      reply_status: 'replied', public_reply_text: 'old-public-no-dm', private_reply_sent: false, private_reply_text: null,
+      guardrail_flags: [],
+    })
   })
 
   it('praise gets its thank-you and no private message', async () => {
@@ -438,7 +449,8 @@ describe('live', () => {
       PAGE,
       'page-token',
     )
-    expect(replyToComment).toHaveBeenCalledWith('comment-1', SENT_LINE, 'page-token')
+    // The generic message carries no answer, so the public line does not say "with the details".
+    expect(replyToComment).toHaveBeenCalledWith('comment-1', SENT_PLAIN, 'page-token')
     expect(rowUpdates[0]).toMatchObject({ reply_status: 'replied', needs_human: true })
     expect(res).toMatchObject({ needs_human: 1, auto_answer_dms: 1 })
   })
@@ -544,7 +556,7 @@ describe('a comment that tries to give instructions (live)', () => {
     withCatalog()
     modelPicks([lineNo('Departure date: 25 March 2027')])
     const allowed = new Set([
-      PRICE_DM, GENERIC_DM, SENT_LINE, NO_DM_LINE,
+      PRICE_DM, GENERIC_DM, SENT_LINE, SENT_PLAIN, NO_DM_LINE,
       'Hi Sam, thanks for asking. Departure dates: 25 March 2027.',
       'Hi Sam, thanks for asking about Land Classic — Harbour Loop. Departure dates: 25 March 2027. If you have any other questions, just reply here.',
     ])

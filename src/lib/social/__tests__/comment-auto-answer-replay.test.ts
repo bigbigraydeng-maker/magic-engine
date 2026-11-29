@@ -61,7 +61,7 @@ const PRICE_DM =
 const GENERIC_DM =
   'Hi, thanks for your comment on our page. If you would like tour details, dates or prices, just reply here and tell us which tour you are interested in.'
 const SENT_LINE = 'Thanks for asking — we have sent you a private message with the details.'
-const NO_DM_LINE = "Thanks for asking! You can reach our team any time at https://example.test and we'll be glad to help. 😊"
+const NO_DM_LINE = 'Thanks for asking. Please send us a message and we will be glad to help.'
 
 type Row = Record<string, unknown>
 

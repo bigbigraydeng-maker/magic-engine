@@ -19,6 +19,7 @@ import {
   isAutoAnswerMode,
   parseAutoAnswerMode,
   planAutoAnswer,
+  pleaseMessageUsLine,
   priceDmFor,
   sentPrivateMessageLine,
   ungroundedDigits,
@@ -74,7 +75,12 @@ function plan(message: string, category: CommentCategory, over: Partial<PlanInpu
 }
 
 const GENERIC_DM = 'Hi Sam, thanks for your comment on our page. If you would like tour details, dates or prices, just reply here and tell us which tour you are interested in.'
+/** After a private message that carries the answer (a price). */
 const SENT_LINE = 'Thanks for asking, Sam — we have sent you a private message with the details.'
+/** After the generic private message: nothing is promised about its content. */
+const SENT_PLAIN = 'Thanks for asking, Sam — we have sent you a private message.'
+/** When no private message landed. */
+const NO_DM = 'Thanks for asking, Sam. Please send us a message and we will be glad to help.'
 
 describe('mode', () => {
   beforeEach(() => { delete process.env.SOCIAL_COMMENT_AUTO_ANSWER_KILL })
@@ -164,11 +170,13 @@ describe('price questions', () => {
       'Hi Sam, thanks for asking about Land Classic — Harbour Loop. Price: NZD $2,000 per person. Single supplement: NZD $400. If you have any other questions, just reply here.',
     )
     expect(result.publicAfterDm).toBe(SENT_LINE)
-    expect(result.publicNoDm).toBe("Thanks for asking, Sam! You can reach our team any time at https://example.test and we'll be glad to help. 😊")
+    expect(result.publicNoDm).toBe(NO_DM)
     for (const text of [result.publicAfterDm, result.publicNoDm]) {
       expect(text).not.toBeNull()
       expect(talksMoney(text ?? '')).toBe(false)
       expect(text).not.toMatch(/\d/)
+      // The auto-answer path never uses the older wording with an emoji and the site link.
+      expect(text).not.toMatch(/https?:|\p{Extended_Pictographic}/u)
     }
     // Answered only if the private message lands.
     expect(result).toMatchObject({ needsHumanAfterDm: false, needsHumanNoDm: true, tourName: 'Land Classic — Harbour Loop' })
@@ -203,7 +211,11 @@ describe('price questions', () => {
     ['the published price carries a link', { tour: tour({ displayPriceText: 'see www.example.test' }) }],
   ])('falls back to the generic message when %s', (_why, over) => {
     const result = plan('How much is it?', 'question', over)
-    expect(result).toMatchObject({ rule: 'price_generic', dm: GENERIC_DM, publicAfterDm: SENT_LINE, needsHumanAfterDm: true, needsHumanNoDm: true })
+    // The generic message carries no answer, so the public line does not say "with the details".
+    expect(result).toMatchObject({
+      rule: 'price_generic', dm: GENERIC_DM, publicAfterDm: SENT_PLAIN, publicNoDm: NO_DM,
+      needsHumanAfterDm: true, needsHumanNoDm: true,
+    })
     expect(result.dm).not.toMatch(/\d/)
   })
 
@@ -231,7 +243,7 @@ describe('price questions', () => {
   it('a first name that reads as money talk is dropped from the public reply, never sent as is', () => {
     const result = plan('How much?', 'question', { tour: tour(), ctx: { ...CTX, authorFirstName: 'Price' } })
     expect(result.publicAfterDm).toBe('Thanks for asking — we have sent you a private message with the details.')
-    expect(talksMoney(result.publicNoDm ?? '')).toBe(false)
+    expect(result.publicNoDm).toBe('Thanks for asking. Please send us a message and we will be glad to help.')
   })
 })
 
@@ -254,7 +266,10 @@ describe('other questions', () => {
 
   it('without a draft: acknowledged, not answered', () => {
     const result = plan('Is it suitable for slow walkers?', 'question')
-    expect(result).toMatchObject({ rule: 'question_generic', dm: GENERIC_DM, publicAfterDm: SENT_LINE, needsHumanAfterDm: true, needsHumanNoDm: true })
+    expect(result).toMatchObject({
+      rule: 'question_generic', dm: GENERIC_DM, publicAfterDm: SENT_PLAIN, publicNoDm: NO_DM,
+      needsHumanAfterDm: true, needsHumanNoDm: true,
+    })
   })
 
   it('an FAQ question follows the same rule as any other question', () => {
@@ -307,8 +322,20 @@ describe('wording', () => {
     expect(genericDm('Sam', true)).toBe(GENERIC_DM)
     expect(genericDm(null, true)).toBe('Hi, thanks for your comment on our page. If you would like tour details, dates or prices, just reply here and tell us which tour you are interested in.')
     expect(genericDm(null, false)).toBe('Hi, thanks for your comment on our page. If you would like more details or prices, just reply here and tell us what you are interested in.')
-    expect(sentPrivateMessageLine('Sam')).toBe(SENT_LINE)
-    expect(sentPrivateMessageLine(null)).toBe('Thanks for asking — we have sent you a private message with the details.')
+    expect(sentPrivateMessageLine('Sam', true)).toBe(SENT_LINE)
+    expect(sentPrivateMessageLine(null, true)).toBe('Thanks for asking — we have sent you a private message with the details.')
+    expect(sentPrivateMessageLine('Sam', false)).toBe(SENT_PLAIN)
+    expect(sentPrivateMessageLine(null, false)).toBe('Thanks for asking — we have sent you a private message.')
+    expect(pleaseMessageUsLine('Sam')).toBe(NO_DM)
+    expect(pleaseMessageUsLine(null)).toBe('Thanks for asking. Please send us a message and we will be glad to help.')
+  })
+
+  it('"with the details" is said only after a private message that carries an answer', () => {
+    expect(plan('How much is this tour?', 'question', { tour: tour() }).publicAfterDm).toBe(SENT_LINE)
+    expect(plan('How much is this tour?', 'question').publicAfterDm).toBe(SENT_PLAIN)
+    expect(plan('Is it suitable for slow walkers?', 'question').publicAfterDm).toBe(SENT_PLAIN)
+    // A catalog answer is its own public reply; it does not point to the private message at all.
+    expect(plan('Are they guided?', 'question', { draft: DRAFT }).publicAfterDm).toBe(DRAFT.reply)
   })
 
   it('a client without a tour catalog is never told about tours', () => {
@@ -317,7 +344,12 @@ describe('wording', () => {
   })
 
   it('our own strings carry no link, no emoji, no digit and no promise that someone will be in touch', () => {
-    for (const text of [genericDm('Sam', true), genericDm(null, false), sentPrivateMessageLine('Sam'), composePriceDm(tour({ displayPriceText: 'x', singleSupplement: 'y', name: 'z' }), 'Sam')]) {
+    const ours = [
+      genericDm('Sam', true), genericDm(null, false),
+      sentPrivateMessageLine('Sam', true), sentPrivateMessageLine('Sam', false), pleaseMessageUsLine('Sam'),
+      composePriceDm(tour({ displayPriceText: 'x', singleSupplement: 'y', name: 'z' }), 'Sam'),
+    ]
+    for (const text of ours) {
       expect(text).not.toMatch(/https?:|www\.|@/)
       expect(text).not.toMatch(/\p{Extended_Pictographic}/u)
       expect(text).not.toMatch(/\d/)

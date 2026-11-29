@@ -15,14 +15,16 @@
  * shouldHide is still hidden, as before. If classification throws, nothing is
  * hidden or sent — the comment waits for a person.
  *
- * DM-first: when a send is allowed, the DM goes out before the public reply, so
- * the public "we've messaged you" wording is only used when the DM actually
- * landed (otherwise a no-DM public variant is used — never a false claim).
+ * No private message with auto-answer off: when a send is allowed, only the
+ * public reply goes out, in its "no DM" wording. The private-reply call this
+ * path used to make posted to a Graph edge that never delivered a message, so
+ * that wording is all any customer has ever seen; "off" keeps it exactly so.
  *
  * Auto-answer: the paragraphs above describe a client whose auto_answer_mode is
  * 'off'. In 'dry_run' and 'live' every comment that is not spam is planned by
  * comment-auto-answer.ts instead (complaints, refunds and booking changes are
- * still left to a person); a dry run stores the plan and sends nothing.
+ * still left to a person); a dry run stores the plan and sends nothing, and
+ * live sends one private message first, then the public reply.
  *
  * A send that is attempted but fails is recorded as reply_status='failed' with
  * an error_message and retried on a later run (bounded by MAX_ATTEMPTS) — a
@@ -34,7 +36,7 @@ import { getMetaTokenForClient } from '@/lib/meta/token-manager'
 import { fetchPagePosts, fetchPageReels, fetchPostText, type HalvingStats, type PostText } from '@/lib/meta/page-posts'
 import { authorizeConfiguredPage } from '@/lib/meta/page-sync-authorization'
 import { fetchAdStoryIds } from '@/lib/meta/ads-posts'
-import { fetchPostCommentsResult, replyToComment, sendPrivateReply, hideComment, PageComment } from '@/lib/meta/comments'
+import { fetchPostCommentsResult, replyToComment, hideComment, PageComment } from '@/lib/meta/comments'
 import {
   isPersistableFailure,
   isStillSkipped,
@@ -584,7 +586,7 @@ async function autoAnswerClaimed(a: AutoAnswerArgs): Promise<Outcome | null> {
   }
 }
 
-/** Classify a claimed comment, act (DM-first), and finalise its row. */
+/** Classify a claimed comment, act, and finalise its row. */
 async function processClaimedComment(
   comment: PageComment,
   claim: Claim,
@@ -652,12 +654,13 @@ async function processClaimedComment(
     return { publicReplied: false, dmSent: false, hidden: false, needsHuman: decision.needsHuman, failed: false }
   }
 
-  // DM-first, so the public "we've messaged you" wording is only used if it landed.
-  let dmSent = false
-  if (decision.privateReply && config.private_reply_enabled) {
-    dmSent = (await sendPrivateReply(comment.commentId, decision.privateReply, config.fb_page_id, pageToken)).ok
-  }
-  const publicText = (dmSent && decision.publicReplyAfterDm) ? decision.publicReplyAfterDm : decision.publicReply
+  // Auto-answer off: no private message, and so the "no DM" public wording.
+  // This is deliberate. The private-reply call that used to sit here never
+  // delivered anything (wrong Graph edge), so this is what every customer has
+  // seen so far, and a client whose switch is off must see no change when the
+  // transport is fixed. Private messages are sent by the auto-answer modes only.
+  const dmSent = false
+  const publicText = decision.publicReply
 
   let publicReplyId: string | null = null
   let publicFailed = false
@@ -667,7 +670,6 @@ async function processClaimedComment(
   }
 
   const status = publicReplyId ? 'replied'
-    : dmSent ? 'dm_sent'
     : publicFailed ? 'failed'
     : decision.needsHuman ? 'pending'
     : 'skipped'
@@ -678,7 +680,7 @@ async function processClaimedComment(
     error: publicFailed ? 'replyToComment returned null (check pages_manage_engagement scope / rate limit)' : undefined,
   })
 
-  if (publicReplyId || dmSent) await recordFlywheel(comment, config, decision, { publicReplyId, dmSent, hidden: false })
+  if (publicReplyId) await recordFlywheel(comment, config, decision, { publicReplyId, dmSent, hidden: false })
 
   return {
     publicReplied: publicReplyId !== null,
