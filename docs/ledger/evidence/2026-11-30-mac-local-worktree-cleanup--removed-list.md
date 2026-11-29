@@ -1,0 +1,61 @@
+# 2026-11-30 本机旧代码副本清理清单
+
+PM 回「删」后用 git worktree remove（不强删）逐个删除，55 个全部成功，分支都保留。空闲空间 30.8GB → 52.3GB。
+
+- /private/tmp/ledger-verify-20261126
+- /private/tmp/ledger-verify-20261126-late
+- /private/tmp/ledger-verify-20261127
+- ~/.ccswitch/worktrees/magic-engine/just-test
+- ~/.codex/.chatgpt-projects/g-p-6a7ad1195b048191b612ac87d1431cc2/magic-engine-impact-audit
+- ~/.codex/.chatgpt-projects/g-p-6a7ad1195b048191b612ac87d1431cc2/worktrees/issue-1025-dnc
+- ~/.codex/.chatgpt-projects/g-p-6a7ad1195b048191b612ac87d1431cc2/worktrees/issue-1073-group-g
+- ~/.codex/.chatgpt-projects/g-p-6a7ad1195b048191b612ac87d1431cc2/worktrees/issue-1121-redaction
+- ~/.codex/.chatgpt-projects/g-p-6a7ad1195b048191b612ac87d1431cc2/worktrees/issue-1184-campaign-docx
+- ~/.codex/.chatgpt-projects/g-p-6a7ad1195b048191b612ac87d1431cc2/worktrees/issue-1213-dataforseo-warning
+- ~/.codex/.chatgpt-projects/g-p-6a7ad1195b048191b612ac87d1431cc2/worktrees/issue-1221-local-bridge
+- ~/.codex/.chatgpt-projects/g-p-6a7ad1195b048191b612ac87d1431cc2/worktrees/issue-1234-atomic
+- ~/.codex/.chatgpt-projects/g-p-6a7ad1195b048191b612ac87d1431cc2/worktrees/issue-1235-poll
+- ~/.codex/.chatgpt-projects/g-p-6a7ad1195b048191b612ac87d1431cc2/worktrees/issue-1296-cts-7day-post-bridge
+- ~/.codex/.chatgpt-projects/g-p-6a7ad1195b048191b612ac87d1431cc2/worktrees/issue-1379
+- ~/.codex/.chatgpt-projects/g-p-6a7ad1195b048191b612ac87d1431cc2/worktrees/issue-1383
+- ~/.codex/.chatgpt-projects/g-p-6a7ad1195b048191b612ac87d1431cc2/worktrees/issue-1386
+- ~/.codex/.chatgpt-projects/g-p-6a7ad1195b048191b612ac87d1431cc2/worktrees/issue-1388
+- ~/.codex/.chatgpt-projects/g-p-6a7ad1195b048191b612ac87d1431cc2/worktrees/issue-1390
+- ~/.codex/.chatgpt-projects/g-p-6a7ad1195b048191b612ac87d1431cc2/worktrees/issue-1413
+- ~/Projects/magic-engine-broll-inngest
+- ~/Projects/magic-engine-capi-stage
+- ~/Projects/magic-engine-cover
+- ~/Projects/magic-engine-cts-customer-zero
+- ~/Projects/magic-engine-cts-video-handoff
+- ~/Projects/magic-engine-enquiry-digest
+- ~/Projects/magic-engine-meta-ads-truncation
+- ~/Projects/magic-engine-password-login
+- ~/Projects/magic-engine-render-fix
+- ~/Projects/magic-engine-sic
+- ~/Projects/magic-engine-tiktok-review
+- ~/Projects/magic-engine-tour-poster
+- ~/Projects/magic-engine-wt-97
+- ~/Projects/magic-engine-wt-serpfix
+- ~/Projects/magic-engine-wt-tailor-covers
+- ~/Projects/me-docs-rescue
+- ~/Projects/me-tm-delete
+- ~/Projects/me-wt-tm-notes
+- ~/Projects/chinatravel-brochure-v6
+- ~/Projects/chinatravel-contact-address
+- ~/Projects/chinatravel-me-click-beacon
+- ~/Projects/chinatravel-seo-best-of-china
+- ~/Projects/chinatravel-seo-destinations
+- ~/Projects/chinatravel-seo-natural-china
+- ~/Projects/chinatravel-seo-shanghai-surroundings
+- ~/Projects/chinatravel-seo-tale-of-two-cities
+- ~/Projects/chinatravel-traveller-form
+- ~/Projects/chinatravel-wt-attr
+- ~/Projects/chinatravel-wt-bf26
+- ~/Projects/chinatravel-wt-hotel-stars
+- ~/Projects/chinatravel-wt-seo-health
+- ~/Projects/chinatravel-wt-sh-lp
+- ~/Projects/chinatravel-wt-signature-5star
+- ~/Projects/digital-human-hardening
+- ~/Projects/reelsmate-script-upgrade
+
+补充（同日 PM 回「删这 7 个」）：另删 .claude/worktrees 下 7 个 30 天以上没动、干净且已存到 GitHub 的副本：ci-cut-pr-check-minutes、quirky-pasteur-ce6113、customer-meta-ads-review-d1aac4、crm-ai-design、gate-106、postcard-106、amazing-dewdney-bf02a7。
