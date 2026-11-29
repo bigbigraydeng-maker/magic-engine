@@ -28,7 +28,17 @@ interface Config {
   lookback_days: number
   max_replies_per_run: number
   pinned_post_ids: string[]
+  auto_answer_mode: AutoAnswerMode
 }
+
+type AutoAnswerMode = 'off' | 'dry_run' | 'live'
+
+/** 「机器自己回留言」三档。文案给不懂技术的运营看，写的是做了之后会发生什么。 */
+const AUTO_ANSWER_CHOICES: ReadonlyArray<{ value: AutoAnswerMode; label: string; hint: string }> = [
+  { value: 'off', label: '关', hint: '只自己回问候、夸奖和固定问答，其余留给人' },
+  { value: 'dry_run', label: '演练', hint: '算出会怎么回并记下来，不发出去' },
+  { value: 'live', label: '开', hint: '自己回留言并给留言的人发一条私信；投诉、退款、改订单仍留给人' },
+]
 
 interface PostSummary {
   post_id: string
@@ -85,6 +95,7 @@ const DEFAULT_DRAFT: Config = {
   lookback_days: 7,
   max_replies_per_run: 20,
   pinned_post_ids: [],
+  auto_answer_mode: 'off',
 }
 
 function Toggle({ label, hint, checked, onChange, disabled }: {
@@ -345,6 +356,34 @@ export function CommentAutoReplyPanel({ clientId }: Props) {
           )}
         </div>
       )}
+
+      {/* Auto-answer mode */}
+      <div
+        role="radiogroup"
+        aria-labelledby={`auto-answer-mode-${clientId}`}
+        className="mt-3 rounded-lg border border-slate-200 p-3"
+      >
+        <div id={`auto-answer-mode-${clientId}`} className="text-sm font-bold text-slate-700">机器自己回留言</div>
+        <div className="mt-1 divide-y divide-slate-100">
+          {AUTO_ANSWER_CHOICES.map(choice => (
+            <label key={choice.value} className="flex cursor-pointer items-start gap-3 py-2">
+              <input
+                type="radio"
+                name={`auto-answer-mode-${clientId}`}
+                value={choice.value}
+                checked={draft.auto_answer_mode === choice.value}
+                onChange={() => set('auto_answer_mode', choice.value)}
+                disabled={saving}
+                className="mt-0.5 h-4 w-4 flex-shrink-0 accent-cyan-600 disabled:opacity-50"
+              />
+              <span className="min-w-0">
+                <span className="block text-sm font-semibold text-slate-700">{choice.label}</span>
+                <span className="block text-xs text-slate-500">{choice.hint}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      </div>
 
       {/* Category toggles */}
       <div className="mt-3 divide-y divide-slate-100 border-t border-slate-100">

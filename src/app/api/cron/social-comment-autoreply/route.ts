@@ -44,7 +44,10 @@ export async function GET(req: NextRequest) {
 
   const { data, error } = await supabaseAdmin
     .from('social_comment_config')
-    .select('client_id, fb_page_id, auto_reply_praise, auto_reply_question, auto_reply_complaint, auto_hide_spam, private_reply_enabled, lookback_days, max_replies_per_run, pinned_post_ids')
+    // '*' rather than a column list: auto_answer_mode is read when the column
+    // exists and reads as 'off' when it does not, so this job keeps running
+    // whichever of the code and its migration reaches production first.
+    .select('*')
     .eq('enabled', true)
 
   if (error) {
@@ -67,6 +70,13 @@ export async function GET(req: NextRequest) {
   const publicReplies = results.reduce((s, r) => s + (r.public_replies ?? 0), 0)
   const privateReplies = results.reduce((s, r) => s + (r.private_replies ?? 0), 0)
   const hidden = results.reduce((s, r) => s + (r.hidden ?? 0), 0)
+  // Auto-answer totals across clients (each client's own numbers are in `results`).
+  const autoAnswer = {
+    public_replies: results.reduce((s, r) => s + (r.auto_answer_public_replies ?? 0), 0),
+    dms_sent: results.reduce((s, r) => s + (r.auto_answer_dms ?? 0), 0),
+    dm_failures: results.reduce((s, r) => s + (r.auto_answer_dm_failures ?? 0), 0),
+    dry_run_plans: results.reduce((s, r) => s + (r.auto_answer_dry_run_plans ?? 0), 0),
+  }
 
   // A client whose scan did not complete (Meta rejected the post list, token
   // refused, Page not verified…) is a failed run, not a "completed" one — the
@@ -80,7 +90,7 @@ export async function GET(req: NextRequest) {
     processed: results.length,
     completed: results.length - failed,
     failed,
-    summary: { public_replies: publicReplies, private_replies: privateReplies, hidden, results },
+    summary: { public_replies: publicReplies, private_replies: privateReplies, hidden, auto_answer: autoAnswer, results },
     ...(failureNote ? { error: failureNote } : {}),
   })
 
@@ -90,6 +100,7 @@ export async function GET(req: NextRequest) {
     public_replies: publicReplies,
     private_replies: privateReplies,
     hidden,
+    auto_answer: autoAnswer,
     failed,
     results,
   })

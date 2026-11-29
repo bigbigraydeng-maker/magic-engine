@@ -190,7 +190,7 @@ beforeEach(() => {
   vi.mocked(loadSocialFactSource).mockResolvedValue({ ok: false, reason: 'catalog_not_published' })
   vi.mocked(authorizeConfiguredPage).mockResolvedValue({ ok: true, pageToken: 'page-token', via: 'staff_verified' })
   vi.mocked(replyToComment).mockResolvedValue('reply-1')
-  vi.mocked(sendPrivateReply).mockResolvedValue(true)
+  vi.mocked(sendPrivateReply).mockResolvedValue({ ok: true })
   vi.mocked(hideComment).mockResolvedValue(true)
   const actual = routingHold.actual
   if (!actual) throw new Error('routeComment actual missing')
@@ -328,7 +328,7 @@ describe('comment auto-reply route gate', () => {
   it('an FAQ still gets the private reply and the public reply', async () => {
     const res = await run('Do I need a visa?', wouldSend())
     expect(hideComment).not.toHaveBeenCalled()
-    expect(sendPrivateReply).toHaveBeenCalledWith('comment-1', 'private-template', 'page-token')
+    expect(sendPrivateReply).toHaveBeenCalledWith('comment-1', 'private-template', PAGE, 'page-token')
     expect(replyToComment).toHaveBeenCalledWith('comment-1', 'public-after-dm', 'page-token')
     expect(res).toMatchObject({ public_replies: 1, private_replies: 1, hidden: 0, failed: 0 })
   })

@@ -8,7 +8,8 @@
  * (reading comments other people wrote) and pages_manage_engagement (reply/hide).
  * Without pages_read_user_content Graph answers #10 on every such read.
  * Private replies additionally require pages_messaging and only work within
- * 7 days of the comment, once per comment.
+ * 7 days of the comment, once per comment. They are sent through the Page's
+ * /messages edge (see sendPrivateReply), not through the comment.
  */
 
 import { GRAPH_BASE } from './graph-base'
@@ -66,7 +67,7 @@ export type CommentFetchResult =
   | { ok: false; failure: CommentFetchFailure }
 
 interface GraphErrorBody {
-  error?: { message?: string; code?: number; error_subcode?: number }
+  error?: { message?: string; code?: number; error_subcode?: number; type?: string }
 }
 
 function reasonFor(
@@ -205,36 +206,126 @@ export async function replyToComment(
   return json.id ?? null
 }
 
+/** Remove the access token from text that is about to be logged or stored. */
+function withoutToken(text: string, pageAccessToken: string): string {
+  let out = text
+  if (pageAccessToken.length > 0) {
+    out = out.split(pageAccessToken).join('[token]').split(encodeURIComponent(pageAccessToken)).join('[token]')
+  }
+  return out.replace(/access_token=[^&\s"']+/gi, 'access_token=[token]')
+}
+
+/** A short, token-free line for a failed Graph call: status, Graph code / subcode / type, start of the message. */
+function graphFailureSummary(status: number, rawBody: string, pageAccessToken: string): string {
+  let parsed: GraphErrorBody | null = null
+  try {
+    parsed = JSON.parse(rawBody) as GraphErrorBody
+  } catch {
+    parsed = null
+  }
+  const err = parsed?.error
+  const parts = [`HTTP ${status}`]
+  if (typeof err?.code === 'number') parts.push(`code ${err.code}`)
+  if (typeof err?.error_subcode === 'number') parts.push(`subcode ${err.error_subcode}`)
+  if (typeof err?.type === 'string') parts.push(err.type)
+  // Scrub before cutting: a cut through the middle of the token would leave a piece no pattern matches.
+  const message = withoutToken(typeof err?.message === 'string' ? err.message : rawBody, pageAccessToken)
+  return `${parts.join(' ')}: ${message.replace(/\s+/g, ' ').trim().slice(0, 200)}`
+}
+
+export type PrivateReplyResult = { ok: true } | { ok: false; error: string }
+
 /**
- * Send a private (DM) reply to the person who wrote a comment.
- * Only valid within 7 days of the comment and once per comment.
- * Returns true on success.
+ * Send ONE private reply (a Messenger message) to the person who wrote a comment.
+ *
+ * Meta's rule (Messenger Platform → Private Replies): POST /{PAGE-ID}/messages
+ * with `recipient.comment_id`. One private reply per comment, only within 7 days
+ * of the comment, and the conversation can continue only after the person
+ * replies. The older /{comment-id}/private_replies edge this function used to
+ * call never delivered a message.
+ *
+ * `error` is safe to store and show: it never contains the access token.
  */
 export async function sendPrivateReply(
   commentId: string,
   message: string,
+  pageId: string,
   pageAccessToken: string,
-): Promise<boolean> {
-  const url = `${GRAPH_BASE}/${commentId}/private_replies`
+): Promise<PrivateReplyResult> {
+  const url = `${GRAPH_BASE}/${pageId}/messages?access_token=${encodeURIComponent(pageAccessToken)}`
+  const payload = {
+    recipient: { comment_id: commentId },
+    message: { text: message },
+    messaging_type: 'RESPONSE',
+  }
   let res: Response
   try {
     res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ message, access_token: pageAccessToken }).toString(),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
     })
   } catch (err) {
-    console.error('[meta/comments] sendPrivateReply error:', err)
-    return false
+    const error = withoutToken(`network: ${err instanceof Error ? err.message : String(err)}`, pageAccessToken).slice(0, 240)
+    console.error('[meta/comments] sendPrivateReply error:', error)
+    return { ok: false, error }
   }
 
+  const body = await res.text().catch(() => '')
+  if (!res.ok || /^\s*\{\s*"error"/.test(body)) {
+    const error = graphFailureSummary(res.status, body, pageAccessToken)
+    console.error('[meta/comments] sendPrivateReply failed:', error)
+    return { ok: false, error }
+  }
+
+  return { ok: true }
+}
+
+/**
+ * Has the Page already replied under this comment?
+ *
+ *   true   a reply written by the Page is there
+ *   false  every reply (there may be none) has a known author that is not the Page
+ *   null   we cannot tell: the read failed, there are more replies than one
+ *          page, or a reply came back without its author
+ *
+ * Callers treat null as "do not send".
+ */
+export async function pageHasReplied(
+  commentId: string,
+  pageId: string,
+  pageAccessToken: string,
+): Promise<boolean | null> {
+  const params = new URLSearchParams({
+    fields: 'id,from',
+    filter: 'stream',
+    limit: '100',
+    access_token: pageAccessToken,
+  })
+  let res: Response
+  try {
+    res = await fetch(`${GRAPH_BASE}/${commentId}/comments?${params.toString()}`)
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    console.error('[meta/comments] pageHasReplied error:', withoutToken(message, pageAccessToken))
+    return null
+  }
   if (!res.ok) {
     const body = await res.text().catch(() => '')
-    console.error(`[meta/comments] sendPrivateReply HTTP ${res.status}:`, body.slice(0, 300))
-    return false
+    console.error('[meta/comments] pageHasReplied failed:', graphFailureSummary(res.status, body, pageAccessToken))
+    return null
   }
 
-  return true
+  let json: { data?: RawComment[]; paging?: { next?: string } }
+  try {
+    json = (await res.json()) as { data?: RawComment[]; paging?: { next?: string } }
+  } catch {
+    return null
+  }
+  if (!Array.isArray(json.data)) return null
+  if (json.data.some((reply) => reply.from?.id === pageId)) return true
+  if (json.paging?.next) return null
+  return json.data.every((reply) => typeof reply.from?.id === 'string') ? false : null
 }
 
 /**

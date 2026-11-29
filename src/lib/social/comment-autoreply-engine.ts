@@ -19,6 +19,11 @@
  * the public "we've messaged you" wording is only used when the DM actually
  * landed (otherwise a no-DM public variant is used — never a false claim).
  *
+ * Auto-answer: the paragraphs above describe a client whose auto_answer_mode is
+ * 'off'. In 'dry_run' and 'live' every comment that is not spam is planned by
+ * comment-auto-answer.ts instead (complaints, refunds and booking changes are
+ * still left to a person); a dry run stores the plan and sends nothing.
+ *
  * A send that is attempted but fails is recorded as reply_status='failed' with
  * an error_message and retried on a later run (bounded by MAX_ATTEMPTS) — a
  * failed reply is never silently dropped.
@@ -43,6 +48,15 @@ import { ReplyContext } from './comment-guardrails'
 import { routeComment, type CommentIntent } from './comment-routing'
 import { draftTourAnswer } from './comment-tour-draft'
 import { loadSocialFactSource, type SocialFactSource } from './weekly-loop/fact-aliases'
+import {
+  effectiveAutoAnswerMode,
+  TOUR_DRAFT_FLAG,
+  TOUR_NAME_FLAG_PREFIX,
+  type ActiveAutoAnswerMode,
+} from './comment-auto-answer'
+import { prepareAutoAnswer, recordDryRun, sendPlanned } from './comment-auto-answer-run'
+
+export { TOUR_DRAFT_FLAG, TOUR_NAME_FLAG_PREFIX }
 
 export interface CommentConfig {
   client_id: string
@@ -55,6 +69,8 @@ export interface CommentConfig {
   lookback_days: number
   max_replies_per_run: number
   pinned_post_ids?: string[] | null
+  /** 'off' | 'dry_run' | 'live'. Missing or unknown reads as 'off' (see comment-auto-answer.ts). */
+  auto_answer_mode?: string | null
 }
 
 export interface ClientRunResult {
@@ -68,6 +84,14 @@ export interface ClientRunResult {
   needs_human?: number
   /** needs_human comments that got a catalog-grounded draft for a person to send. */
   drafts?: number
+  /** Auto-answer (live): public replies the machine posted by itself. Also counted in public_replies. */
+  auto_answer_public_replies?: number
+  /** Auto-answer (live): private messages that landed. Also counted in private_replies. */
+  auto_answer_dms?: number
+  /** Auto-answer (live): private messages Meta did not accept. */
+  auto_answer_dm_failures?: number
+  /** Auto-answer (dry run): answers that were worked out and stored, not sent. */
+  auto_answer_dry_run_plans?: number
   failed?: number
   error?: string
   /** Page these numbers belong to — the to-do lane needs it to name the Page. */
@@ -223,7 +247,10 @@ export async function processClientComments(config: CommentConfig): Promise<Clie
 
     const candidates = (await filterProcessable(comments)).slice(0, config.max_replies_per_run)
 
-    const tally = { public_replies: 0, private_replies: 0, hidden: 0, needs_human: 0, failed: 0, drafts: 0 }
+    const tally = {
+      public_replies: 0, private_replies: 0, hidden: 0, needs_human: 0, failed: 0, drafts: 0,
+      auto_answer_public_replies: 0, auto_answer_dms: 0, auto_answer_dm_failures: 0, auto_answer_dry_run_plans: 0,
+    }
     const scratch = newDraftScratch(clientId, pageToken)
     for (const comment of candidates) {
       const claim = await claimComment(comment, config)
@@ -235,6 +262,10 @@ export async function processClientComments(config: CommentConfig): Promise<Clie
       tally.needs_human += outcome.needsHuman ? 1 : 0
       tally.failed += outcome.failed ? 1 : 0
       tally.drafts += outcome.drafted ? 1 : 0
+      tally.auto_answer_public_replies += outcome.auto === 'live' && outcome.publicReplied ? 1 : 0
+      tally.auto_answer_dms += outcome.auto === 'live' && outcome.dmSent ? 1 : 0
+      tally.auto_answer_dm_failures += outcome.autoDmFailed ? 1 : 0
+      tally.auto_answer_dry_run_plans += outcome.auto === 'dry_run' ? 1 : 0
     }
 
     return {
@@ -270,9 +301,9 @@ export function belongsToPage(postId: string, pageId: string): boolean {
   return !postId.includes('_') || postId.startsWith(`${pageId}_`)
 }
 
-interface CommentContext extends ReplyContext { clientId: string; adAccountId: string | null }
+export interface CommentContext extends ReplyContext { clientId: string; adAccountId: string | null }
 
-async function loadClientContext(clientId: string): Promise<CommentContext> {
+export async function loadClientContext(clientId: string): Promise<CommentContext> {
   const { data } = await supabaseAdmin
     .from('clients')
     .select('name, domain, meta_ad_account_id')
@@ -370,7 +401,12 @@ async function claimComment(comment: PageComment, config: CommentConfig): Promis
   return updated ? { rowId: row.id, attempts: nextAttempts } : null
 }
 
-interface Outcome { publicReplied: boolean; dmSent: boolean; hidden: boolean; needsHuman: boolean; failed: boolean; drafted?: boolean }
+interface Outcome {
+  publicReplied: boolean; dmSent: boolean; hidden: boolean; needsHuman: boolean; failed: boolean; drafted?: boolean
+  /** Set when an auto-answer mode handled the comment. */
+  auto?: ActiveAutoAnswerMode
+  autoDmFailed?: boolean
+}
 
 function categoryAllowed(category: CommentCategory, config: CommentConfig): boolean {
   if (category === 'praise') return config.auto_reply_praise
@@ -421,11 +457,6 @@ function handoffDecision(decision: CommentDecision, block: CommentAutoReplyBlock
     : [...decision.guardrailFlags, flag]
   return { ...decision, needsHuman: true, shouldHide: false, guardrailFlags: flags }
 }
-
-export const TOUR_DRAFT_FLAG = 'tour_draft'
-
-/** Prefix of the flag naming the tour a draft was written from, so the reviewer can see it. */
-export const TOUR_NAME_FLAG_PREFIX = 'tour:'
 
 function withDraft(decision: CommentDecision, tourName: string): CommentDecision {
   const flags = decision.guardrailFlags.filter((f) => f !== TOUR_DRAFT_FLAG && !f.startsWith(TOUR_NAME_FLAG_PREFIX))
@@ -496,6 +527,63 @@ function classifierErrorDecision(): CommentDecision {
   }
 }
 
+interface AutoAnswerArgs {
+  mode: ActiveAutoAnswerMode
+  comment: PageComment
+  claim: Claim
+  config: CommentConfig
+  decision: CommentDecision
+  gate: CommentAutoReplyGate
+  ctx: ReplyContext
+  scratch: DraftScratch
+}
+
+export const AUTO_ANSWER_HELD_FLAG = 'auto_answer_held'
+
+/**
+ * Auto-answer for one claimed comment: store the plan (dry run) or send it
+ * (live). A dry run never calls Meta.
+ *
+ * Null means the comment is left to a person AND the old gate would not have
+ * replied either, so the caller's handoff path records it as it always did.
+ * When the old gate WOULD have replied but the plan says "leave it", the row is
+ * held here instead: in an auto-answer mode the old replies are never sent.
+ */
+async function autoAnswerClaimed(a: AutoAnswerArgs): Promise<Outcome | null> {
+  const prepared = await prepareAutoAnswer(a.comment, a.decision, a.ctx, {
+    allowDm: a.config.private_reply_enabled,
+    allowPublicPraise: a.config.auto_reply_praise,
+    allowPublicQuestion: a.config.auto_reply_question,
+    catalogKilled: isTourDraftKilled(),
+  }, a.scratch)
+  if (prepared.kind === 'handoff') {
+    if (!a.gate.send) return null
+    const held = { ...a.decision, needsHuman: true, shouldHide: false, guardrailFlags: [...a.decision.guardrailFlags, AUTO_ANSWER_HELD_FLAG] }
+    await finalise(a.claim.rowId, held, { status: 'pending', hidden: false, dmSent: false, publicReplyId: null, publicText: null })
+    return { publicReplied: false, dmSent: false, hidden: false, needsHuman: true, failed: false }
+  }
+
+  if (a.mode === 'dry_run') {
+    // Recorded as the engine would have recorded it with auto-answer off, so the human queue does not move.
+    const asBefore = a.gate.send ? a.decision : handoffDecision(a.decision, a.gate.block)
+    const stored = await recordDryRun(a.claim.rowId, prepared.plan, asBefore)
+    return {
+      publicReplied: false, dmSent: false, hidden: false, failed: false,
+      needsHuman: asBefore.needsHuman, drafted: stored.storedCatalogDraft, auto: 'dry_run',
+    }
+  }
+
+  const target = { rowId: a.claim.rowId, commentId: a.comment.commentId, pageId: a.config.fb_page_id }
+  const sent = await sendPlanned(target, prepared.plan, a.decision, a.scratch.pageToken)
+  if (sent.publicReplyId || sent.dmSent) {
+    await recordFlywheel(a.comment, a.config, a.decision, { publicReplyId: sent.publicReplyId, dmSent: sent.dmSent, hidden: false })
+  }
+  return {
+    publicReplied: sent.publicReplyId !== null, dmSent: sent.dmSent, hidden: false,
+    needsHuman: sent.needsHuman, failed: sent.status === 'failed', auto: 'live', autoDmFailed: sent.dmFailed,
+  }
+}
+
 /** Classify a claimed comment, act (DM-first), and finalise its row. */
 async function processClaimedComment(
   comment: PageComment,
@@ -534,6 +622,15 @@ async function processClaimedComment(
   // Greeting, FAQ or genuine praise only. Price, complaint, refund, unknown, and
   // routing errors are not replied to or DM'd — they join the needs_human queue.
   const gate = assessCommentAutoReply(comment.message, decision.category)
+
+  // Auto-answer (dry run or live) plans every remaining comment itself. Null
+  // means "leave it to a person", which is the handoff path below, unchanged.
+  const autoMode = effectiveAutoAnswerMode(config.auto_answer_mode)
+  if (autoMode !== 'off') {
+    const auto = await autoAnswerClaimed({ mode: autoMode, comment, claim, config, decision, gate, ctx, scratch })
+    if (auto) return auto
+  }
+
   if (!gate.send) {
     const handoff = handoffDecision(decision, gate.block)
     // A question we will not auto-answer may still get a catalog-grounded DRAFT.
@@ -558,7 +655,7 @@ async function processClaimedComment(
   // DM-first, so the public "we've messaged you" wording is only used if it landed.
   let dmSent = false
   if (decision.privateReply && config.private_reply_enabled) {
-    dmSent = await sendPrivateReply(comment.commentId, decision.privateReply, pageToken)
+    dmSent = (await sendPrivateReply(comment.commentId, decision.privateReply, config.fb_page_id, pageToken)).ok
   }
   const publicText = (dmSent && decision.publicReplyAfterDm) ? decision.publicReplyAfterDm : decision.publicReply
 
@@ -624,10 +721,10 @@ async function finalise(rowId: string, decision: CommentDecision, r: FinaliseRes
   if (error) console.error('[autoreply-engine] finalise update failed:', error.message)
 }
 
-async function recordFlywheel(
-  comment: PageComment,
-  config: CommentConfig,
-  decision: CommentDecision,
+export async function recordFlywheel(
+  comment: Pick<PageComment, 'commentId'>,
+  config: Pick<CommentConfig, 'client_id'>,
+  decision: Pick<CommentDecision, 'category'>,
   result: { publicReplyId: string | null; dmSent: boolean; hidden: boolean },
 ): Promise<void> {
   await supabaseAdmin.from('flywheel_actions').insert({
@@ -645,14 +742,14 @@ async function recordFlywheel(
   }).then(() => {}, () => { /* non-fatal */ })
 }
 
-function firstName(fullName: string | null): string | undefined {
+export function firstName(fullName: string | null): string | undefined {
   if (!fullName) return undefined
   const first = fullName.trim().split(/\s+/)[0]
   return first || undefined
 }
 
 /** Deterministic small seed from a comment id, to rotate praise fallback templates. */
-function seedFrom(commentId: string): number {
+export function seedFrom(commentId: string): number {
   let h = 0
   for (let i = 0; i < commentId.length; i++) h = (h + commentId.charCodeAt(i)) % 997
   return h

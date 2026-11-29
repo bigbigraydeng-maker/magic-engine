@@ -1,0 +1,256 @@
+/**
+ * Auto-answer for one comment: gather what the plan needs, then either store
+ * the plan (dry run) or send it (live).
+ *
+ * Used by the hourly engine and by the backlog replay, so both say and record
+ * exactly the same thing. The decision itself lives in comment-auto-answer.ts;
+ * this file is the part that reads the catalog, reads the post, calls Meta and
+ * writes the row.
+ *
+ * Callers own the row lock: a row must already be claimed ('processing')
+ * before sendPlanned is called.
+ */
+
+import { supabaseAdmin } from '@/lib/supabase'
+import { fetchPostText, type PostText } from '@/lib/meta/page-posts'
+import { replyToComment, sendPrivateReply } from '@/lib/meta/comments'
+import type { PublishedTourFact } from '@/lib/tour-catalog/publish-contract'
+import type { CommentDecision } from './comment-classifier'
+import type { ReplyContext } from './comment-guardrails'
+import { routeComment, type CommentIntent } from './comment-routing'
+import { draftTourAnswer, resolvePostTour } from './comment-tour-draft'
+import { loadSocialFactSource, type SocialFactSource } from './weekly-loop/fact-aliases'
+import {
+  autoAnswerFlags,
+  intendedPublicText,
+  handoffReason,
+  planAutoAnswer,
+  type AutoAnswerPlan,
+  type CatalogDraft,
+} from './comment-auto-answer'
+
+/** Per-run memo: the catalog is read at most once per run, a post's text at most once per post. */
+export interface AnswerScratch {
+  clientId: string
+  pageToken: string
+  today: string
+  facts?: Promise<SocialFactSource>
+  posts: Map<string, Promise<PostText | null>>
+}
+
+/** The client's own switches, plus the catalog kill switch. */
+export interface AnswerSwitches {
+  allowDm: boolean
+  allowPublicPraise: boolean
+  allowPublicQuestion: boolean
+  /** True stops every catalog-grounded answer (drafts and prices); the generic wording is used instead. */
+  catalogKilled: boolean
+}
+
+export type PreparedAnswer =
+  | { kind: 'handoff'; reason: string; intent: CommentIntent | null }
+  | { kind: 'plan'; plan: AutoAnswerPlan; intent: CommentIntent }
+
+interface TourContext {
+  hasTourCatalog: boolean
+  tour: PublishedTourFact | null
+  draft: CatalogDraft | null
+}
+
+function readPost(postId: string, scratch: AnswerScratch): Promise<PostText | null> {
+  let read = scratch.posts.get(postId)
+  if (!read) {
+    read = fetchPostText(postId, scratch.pageToken)
+    scratch.posts.set(postId, read)
+  }
+  return read
+}
+
+/** What the catalog can say about this comment's post. Reads only; never a Meta write. */
+async function loadTourContext(
+  comment: { postId: string; message: string },
+  decision: CommentDecision,
+  intent: CommentIntent,
+  ctx: ReplyContext,
+  switches: AnswerSwitches,
+  scratch: AnswerScratch,
+): Promise<TourContext> {
+  scratch.facts ??= loadSocialFactSource(supabaseAdmin, scratch.clientId, scratch.today)
+  const facts = await scratch.facts
+  if (!facts.ok) return { hasTourCatalog: false, tour: null, draft: null }
+
+  const none: TourContext = { hasTourCatalog: true, tour: null, draft: null }
+  const needsTour = intent === 'price' || decision.category === 'question'
+  if (!needsTour || switches.catalogKilled) return none
+  const post = await readPost(comment.postId, scratch)
+  if (!post) return none
+
+  if (intent === 'price') return { ...none, tour: resolvePostTour(post, facts.tours, facts.aliasesByTourId) }
+  const result = await draftTourAnswer({
+    commentText: comment.message,
+    authorFirstName: ctx.authorFirstName,
+    post,
+    tours: facts.tours,
+    aliasesByTourId: facts.aliasesByTourId,
+    today: scratch.today,
+  })
+  if (!result.ok) return none
+  return { ...none, draft: { reply: result.reply, tourName: result.tourName, evidence: result.evidence } }
+}
+
+/**
+ * Plan the answer to one comment. Never throws and never writes to Meta.
+ * Any doubt (a routing error, a failed catalog read) comes back as a handoff:
+ * the comment then stays with a person, as it did before auto-answer existed.
+ */
+export async function prepareAutoAnswer(
+  comment: { postId: string; message: string },
+  decision: CommentDecision,
+  ctx: ReplyContext,
+  switches: AnswerSwitches,
+  scratch: AnswerScratch,
+): Promise<PreparedAnswer> {
+  let intent: CommentIntent | null = null
+  try {
+    intent = routeComment({ category: decision.category, comment_text: comment.message }).intent
+    const handoff = handoffReason(decision.category, decision.confidence, intent)
+    if (handoff !== null) return { kind: 'handoff', reason: handoff, intent }
+
+    const tourContext = await loadTourContext(comment, decision, intent, ctx, switches, scratch)
+    const plan = planAutoAnswer({ decision, intent, ctx, ...tourContext, ...switches })
+    if (plan.rule === 'handoff') return { kind: 'handoff', reason: plan.handoff ?? 'handoff', intent }
+    return { kind: 'plan', plan, intent }
+  } catch (err) {
+    console.error('[auto-answer] could not plan; leaving the comment to a person:', err instanceof Error ? err.message : 'unknown')
+    return { kind: 'handoff', reason: 'plan_error', intent }
+  }
+}
+
+async function writeRow(rowId: string, patch: Record<string, unknown>): Promise<void> {
+  const save = () =>
+    supabaseAdmin
+      .from('social_comment_engagements')
+      .update({ ...patch, updated_at: new Date().toISOString() })
+      .eq('id', rowId)
+  let { error } = await save()
+  // One more try: a row left in 'processing' after a send can be neither re-sent nor reverted.
+  if (error) ({ error } = await save())
+  if (error) console.error('[auto-answer] row update failed:', error.message)
+}
+
+/**
+ * Dry run: store what would have been sent and send nothing.
+ * `recorded` is the classification as the engine would have stored it without
+ * auto-answer, so the human queue (needs_human) is exactly what it was.
+ */
+export async function recordDryRun(
+  rowId: string,
+  plan: AutoAnswerPlan,
+  recorded: CommentDecision,
+): Promise<{ publicText: string | null; dmText: string | null; storedCatalogDraft: boolean }> {
+  const publicText = intendedPublicText(plan)
+  const storedCatalogDraft = plan.publicIsCatalogDraft && publicText !== null
+  await writeRow(rowId, {
+    category: recorded.category,
+    category_confidence: recorded.confidence,
+    needs_human: recorded.needsHuman,
+    guardrail_flags: autoAnswerFlags(recorded.guardrailFlags, 'dry_run', plan),
+    // A stored catalog draft stays sendable by a person from the audit list, as before.
+    reply_source: storedCatalogDraft ? 'catalog_draft' : recorded.replySource,
+    reply_status: 'pending',
+    public_reply_text: publicText,
+    public_reply_id: null,
+    private_reply_text: plan.dm,
+    private_reply_sent: false,
+    hidden: false,
+    error_message: null,
+  })
+  return { publicText, dmText: plan.dm, storedCatalogDraft }
+}
+
+export interface SendTarget {
+  rowId: string
+  commentId: string
+  pageId: string
+}
+
+export interface SendOutcome {
+  status: 'replied' | 'dm_sent' | 'failed' | 'pending' | 'skipped'
+  publicReplyId: string | null
+  /** The public reply that was posted, or null. */
+  publicText: string | null
+  dmSent: boolean
+  /** The private message that landed, or null. */
+  dmText: string | null
+  /** A private message was tried and Meta did not accept it. */
+  dmFailed: boolean
+  needsHuman: boolean
+  error: string | null
+}
+
+const PUBLIC_REPLY_FAILED = 'replyToComment returned null (check pages_manage_engagement scope / rate limit)'
+
+/**
+ * The two Meta writes, private message first, so the public "we have sent you a
+ * private message" wording is only used when it landed.
+ */
+async function deliver(target: SendTarget, plan: AutoAnswerPlan, pageToken: string): Promise<SendOutcome> {
+  let dmSent = false
+  let dmError: string | null = null
+  if (plan.dm !== null) {
+    const sent = await sendPrivateReply(target.commentId, plan.dm, target.pageId, pageToken)
+    dmSent = sent.ok
+    // Kept on the row even when the public reply then succeeds: a private
+    // message that never arrives must not look like one that did.
+    if (!sent.ok) dmError = `dm: ${sent.error}`
+  }
+
+  const wanted = dmSent ? plan.publicAfterDm : plan.publicNoDm
+  const publicReplyId = wanted !== null ? await replyToComment(target.commentId, wanted, pageToken) : null
+  const publicFailed = wanted !== null && publicReplyId === null
+  const needsHuman = dmSent ? plan.needsHumanAfterDm : plan.needsHumanNoDm
+  const status: SendOutcome['status'] = publicReplyId ? 'replied'
+    : dmSent ? 'dm_sent'
+    : publicFailed ? 'failed'
+    : needsHuman ? 'pending'
+    : 'skipped'
+  const errors = [dmError, publicFailed ? PUBLIC_REPLY_FAILED : null].filter((e): e is string => e !== null)
+
+  return {
+    status,
+    publicReplyId,
+    publicText: publicReplyId ? wanted : null,
+    dmSent,
+    dmText: dmSent ? plan.dm : null,
+    dmFailed: dmError !== null,
+    needsHuman,
+    error: errors.length > 0 ? errors.join(' | ') : null,
+  }
+}
+
+/** Live: send the plan and record the result on the (already claimed) row. */
+export async function sendPlanned(
+  target: SendTarget,
+  plan: AutoAnswerPlan,
+  recorded: CommentDecision,
+  pageToken: string,
+): Promise<SendOutcome> {
+  const sent = await deliver(target, plan, pageToken)
+  const landed = sent.publicReplyId !== null || sent.dmSent
+  await writeRow(target.rowId, {
+    category: recorded.category,
+    category_confidence: recorded.confidence,
+    needs_human: sent.needsHuman,
+    guardrail_flags: autoAnswerFlags(recorded.guardrailFlags, 'live', plan),
+    // Praise keeps the source of its thank-you; everything else we send is assembled from templates.
+    reply_source: landed && plan.rule !== 'keep_public' ? 'fallback' : recorded.replySource,
+    reply_status: sent.status,
+    public_reply_text: sent.publicText,
+    public_reply_id: sent.publicReplyId,
+    private_reply_text: sent.dmText,
+    private_reply_sent: sent.dmSent,
+    hidden: false,
+    error_message: sent.error,
+  })
+  return sent
+}

@@ -28,7 +28,8 @@ export async function POST(
 
   const { data: config, error } = await supabaseAdmin
     .from('social_comment_config')
-    .select('client_id, enabled, fb_page_id, auto_reply_praise, auto_reply_question, auto_reply_complaint, auto_hide_spam, private_reply_enabled, lookback_days, max_replies_per_run, pinned_post_ids')
+    // '*' so auto_answer_mode is read when the column exists and reads as 'off' when it does not.
+    .select('*')
     .eq('client_id', clientId)
     .maybeSingle()
 

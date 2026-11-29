@@ -143,7 +143,7 @@ const MONEY_SHAPE = /[$€£¥%]|\b(?:NZD|AUD|USD|CNY|RMB|NZ|AU)\s*\d|\b(?:NZD|A
 /** Price talk without a currency sign: "2,699 per person", "supplement 800", "half price", "two thousand". */
 const PRICE_WORDS = /\b(?:dollars?|bucks|cents?|price[sd]?|pricing|cost(?:s|ing)?|fares?\s+from|per\s+person|pp|p\.p\.|supplements?|surcharges?|discount(?:s|ed)?|deposit|payment|cheap(?:er|est)?|expensive|half\s+price|free\s+of\s+charge|refund(?:s|able)?|\d\s*k)\b/i
 
-function talksMoney(text: string): boolean {
+export function talksMoney(text: string): boolean {
   return MONEY_SHAPE.test(text) || PRICE_WORDS.test(text)
 }
 
@@ -216,18 +216,18 @@ const FACT_GROUPS: ReadonlyArray<{ prefix: string; lead: string }> = [
   { prefix: 'Highlight: ', lead: 'Highlights include: ' },
 ]
 
-function safeFirstName(name: string | undefined): string | null {
+export function safeFirstName(name: string | undefined): string | null {
   if (!name) return null
   const clean = name.trim()
   return /^[\p{L}][\p{L}'-]{0,29}$/u.test(clean) ? clean : null
 }
 
 /**
- * The reply, built only from the picked fact lines, word for word. Lines are
- * grouped under a fixed lead ("Included in this tour: …") so the label a fact
- * carries in the catalog can never be flipped.
+ * The answer sentences alone (no greeting): the picked fact lines, word for
+ * word, grouped under a fixed lead. Shared by the public reply and the private
+ * message so both say exactly the same thing.
  */
-export function composeReply(pickedLines: readonly string[], authorFirstName: string | undefined): string {
+export function answerSentences(pickedLines: readonly string[]): string[] {
   const sentences: string[] = []
   for (const group of FACT_GROUPS) {
     const values = pickedLines
@@ -236,6 +236,16 @@ export function composeReply(pickedLines: readonly string[], authorFirstName: st
       .filter((v) => v.length > 0)
     if (values.length > 0) sentences.push(`${group.lead}${values.join('; ')}.`)
   }
+  return sentences
+}
+
+/**
+ * The reply, built only from the picked fact lines, word for word. Lines are
+ * grouped under a fixed lead ("Included in this tour: …") so the label a fact
+ * carries in the catalog can never be flipped.
+ */
+export function composeReply(pickedLines: readonly string[], authorFirstName: string | undefined): string {
+  const sentences = answerSentences(pickedLines)
   if (sentences.length === 0) return ''
   const name = safeFirstName(authorFirstName)
   return `${name ? `Hi ${name}, thanks for asking. ` : 'Thanks for asking. '}${sentences.join(' ')}`

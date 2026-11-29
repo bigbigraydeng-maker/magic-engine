@@ -11,6 +11,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
 import { requireDashboardClientAccess } from '@/lib/auth/client-access'
+import { isAutoAnswerMode, parseAutoAnswerMode, type AutoAnswerMode } from '@/lib/social/comment-auto-answer'
 
 interface ConfigBody {
   enabled?: unknown
@@ -23,6 +24,7 @@ interface ConfigBody {
   lookback_days?: unknown
   max_replies_per_run?: unknown
   pinned_post_ids?: unknown
+  auto_answer_mode?: unknown
 }
 
 const DEFAULTS = {
@@ -36,6 +38,7 @@ const DEFAULTS = {
   lookback_days: 7,
   max_replies_per_run: 20,
   pinned_post_ids: [] as string[],
+  auto_answer_mode: 'off' as AutoAnswerMode,
 }
 
 export async function GET(
@@ -52,7 +55,9 @@ export async function GET(
     .eq('client_id', clientId)
     .maybeSingle()
 
-  return NextResponse.json({ config: data ?? { client_id: clientId, ...DEFAULTS } })
+  if (!data) return NextResponse.json({ config: { client_id: clientId, ...DEFAULTS } })
+  // A row saved before the column existed (or an unknown value) reads as 'off'.
+  return NextResponse.json({ config: { ...data, auto_answer_mode: parseAutoAnswerMode(data.auto_answer_mode) } })
 }
 
 function bool(v: unknown, fallback: boolean): boolean {
@@ -103,6 +108,15 @@ export async function PATCH(
     )
   }
 
+  // Only the three known modes. Absent = leave the stored mode as it is.
+  const mode = body.auto_answer_mode
+  if (mode !== undefined && !isAutoAnswerMode(mode)) {
+    return NextResponse.json(
+      { error: 'auto_answer_mode must be "off", "dry_run" or "live"' },
+      { status: 400 },
+    )
+  }
+
   const row = {
     client_id: clientId,
     enabled,
@@ -118,11 +132,31 @@ export async function PATCH(
     updated_at: new Date().toISOString(),
   }
 
-  const { data, error } = await supabaseAdmin
-    .from('social_comment_config')
-    .upsert(row, { onConflict: 'client_id' })
-    .select('*')
-    .single()
+  const save = (values: typeof row & { auto_answer_mode?: AutoAnswerMode }) =>
+    supabaseAdmin
+      .from('social_comment_config')
+      .upsert(values, { onConflict: 'client_id' })
+      .select('*')
+      .single()
+
+  let { data, error } = await save(mode === undefined ? row : { ...row, auto_answer_mode: mode })
+  // The form always sends the mode. If the column is not in the database yet
+  // (code deployed before its migration), saving 'off' must not block every
+  // other setting: 'off' is what a missing column means anyway. Any other mode
+  // still fails loudly.
+  if (error && mode === 'off' && /auto_answer_mode/.test(error.message)) {
+    ;({ data, error } = await save(row))
+    // The retry did not write the mode. If the row that came back is not off,
+    // the column does exist and "switch it off" has NOT happened: never report
+    // that as a successful save.
+    const storedMode = (data as { auto_answer_mode?: unknown } | null)?.auto_answer_mode
+    if (!error && parseAutoAnswerMode(storedMode) !== 'off') {
+      return NextResponse.json(
+        { error: 'Could not switch auto-answer off: the setting was not saved. Try again; SOCIAL_COMMENT_AUTO_ANSWER_KILL=1 stops it in the meantime.' },
+        { status: 500 },
+      )
+    }
+  }
 
   if (error) {
     return NextResponse.json({ error: `Failed to save config: ${error.message}` }, { status: 500 })
