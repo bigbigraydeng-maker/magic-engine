@@ -12,6 +12,7 @@ import {
   parseModelPick,
   buildPickPrompt,
   resolvePostTour,
+  talksMoney,
   tourFactLines,
   validateTourDraft,
   type DraftModel,
@@ -169,6 +170,55 @@ describe('tourFactLines', () => {
     expect(lines).toContain('Included: Auckland airport transfers')
     expect(lines).toContain('Included: Tipping point lookout walk')
     expect(lines).toContain('Highlight: Safe and comfortable coaches')
+  })
+})
+
+describe('talksMoney: full-width signs and offer words', () => {
+  it.each([
+    // Full-width signs and digits are folded to their plain form before matching.
+    ['￥2999', 'a full-width yen sign'],
+    ['＄2999', 'a full-width dollar sign'],
+    ['ＮＺＤ ２９９９', 'a full-width currency code and digits'],
+    ['８５％', 'a full-width percent sign'],
+    // The words added after review, one each.
+    ['About two grand all up', 'grand'],
+    ['Only 2,999 twin share this spring', 'twin share'],
+    ['Twin  Share room', 'twin share, any spacing or case'],
+    ['全团8折', '折'],
+    ['春季特惠', '特惠'],
+    ['早鸟名额', '早鸟'],
+    ['现在打折', '打折'],
+    // The reviewer's two catalog highlights.
+    ['早鸟特惠￥2999', 'the early-bird highlight'],
+  ])('%j is money talk (%s)', (text) => {
+    expect(talksMoney(text)).toBe(true)
+  })
+
+  it.each([
+    'Twin room with a lake view',
+    'A share of the harvest lunch',
+    'Grandmother-friendly pace',
+    'The grandest hall in the old town',
+    '早上出发，鸟瞰全城',
+    'Old town walk and a lake boat ride',
+    '10 Days',
+    '25 March 2027',
+  ])('%j is not', (text) => {
+    expect(talksMoney(text)).toBe(false)
+  })
+
+  it('"Grand" as a word in a place name reads as money talk too: the accepted price of catching "two grand"', () => {
+    expect(talksMoney('Grand Canal cruise')).toBe(true)
+  })
+
+  it('the two price highlights are not offered to the model as facts, and a draft that says them is thrown away', () => {
+    const priced = { ...LOOP, highlights: ['Only 2,999 twin share this spring', '早鸟特惠￥2999', 'Old town walk'] }
+    const lines = tourFactLines(priced)
+    expect(lines).toContain('Highlight: Old town walk')
+    expect(lines.join('\n')).not.toMatch(/2,999|2999|twin share|早鸟|特惠/)
+    for (const reply of ['Highlights include: Only 2,999 twin share this spring.', 'Highlights include: 早鸟特惠￥2999.']) {
+      expect(validateTourDraft(reply, ['Highlight: x'], priced, TODAY)).toEqual({ ok: false, reason: 'mentions_money' })
+    }
   })
 })
 

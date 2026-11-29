@@ -235,6 +235,22 @@ describe('CommentAutoReplyPanel「重算最近 30 天留给人的留言」', () 
     expect(document.body.textContent).not.toMatch(/too_old|page_already_replied|reply_check_failed|handoff|plan_changed|some_new_reason/)
   })
 
+  it('开：还没演练过的留言被跳过时，用中文说要先在演练档重算一次', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    mockApi({ ...STORED, auto_answer_mode: 'live' }, {
+      body: {
+        ok: true, mode: 'live', scanned: 3,
+        rows: [row('skipped', 'no_dry_run_plan'), row('skipped', 'no_dry_run_plan'), row('sent', 'dm_only')],
+      },
+    })
+    render(<CommentAutoReplyPanel clientId={CLIENT_ID} />)
+    await screen.findByRole('radiogroup', { name: '机器自己回留言' })
+    await userEvent.click(replayButton()!)
+
+    await waitFor(() => expect(document.body.textContent).toContain('跳过的原因：还没演练过，先在演练档重算一次 2 条'))
+    expect(document.body.textContent).not.toMatch(/no_dry_run_plan|其他原因/)
+  })
+
   it('接口拒绝（比如急停开着）时把原因显示出来，不显示成成功', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     mockApi({ ...STORED, auto_answer_mode: 'live' }, { status: 409, body: { error: 'Auto-answer is off for this client.' } })

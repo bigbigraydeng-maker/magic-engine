@@ -7,17 +7,19 @@
  *   dry_run  the intended texts are stored on each row and returned as a table;
  *            Meta is only read (the post text, the comment's parent), never
  *            written to
- *   live     only comments at most 7 days old (Meta's private-reply window);
- *            skipped when the Page has already replied or we cannot tell; each
- *            row is claimed before anything is sent, so calling twice sends once
+ *   live     only comments at most 7 days old (Meta's private-reply window) that
+ *            hold a stored dry-run plan; skipped when the Page has already
+ *            replied or we cannot tell; each row is claimed before anything is
+ *            sent, so calling twice sends once
  *
  * Every row is classified again, exactly as the hourly run classifies a new
  * comment, so the wording can differ between two replays of the same row. The
  * person who approves a dry run approves the text they saw, so a live replay
- * never sends different text unseen: when a row carries a stored dry-run plan
- * and the public reply or private message worked out now is not the one stored,
- * the row is skipped as `plan_changed` and stays with a person (run a dry run
- * again to see the new text).
+ * only sends text someone could have seen: a row with no stored dry-run plan is
+ * skipped as `no_dry_run_plan` (run a dry run first), and a row whose public
+ * reply or private message worked out now is not the one stored is skipped as
+ * `plan_changed` and stays with a person (run a dry run again to see the new
+ * text).
  *
  * A row the stored classification already called a complaint is never
  * re-opened, whatever the classifier says this time.
@@ -207,12 +209,18 @@ async function claimHeldRow(rowId: string, clientId: string): Promise<boolean> {
   return Boolean(data)
 }
 
+/** The row was planned by a dry run and still carries the text that run stored: text a person could have seen. */
+function hasDryRunPlan(row: HeldRow): boolean {
+  if (!(row.guardrail_flags ?? []).includes(AUTO_ANSWER_DRY_RUN_FLAG)) return false
+  return Boolean(row.public_reply_text) || Boolean(row.private_reply_text)
+}
+
 /**
- * True when the row holds a dry-run plan whose text is not what was worked out
- * now. The person who approved the dry run approved the stored text.
+ * True when the text worked out now is not the text the dry run stored. The
+ * person who approved the dry run approved the stored text. (A live replay
+ * only gets here for rows that hold a dry-run plan; see `screen`.)
  */
 function differsFromStoredPlan(row: HeldRow, plan: AutoAnswerPlan): boolean {
-  if (!(row.guardrail_flags ?? []).includes(AUTO_ANSWER_DRY_RUN_FLAG)) return false
   return (row.public_reply_text ?? null) !== intendedPublicText(plan) || (row.private_reply_text ?? null) !== plan.dm
 }
 
@@ -254,6 +262,8 @@ function screen(row: HeldRow, run: ReplayRun): string | null {
   if (run.ownReplies.has(row.comment_id)) return 'own_reply'
   if (row.category === 'complaint') return 'handoff:complaint'
   if (run.mode === 'live' && !withinLiveWindow(row.comment_created_at, run.now)) return 'too_old'
+  // Live only sends text someone could have seen: no stored dry-run plan, no send.
+  if (run.mode === 'live' && !hasDryRunPlan(row)) return 'no_dry_run_plan'
   return null
 }
 

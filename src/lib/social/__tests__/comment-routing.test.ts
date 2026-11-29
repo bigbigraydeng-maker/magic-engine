@@ -120,6 +120,8 @@ describe('routeComment: complaint, refund and booking change are decided before 
   // Each of these uses price words, or none of the older keywords, and each must reach a person.
   const HUMAN_ONLY: Array<[string, 'complaint' | 'refund' | 'booking_change']> = [
     ['Why was I charged twice for my deposit?', 'complaint'],
+    // No "my deposit" next to it: the "charged twice" wording alone decides.
+    ['They charged twice for the same seat', 'complaint'],
     ['I was overcharged, please explain', 'complaint'],
     ['You charged me twice', 'complaint'],
     ['I got double charged for the single supplement', 'complaint'],
@@ -158,6 +160,82 @@ describe('routeComment: complaint, refund and booking change are decided before 
     expect(routeComment({ category: 'question', comment_text: 'What are the charges?' }).intent).toBe('price')
     expect(routeComment({ category: 'question', comment_text: 'Is there a deposit?' }).intent).toBe('price')
     expect(routeComment({ category: 'question', comment_text: '团费多少' }).intent).toBe('price')
+  })
+})
+
+describe('routeComment: money on the writer\'s own booking is not a price enquiry', () => {
+  const handedOff = (text: string) => {
+    for (const category of ['question', 'praise', 'other', null]) {
+      expect(routeComment({ category, comment_text: text })).toEqual({ route: 'human', intent: 'complaint', guide_to_dm: false })
+    }
+  }
+
+  // The four comments the reviewer got a price answer for.
+  it.each([
+    'Still waiting for my deposit to come back',
+    'We paid in full and heard nothing',
+    '我已经付了定金，能换到四月那团吗',
+    '付了钱没人理',
+  ])('%j is handed to a person', (text) => {
+    handedOff(text)
+  })
+
+  // Each marker, next to price wording.
+  it.each([
+    ['my deposit', 'Any news on my deposit?'],
+    ['my payment', 'Did you get my payment?'],
+    ['my booking', 'Is there a fee on my booking?'],
+    ['our deposit', 'When is our deposit due?'],
+    ['our booking', 'How much is left on our booking?'],
+    ['come back', 'When does the deposit come back?'],
+    ['still waiting', 'Still waiting on the quote you promised'],
+    ['heard nothing', 'Asked about the price twice and heard nothing'],
+    ['我的', '我的团费交到哪里'],
+    ['交了', '团费交了，然后呢'],
+  ])('"%s" next to price wording: %j is handed to a person', (_marker, text) => {
+    handedOff(text)
+  })
+
+  // "I have paid" already says money changed hands; it needs no price word next to it.
+  it.each([
+    ['we paid', 'We paid last week'],
+    ['I paid', 'I paid on Monday'],
+    ['paid in full', 'Paid in full back in May'],
+    ['已经付', '已经付过了'],
+    ['付了', '上周付了'],
+  ])('"%s" on its own: %j is handed to a person', (_marker, text) => {
+    handedOff(text)
+  })
+
+  it('a price question with no such marker is still a plain price question', () => {
+    for (const text of ['How much is the deposit?', 'What is the deposit per person?', 'How much do we pay up front?', '定金多少', '订金怎么收']) {
+      expect(routeComment({ category: 'question', comment_text: text })).toEqual({ route: 'human', intent: 'price', guide_to_dm: true })
+    }
+  })
+
+  it('定金 is price wording, like 订金', () => {
+    expect(routeComment({ category: 'question', comment_text: '需要交定金吗' }).intent).toBe('price')
+    expect(routeComment({ category: 'question', comment_text: '需要交订金吗' }).intent).toBe('price')
+  })
+
+  it('the softer markers, with no price wording next to them, change nothing', () => {
+    expect(routeComment({ category: 'praise', comment_text: 'We will come back next year, thank you!' }).intent).toBe('greeting')
+    expect(routeComment({ category: 'praise', comment_text: 'We will definitely come back' }).intent).toBe('praise')
+    expect(routeComment({ category: 'question', comment_text: 'Still waiting for spring to arrive' }).intent).toBe('unknown')
+    expect(routeComment({ category: 'other', comment_text: 'My booking is confirmed, so excited' }).intent).toBe('unknown')
+    expect(routeComment({ category: 'other', comment_text: '我的妈妈也想去' }).intent).toBe('unknown')
+    expect(routeComment({ category: 'praise', comment_text: '交了很多朋友，谢谢' }).intent).toBe('greeting')
+  })
+
+  it('saying you have paid goes to a person even inside a thank-you (routing is shared, so this holds with auto-answer off too)', () => {
+    expect(routeComment({ category: 'praise', comment_text: 'Thanks, we paid yesterday' })).toEqual({
+      route: 'human', intent: 'complaint', guide_to_dm: false,
+    })
+  })
+
+  it('a refund or a booking change keeps its own label when it also has a marker', () => {
+    expect(routeComment({ category: 'question', comment_text: 'I paid my deposit, can I get a refund?' }).intent).toBe('refund')
+    expect(routeComment({ category: 'question', comment_text: '我已经付了定金，想改期' }).intent).toBe('booking_change')
   })
 })
 

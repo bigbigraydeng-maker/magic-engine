@@ -400,6 +400,11 @@ const HUMAN_ONLY: Array<[string, CommentCategory]> = [
   ['You ruined our holiday', 'complaint'],
   ['How much to fix the terrible room you gave us?', 'question'],
   ['Hello, thank you', 'complaint'],
+  // Money on the writer's own booking: price words, but not a price enquiry.
+  ['Still waiting for my deposit to come back', 'question'],
+  ['We paid in full and heard nothing', 'question'],
+  ['我已经付了定金，能换到四月那团吗', 'question'],
+  ['付了钱没人理', 'other'],
 ]
 
 describe.each(['dry_run', 'live'])('complaints, refunds and booking changes in %s', (mode) => {
@@ -765,6 +770,84 @@ describe('money never reaches a public reply (live)', () => {
         expect(text).not.toMatch(/\$|NZD/)
       }
     }
+  })
+})
+
+describe.each(['dry_run', 'live'])('a highlight with a number never reaches a public reply (%s)', (mode) => {
+  // The reviewer's reproduction: two prices that sit in the catalog as highlights,
+  // next to a number the money detector has no word for.
+  const PRICED: PublishedTourFact = {
+    ...LOOP,
+    highlights: ['Old town walk and a lake boat ride', 'Only 2,999 twin share this spring', '早鸟特惠￥2999', 'Only 2,999 this spring'],
+  }
+  const PRICE = /2,999|2999|twin share|早鸟|特惠|[￥¥]/
+
+  /** What the customer would read: posted and sent (live), or stored as the plan (dry run). */
+  const texts = (column: 'public_reply_text' | 'private_reply_text'): string[] => {
+    const live = column === 'public_reply_text' ? publicTexts() : privateTexts()
+    const said = mode === 'live' ? live : rowUpdates.map((u) => u[column])
+    return said.filter((t): t is string => typeof t === 'string')
+  }
+
+  it('the two price highlights are not even offered to the model as facts', () => {
+    const lines = tourFactLines(PRICED)
+    expect(lines).not.toContain('Highlight: Only 2,999 twin share this spring')
+    expect(lines).not.toContain('Highlight: 早鸟特惠￥2999')
+    expect(lines).toContain('Highlight: Only 2,999 this spring')
+  })
+
+  it('a picked highlight with a number goes to the private message only', async () => {
+    withCatalog(PRICED)
+    modelPicks([lineNo('Highlight: Old town walk and a lake boat ride', PRICED), lineNo('Highlight: Only 2,999 this spring', PRICED)])
+    await run(mode, 'What makes this trip special?', classified('question'))
+
+    expect(texts('public_reply_text')).toEqual(['Hi Sam, thanks for asking. Highlights include: Old town walk and a lake boat ride.'])
+    expect(texts('private_reply_text')).toEqual([
+      'Hi Sam, thanks for asking about Land Classic — Harbour Loop. Highlights include: Old town walk and a lake boat ride; Only 2,999 this spring. If you have any other questions, just reply here.',
+    ])
+  })
+
+  it('when the only picked line is such a highlight, the public reply only points to the private message', async () => {
+    withCatalog(PRICED)
+    modelPicks([lineNo('Highlight: Only 2,999 this spring', PRICED)])
+    await run(mode, 'What makes this trip special?', classified('question'))
+    expect(texts('public_reply_text')).toEqual([SENT_LINE])
+    expect(texts('private_reply_text')[0]).toContain('Highlights include: Only 2,999 this spring.')
+  })
+
+  it('whatever the model picks, no public reply carries a price or a number from a highlight', async () => {
+    withCatalog(PRICED)
+    const all = tourFactLines(PRICED).map((_, i) => i + 1)
+    for (const picks of [all.slice(0, 4), all.slice(1, 5), all.slice(-4), [99, ...all.slice(-3)]]) {
+      vi.mocked(replyToComment).mockClear()
+      rowUpdates.length = 0
+      modelPicks(picks)
+      await run(mode, 'Tell me everything about this trip', classified('question'))
+      expect(texts('public_reply_text').length).toBeGreaterThan(0)
+      for (const text of texts('public_reply_text')) expect(text).not.toMatch(PRICE)
+    }
+  })
+})
+
+describe('money on the writer own booking, and a plain deposit question next to it (live)', () => {
+  it('"How much is the deposit?" is still a price question: the price goes by private message', async () => {
+    withCatalog()
+    await run('live', 'How much is the deposit?', classified('question'))
+    expect(privateTexts()).toEqual([PRICE_DM])
+    expect(publicTexts()).toEqual([SENT_LINE])
+  })
+
+  it.each([
+    'Still waiting for my deposit to come back',
+    'We paid in full and heard nothing',
+    '我已经付了定金，能换到四月那团吗',
+    '付了钱没人理',
+  ])('%j gets no price, no private message and no public reply, whatever the classifier makes of it', async (message) => {
+    withCatalog()
+    // The classifier misses it: a sure "question" that is not about the writer's own booking.
+    await run('live', message, classified('question', { ownBookingIssue: false }))
+    expectNothingSent()
+    expect(rowUpdates[0]).toMatchObject({ needs_human: true, reply_status: 'pending', private_reply_text: null, public_reply_text: null })
   })
 })
 

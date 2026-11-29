@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { PublishedTourFact } from '@/lib/tour-catalog/publish-contract'
 import type { CommentCategory } from '../comment-classifier'
 import { routeComment, type CommentIntent } from '../comment-routing'
-import { talksMoney } from '../comment-tour-draft'
+import { composeReply, talksMoney } from '../comment-tour-draft'
 import {
   answerDm,
   autoAnswerFlags,
@@ -159,6 +159,11 @@ describe('never answered by the machine: wording', () => {
     // A complaint that also asks the price is still a complaint.
     ['How much to fix the terrible room you gave us?', 'question', 'complaint'],
     ['Hello, thank you', 'complaint', 'complaint'],
+    // Money on the writer's own booking: price words, but not a price enquiry.
+    ['Still waiting for my deposit to come back', 'question', 'complaint'],
+    ['We paid in full and heard nothing', 'question', 'complaint'],
+    ['我已经付了定金，能换到四月那团吗', 'question', 'complaint'],
+    ['付了钱没人理', 'other', 'complaint'],
   ]
 
   it.each(HUMAN_ONLY)('%j (%s) is handed off as %s', (message, category, reason) => {
@@ -381,7 +386,6 @@ describe('"included / not included" lines with a number in them stay out of publ
     // Lengths and dates are not charges; they stay public.
     expect(privateOnlyLine('Duration: 10 Days')).toBe(false)
     expect(privateOnlyLine('Departure date: 25 March 2027')).toBe(false)
-    expect(privateOnlyLine('Highlight: 3 nights by the lake')).toBe(false)
   })
 
   it('when every picked line is such a line: nothing of it is said in public, the private message carries it', () => {
@@ -428,6 +432,78 @@ describe('"included / not included" lines with a number in them stay out of publ
     const result = plan('Any upgrades?', 'question', { draft })
     expect(result.publicAfterDm).toBe(SENT_LINE)
     expect(result.publicNoDm).toBe(NO_DM)
+  })
+})
+
+describe('a "highlight" line with a number in it stays out of public replies', () => {
+  // The reviewer's reproduction: two prices that sit in the catalog as highlights.
+  const TWIN_SHARE = 'Highlight: Only 2,999 twin share this spring'
+  const EARLY_BIRD = 'Highlight: 早鸟特惠￥2999'
+  // A number the money detector has no word for: only this rule keeps it out of public.
+  const BARE_NUMBER = 'Highlight: Only 2,999 this spring'
+  const PRICE_IN_PUBLIC = /2,999|2999|twin share|早鸟|特惠|[￥¥]/
+
+  const draftOf = (evidence: string[]): CatalogDraft => ({
+    reply: composeReply(evidence, 'Sam'),
+    tourName: DRAFT.tourName,
+    evidence,
+  })
+
+  it('a highlight with a digit is private-message only, in any width; one without stays public', () => {
+    expect(privateOnlyLine(TWIN_SHARE)).toBe(true)
+    expect(privateOnlyLine(EARLY_BIRD)).toBe(true)
+    expect(privateOnlyLine(BARE_NUMBER)).toBe(true)
+    expect(privateOnlyLine('Highlight: 3 nights by the lake')).toBe(true)
+    expect(privateOnlyLine('Highlight: ３ nights by the lake')).toBe(true)
+    expect(privateOnlyLine('Highlight: Old town walk and a lake boat ride')).toBe(false)
+    // The rule is about the line's own label, not the word appearing somewhere in it.
+    expect(privateOnlyLine('Duration: 10 Days, Highlight: none')).toBe(false)
+  })
+
+  it('"Only 2,999 twin share this spring" and "早鸟特惠￥2999" never appear in a public reply', () => {
+    for (const evidence of [
+      [TWIN_SHARE],
+      [EARLY_BIRD],
+      [TWIN_SHARE, EARLY_BIRD],
+      ['Duration: 10 Days', TWIN_SHARE, 'Included: English-speaking tour guide', EARLY_BIRD],
+    ]) {
+      const result = plan('What makes this trip special?', 'question', { draft: draftOf(evidence) })
+      expect(result.rule).toBe('answer_from_catalog')
+      for (const text of [result.publicAfterDm, result.publicNoDm, intendedPublicText(result)]) {
+        expect(text).not.toBeNull()
+        expect(text).not.toMatch(PRICE_IN_PUBLIC)
+      }
+    }
+  })
+
+  it('a picked highlight with a number goes to the private message; the public reply keeps the other lines', () => {
+    const result = plan('What makes this trip special?', 'question', {
+      draft: draftOf(['Duration: 10 Days', BARE_NUMBER, 'Highlight: Old town walk and a lake boat ride']),
+    })
+    const publicText = 'Hi Sam, thanks for asking. Tour length: 10 Days. Highlights include: Old town walk and a lake boat ride.'
+    expect(result).toMatchObject({
+      rule: 'answer_from_catalog', publicAfterDm: publicText, publicNoDm: publicText, publicIsCatalogDraft: true,
+      needsHumanAfterDm: false,
+      // Without the private message the answer is incomplete.
+      needsHumanNoDm: true,
+    })
+    expect(result.dm).toContain('Highlights include: Only 2,999 this spring; Old town walk and a lake boat ride.')
+  })
+
+  it('when the only picked line is such a highlight, the public reply only points to the private message', () => {
+    const result = plan('What makes this trip special?', 'question', { draft: draftOf([BARE_NUMBER]) })
+    expect(result).toMatchObject({
+      rule: 'answer_from_catalog', publicAfterDm: SENT_LINE, publicNoDm: NO_DM, publicIsCatalogDraft: false,
+      needsHumanAfterDm: false, needsHumanNoDm: true,
+    })
+    expect(result.dm).toContain('Highlights include: Only 2,999 this spring.')
+  })
+
+  it('lengths and dates are still said in public', () => {
+    const evidence = ['Duration: 10 Days', 'Departure date: 25 March 2027']
+    const result = plan('How long is it and when does it leave?', 'question', { draft: draftOf(evidence) })
+    const publicText = 'Hi Sam, thanks for asking. Tour length: 10 Days. Departure dates: 25 March 2027.'
+    expect(result).toMatchObject({ publicAfterDm: publicText, publicNoDm: publicText, needsHumanNoDm: false })
   })
 })
 

@@ -116,6 +116,7 @@ const REPLAY_SKIP_LABEL: Record<string, string> = {
   page_already_replied: '主页已回过',
   reply_check_failed: '没法确认主页回没回过',
   plan_changed: '和演练时算的不一样，已跳过',
+  no_dry_run_plan: '还没演练过，先在演练档重算一次',
   own_reply: '是我们自己发的回复',
   parent_check_failed: '没法确认是不是回复别人的留言',
   classifier_error: '机器没分出类',

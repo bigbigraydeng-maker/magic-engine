@@ -19,6 +19,12 @@ function respond(status: number, body: unknown) {
   return vi.fn().mockResolvedValue(new Response(text, { status }))
 }
 
+/** A plain read: the only thing passed along with the URL is the timeout signal. No method, no body. */
+function isRead(init: unknown): boolean {
+  if (typeof init !== 'object' || init === null) return false
+  return Object.keys(init).join(',') === 'signal'
+}
+
 function sentRequest(fetchMock: ReturnType<typeof vi.fn>): { url: URL; init: RequestInit; json: Record<string, unknown> } {
   const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
   return { url: new URL(url), init, json: JSON.parse(String(init.body)) as Record<string, unknown> }
@@ -124,7 +130,7 @@ describe('pageHasReplied', () => {
     const url = new URL(String(fetchMock.mock.calls[0][0]))
     expect(url.pathname.endsWith(`/${COMMENT}/comments`)).toBe(true)
     expect(url.searchParams.get('fields')).toBe('id,from')
-    expect(fetchMock.mock.calls[0][1]).toBeUndefined()
+    expect(isRead(fetchMock.mock.calls[0][1])).toBe(true)
   })
 
   it('true when a reply was written by the Page', async () => {
@@ -202,7 +208,7 @@ describe('telling a reply under another comment from a top-level comment', () =>
     const url = new URL(String(fetchMock.mock.calls[0][0]))
     expect(url.pathname.endsWith(`/${COMMENT}`)).toBe(true)
     expect(url.searchParams.get('fields')).toBe('id,parent')
-    expect(fetchMock.mock.calls[0][1]).toBeUndefined()
+    expect(isRead(fetchMock.mock.calls[0][1])).toBe(true)
 
     vi.stubGlobal('fetch', respond(200, { id: COMMENT }))
     expect(await fetchCommentParentId(COMMENT, TOKEN)).toBeNull()
@@ -222,5 +228,94 @@ describe('telling a reply under another comment from a top-level comment', () =>
     vi.stubGlobal('fetch', respond(200, { error: { message: 'nope', code: 1 } }))
     expect(await fetchCommentParentId(COMMENT, TOKEN)).toBeUndefined()
     expect(JSON.stringify(log.mock.calls)).not.toContain(TOKEN)
+  })
+})
+
+describe('a lookup that hangs is given up after 15 seconds and counts as "cannot tell"', () => {
+  const timedOut = () => new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+
+  /** The 15-second timer, in the test's hands: `expire()` is the moment it runs out. */
+  function timer() {
+    const controller = new AbortController()
+    const requested = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal)
+    return { requested, signal: controller.signal, expire: () => controller.abort(timedOut()) }
+  }
+
+  /**
+   * A network that never answers. Like the real fetch, the only way out is the
+   * signal it was given; called without one, it fails the test at once.
+   */
+  function hangingFetch() {
+    return vi.fn((_url: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal
+      if (!signal) throw new Error('fetch was called without a timeout signal')
+      signal.addEventListener('abort', () => reject(signal.reason))
+    }))
+  }
+
+  it('pageHasReplied: null once the 15 seconds are up', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const clock = timer()
+    const fetchMock = hangingFetch()
+    vi.stubGlobal('fetch', fetchMock)
+
+    let settled: boolean | null | 'pending' = 'pending'
+    const pending = pageHasReplied(COMMENT, PAGE, TOKEN).then((v) => { settled = v; return v })
+    await Promise.resolve()
+    expect(settled).toBe('pending')
+    clock.expire()
+
+    expect(await pending).toBeNull()
+    expect(clock.requested).toHaveBeenCalledTimes(1)
+    expect(clock.requested).toHaveBeenCalledWith(15_000)
+    expect(fetchMock.mock.calls[0][1]?.signal).toBe(clock.signal)
+  })
+
+  it('the parent lookup: undefined once the 15 seconds are up', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const clock = timer()
+    const fetchMock = hangingFetch()
+    vi.stubGlobal('fetch', fetchMock)
+
+    let settled: string | null | undefined = 'pending'
+    const pending = fetchCommentParentId(COMMENT, TOKEN).then((v) => { settled = v; return v })
+    await Promise.resolve()
+    expect(settled).toBe('pending')
+    clock.expire()
+
+    expect(await pending).toBeUndefined()
+    expect(clock.requested).toHaveBeenCalledTimes(1)
+    expect(clock.requested).toHaveBeenCalledWith(15_000)
+    expect(fetchMock.mock.calls[0][1]?.signal).toBe(clock.signal)
+  })
+
+  it('a fetch that rejects with the timeout error gives the same answers, with no token in the log', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const rejecting = () => vi.fn().mockRejectedValue(new DOMException(`timeout access_token=${TOKEN}`, 'TimeoutError'))
+    vi.stubGlobal('fetch', rejecting())
+    expect(await pageHasReplied(COMMENT, PAGE, TOKEN)).toBeNull()
+    vi.stubGlobal('fetch', rejecting())
+    expect(await fetchCommentParentId(COMMENT, TOKEN)).toBeUndefined()
+    expect(JSON.stringify(log.mock.calls)).not.toContain(TOKEN)
+  })
+
+  it('a timeout while the answer is still being read is "cannot tell" too', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const halfRead = () => vi.fn().mockResolvedValue({ ok: true, status: 200, json: () => Promise.reject(timedOut()) })
+    vi.stubGlobal('fetch', halfRead())
+    expect(await pageHasReplied(COMMENT, PAGE, TOKEN)).toBeNull()
+    vi.stubGlobal('fetch', halfRead())
+    expect(await fetchCommentParentId(COMMENT, TOKEN)).toBeUndefined()
+  })
+
+  it('the real timer is asked for: every lookup carries a live AbortSignal', async () => {
+    for (const lookup of [() => pageHasReplied(COMMENT, PAGE, TOKEN), () => fetchCommentParentId(COMMENT, TOKEN)]) {
+      const fetchMock = respond(200, { id: COMMENT, data: [] })
+      vi.stubGlobal('fetch', fetchMock)
+      await lookup()
+      const signal = fetchMock.mock.calls[0][1]?.signal
+      expect(signal).toBeInstanceOf(AbortSignal)
+      expect(signal.aborted).toBe(false)
+    }
   })
 })

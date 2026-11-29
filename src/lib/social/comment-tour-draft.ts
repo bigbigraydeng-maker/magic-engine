@@ -141,20 +141,22 @@ function durationAgrees(haystack: string, tour: PublishedTourFact): boolean {
 
 /**
  * A currency sign or code, in either order around a number ("NZD 900", "900 NZ"),
- * or a Chinese money character (元 / 费 / 价).
+ * or a Chinese money / offer word (元 / 费 / 价 / 折 / 特惠 / 早鸟; 折 covers 打折).
  */
-const MONEY_SHAPE = /[$€£¥%元费价]|\b(?:NZD|AUD|USD|CNY|RMB|NZ|AU)\s*\d|\d\s*(?:NZD?|AUD?)\b|\b(?:NZD|AUD|USD|CNY|RMB)\b/i
+const MONEY_SHAPE = /[$€£¥%元费价折]|特惠|早鸟|\b(?:NZD|AUD|USD|CNY|RMB|NZ|AU)\s*\d|\d\s*(?:NZD?|AUD?)\b|\b(?:NZD|AUD|USD|CNY|RMB)\b/i
 /**
  * Price talk without a currency sign: "2,699 per person", "supplement 800",
  * "950 extra", "gratuities", "half price", "two thousand".
  * Deliberately wide: a line wrongly taken for money is only left out of a
  * reply, while money that slips through is said in public under the client's
- * name. ("Hundred" and "thousand" do drop the odd place name.)
+ * name. ("Hundred", "thousand" and "grand" do drop the odd place name.)
  */
-const PRICE_WORDS = /\b(?:dollars?|bucks|cents?|euros?|pounds?|yuan|price[sd]?|pricing|cost(?:s|ing)?|fees?|fares?\s+from|per\s+person|pp|p\.p\.|supplements?|surcharges?|extra|discount(?:s|ed)?|sav(?:e|es|ed|ing|ings)|deposit|payment|tips?|gratuit\w*|cheap(?:er|est)?|expensive|half\s+price|free\s+of\s+charge|refund(?:s|able)?|hundred|thousand|\d\s*k)\b/i
+const PRICE_WORDS = /\b(?:dollars?|bucks|cents?|euros?|pounds?|yuan|price[sd]?|pricing|cost(?:s|ing)?|fees?|fares?\s+from|per\s+person|pp|p\.p\.|twin\s+share|supplements?|surcharges?|extra|discount(?:s|ed)?|sav(?:e|es|ed|ing|ings)|deposit|payment|tips?|gratuit\w*|cheap(?:er|est)?|expensive|half\s+price|free\s+of\s+charge|refund(?:s|able)?|hundred|thousand|grand|\d\s*k)\b/i
 
+/** Full-width signs and digits ("￥2999", "＄2999") are folded to their plain form first. */
 export function talksMoney(text: string): boolean {
-  return MONEY_SHAPE.test(text) || PRICE_WORDS.test(text)
+  const plain = text.normalize('NFKC')
+  return MONEY_SHAPE.test(plain) || PRICE_WORDS.test(plain)
 }
 
 /**

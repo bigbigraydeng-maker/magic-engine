@@ -270,12 +270,14 @@ export function answerDm(draft: CatalogDraft, name: string | null): string | nul
 }
 
 /**
- * An "Included" / "Not included" line with a number in it may be a charge in
- * disguise ("Single room 950", "Gratuities approx 15 a day"). Such a line is
- * said in the private message only, never in public.
+ * An "Included" / "Not included" / "Highlight" line with a number in it may be
+ * a charge in disguise ("Single room 950", "Gratuities approx 15 a day",
+ * "Only 2,999 twin share this spring"). Such a line is said in the private
+ * message only, never in public. "Duration" and "Departure date" lines are
+ * numbers by nature and stay public.
  */
 export function privateOnlyLine(line: string): boolean {
-  return /^(?:Included|Not included): /.test(line) && /\d/.test(line.normalize('NFKC'))
+  return /^(?:Included|Not included|Highlight): /.test(line) && /\d/.test(line.normalize('NFKC'))
 }
 
 // ---------------------------------------------------------------------------

@@ -293,10 +293,16 @@ export async function sendPrivateReply(
 }
 
 /**
+ * The two single-comment lookups below sit in front of a send. A read that
+ * hangs is given up after this long and counts as "cannot tell".
+ */
+const LOOKUP_TIMEOUT_MS = 15_000
+
+/**
  * The comment this comment replies to.
  *   a string   it is a reply under that comment
  *   null       it is a top-level comment on the post
- *   undefined  we could not find out
+ *   undefined  we could not find out (the read failed or timed out)
  *
  * For a comment we no longer have the list row of (the backlog replay).
  */
@@ -307,7 +313,7 @@ export async function fetchCommentParentId(
   const url = `${GRAPH_BASE}/${commentId}?fields=id,parent&access_token=${encodeURIComponent(pageAccessToken)}`
   let res: Response
   try {
-    res = await fetch(url)
+    res = await fetch(url, { signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS) })
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     console.error('[meta/comments] fetchCommentParentId error:', withoutToken(message, pageAccessToken))
@@ -333,8 +339,8 @@ export async function fetchCommentParentId(
  *
  *   true   a reply written by the Page is there
  *   false  every reply (there may be none) has a known author that is not the Page
- *   null   we cannot tell: the read failed, there are more replies than one
- *          page, or a reply came back without its author
+ *   null   we cannot tell: the read failed or timed out, there are more replies
+ *          than one page, or a reply came back without its author
  *
  * Callers treat null as "do not send".
  */
@@ -351,7 +357,9 @@ export async function pageHasReplied(
   })
   let res: Response
   try {
-    res = await fetch(`${GRAPH_BASE}/${commentId}/comments?${params.toString()}`)
+    res = await fetch(`${GRAPH_BASE}/${commentId}/comments?${params.toString()}`, {
+      signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
+    })
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     console.error('[meta/comments] pageHasReplied error:', withoutToken(message, pageAccessToken))

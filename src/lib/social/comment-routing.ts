@@ -154,7 +154,27 @@ const PRICE_ASCII = [
   'expensive',
   'payment',
 ]
-const PRICE_CJK = ['报价', '多少钱', '价格', '价钱', '费用', '收费', '团费', '怎么收', '折扣', '优惠', '订金', '押金', '人均']
+const PRICE_CJK = ['报价', '多少钱', '价格', '价钱', '费用', '收费', '团费', '怎么收', '折扣', '优惠', '订金', '定金', '押金', '人均']
+
+/**
+ * The writer is talking about a booking they already have. Next to price
+ * wording ("my deposit", "我的定金") this is a money question about their own
+ * booking, which only a person may answer, and not a price enquiry.
+ */
+const OWN_BOOKING_ASCII = [
+  'my deposit',
+  'my payment',
+  'my booking',
+  'our deposit',
+  'our booking',
+  'come back',
+  'still waiting',
+  'heard nothing',
+]
+const OWN_BOOKING_CJK = ['我的', '交了']
+/** "We paid" / "付了" already says money has changed hands, so it needs no price word next to it. */
+const ALREADY_PAID_ASCII = ['we paid', 'i paid', 'paid in full']
+const ALREADY_PAID_CJK = ['已经付', '付了']
 
 const FAQ_ITINERARY_ASCII = ['itinerary', 'schedule', 'agenda', 'day trip', 'days tour', 'what included']
 const FAQ_ITINERARY_CJK = ['行程', '几晚', '几天', '包含什么', '包括什么', '路线']
@@ -210,11 +230,27 @@ function isMostlyEmojiOrEmpty(raw: string): boolean {
 
 type HumanOnlyIntent = 'refund' | 'booking_change' | 'complaint'
 
+function asksPrice(folded: string): boolean {
+  return includesAsciiPhrase(folded, PRICE_ASCII) || includesCjkPhrase(folded, PRICE_CJK)
+}
+
+/**
+ * Money on the writer's OWN booking: "Still waiting for my deposit to come
+ * back", "We paid in full and heard nothing", "付了钱没人理". Not a price
+ * enquiry ("How much is the deposit?" has no such marker and stays one).
+ */
+function ownBookingMoney(folded: string): boolean {
+  if (includesAsciiPhrase(folded, ALREADY_PAID_ASCII) || includesCjkPhrase(folded, ALREADY_PAID_CJK)) return true
+  const ownBooking = includesAsciiPhrase(folded, OWN_BOOKING_ASCII) || includesCjkPhrase(folded, OWN_BOOKING_CJK)
+  return ownBooking && asksPrice(folded)
+}
+
 /**
  * Refund, booking change or complaint wording, in that order, or null.
  * Decided BEFORE price on purpose: "why was I charged twice for my deposit?"
  * is a complaint that happens to use price words, and must never be answered
- * as a price question.
+ * as a price question. Money on the writer's own booking is handed off the
+ * same way, under the complaint label.
  */
 function humanOnlyIntent(folded: string, category: string | null): HumanOnlyIntent | null {
   if (
@@ -230,7 +266,8 @@ function humanOnlyIntent(folded: string, category: string | null): HumanOnlyInte
   if (
     includesAsciiPhrase(folded, COMPLAINT_ASCII) ||
     includesCjkPhrase(folded, COMPLAINT_CJK) ||
-    category === 'complaint'
+    category === 'complaint' ||
+    ownBookingMoney(folded)
   ) {
     return 'complaint'
   }
@@ -265,7 +302,7 @@ export function routeComment(input: CommentRoutingInput): CommentRoutingResult {
   const humanOnly = humanOnlyIntent(folded, input.category)
   if (humanOnly !== null) return { route: 'human', intent: humanOnly, guide_to_dm: false }
 
-  if (includesAsciiPhrase(folded, PRICE_ASCII) || includesCjkPhrase(folded, PRICE_CJK)) {
+  if (asksPrice(folded)) {
     return { route: 'human', intent: 'price', guide_to_dm: true }
   }
 
