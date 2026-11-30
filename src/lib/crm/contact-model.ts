@@ -61,8 +61,8 @@ function actionOf(metadata: Record<string, unknown> | null): 'snooze' | 'unsnooz
   return null
 }
 
-/** 存量回电时间读的时候再核一次：早于原话说的「圣诞后」的不认（判据见 note-callback-grounding）。 */
-function storedCallbackAt(t: TouchpointRowLike): string | null {
+/** 存量回电时间读的时候再核一次（/today 与列表同一份判据）：早于原话说的「圣诞后」的不认（判据见 note-callback-grounding）。 */
+export function storedCallbackAt(t: Pick<TouchpointRowLike, 'metadata' | 'raw' | 'occurred_at'>): string | null {
   const at = (t.metadata?.callback_at as string) ?? null
   if (!at || !t.raw) return at
   return callbackBeforeStatedHoliday(t.raw, at, new Date(t.occurred_at), 'Pacific/Auckland') ? null : at

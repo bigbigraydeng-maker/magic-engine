@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ComposePreview } from '@/lib/microsoft/mail-send-new'
 import { loadPickupList, type PickupListDeps } from '../pickup-list'
+import { once } from '../weekly-mail'
 import { CLIENT, NOW, db, world } from './pickup-db'
 
 function deps(over: Partial<PickupListDeps> = {}, composed: string[] = []): PickupListDeps {
@@ -97,5 +98,23 @@ describe('loadPickupList', () => {
       ['a', 'not_reached', false, 'ready'],
       ['c', 'never_called', false, 'queued'],
     ])
+  })
+
+  it('out of time: no further mail checks start and the rest stay queued', async () => {
+    const composed: string[] = []
+    const rows = await loadPickupList(db(world(), []), CLIENT, deps({}, composed), { now: NOW, dailyMax: 30, checkTimeBudgetMs: 0 })
+    expect(composed).toEqual([])
+    expect(rows.map((r) => r.status)).toEqual(['queued', 'queued'])
+  })
+})
+
+describe('once (shared reads for one list)', () => {
+  it('keeps a good read and forgets a failed one', async () => {
+    let calls = 0
+    const read = once(async () => ({ ok: ++calls > 1 }))
+    await read()
+    await read()
+    await read()
+    expect(calls).toBe(2)
   })
 })
