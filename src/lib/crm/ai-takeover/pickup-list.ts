@@ -11,6 +11,8 @@
  *                  room, and the guests leave the staff list once sent) — so a refresh after a batch adds nobody
  * Guests whose staff note asks for the catalogue (catalogue-ask.ts) come first, the same day the note is written
  * (no "tomorrow" for them: the note IS today's contact), and stay with staff after the send (`keepWithStaff`).
+ * A guest the pickup rules take whose note asks for it comes next, ahead of the rest of that queue (it keeps the rule).
+ * A guest at the weekly mail limit is listed as cannot_send with the date, and does not use a place.
  *   queued       — over today's room, or past the mail-check budget (2 × dailyMax checks per list, so a mailbox that
  *                  refuses everyone cannot make the list time out): on a later day's list
  */
@@ -53,7 +55,20 @@ export interface PickupListDeps {
   sentToday(today: string): Promise<number>
   /** Of these guests, the ones the catalogue send would refuse as "already has it" (the send's own gate). Throws on a read error. */
   hasCatalogue(ids: string[]): Promise<Set<string>>
+  /** The send's own weekly mail limit for this guest (bulk mails included). Null = cannot be told here; the send still checks. */
+  weekly(contactId: string): Promise<WeeklyMail | null>
 }
+
+export interface WeeklyMail {
+  /** Mails counted in the window. */
+  count: number
+  max: number
+  /** Set when the limit is reached: when the next mail may go, already formatted for staff. */
+  blockedUntil: string | null
+}
+
+/** Stop starting new mail checks after this long: the route has 120 s, and a page that times out shows nothing. */
+const CHECK_TIME_BUDGET_MS = 75_000
 
 /** How many mail checks run at once. */
 const PARALLEL_CHECKS = 8
@@ -69,11 +84,23 @@ function facts(inputs: PickupInputs, contactId: string, leadAt: string, today: s
   return { dials: dials.length, lastCallAt: dials.length === 0 ? null : dials[dials.length - 1].occurred_at, lastNote, contactedToday }
 }
 
+type MailCheck = Pick<PickupListRow, 'status' | 'recipient' | 'sentLast7Days' | 'message'>
+
+async function mailCheck(deps: PickupListDeps, contactId: string): Promise<MailCheck> {
+  const c = await deps.compose(contactId)
+  if (!c.canCompose) return { status: 'cannot_send', recipient: null, sentLast7Days: null, message: c.message }
+  const w = await deps.weekly(contactId)
+  if (w !== null && w.blockedUntil !== null) {
+    return { status: 'cannot_send', recipient: c.recipient, sentLast7Days: w.count, message: `近 7 天已收到 ${w.count} 封（含群发，上限 ${w.max}），${w.blockedUntil} 起可再发。` }
+  }
+  return { status: 'ready', recipient: c.recipient, sentLast7Days: w?.count ?? c.sentToContactLast7Days, message: null }
+}
+
 export async function loadPickupList(
   sb: SupabaseClient,
   clientId: string,
   deps: PickupListDeps,
-  opts: { now?: Date; dailyMax: number; cfg?: PickupConfig; askWords?: readonly string[] },
+  opts: { now?: Date; dailyMax: number; cfg?: PickupConfig; askWords?: readonly string[]; checkTimeBudgetMs?: number },
 ): Promise<PickupListRow[]> {
   const now = opts.now ?? new Date()
   const leads = await latestEnquiries(sb, clientId, now)
@@ -84,7 +111,9 @@ export async function loadPickupList(
   // other at 11:30.
   const cfg = opts.cfg ?? DEFAULT_PICKUP_CONFIG
   const taken = new Set(decideAll(inputs, leads, now, { ...cfg, afterLastCallMinutes: 0 }).map((p) => p.contactId))
-  const asks = askAll(inputs, leads, now, opts.askWords ?? DEFAULT_ASK_WORDS).filter((a) => !taken.has(a.contactId))
+  const allAsks = askAll(inputs, leads, now, opts.askWords ?? DEFAULT_ASK_WORDS)
+  const asks = allAsks.filter((a) => !taken.has(a.contactId))
+  const askedByStaff = new Set(allAsks.map((a) => a.contactId))
   const names = await deps.loadNames([...asks.map((a) => a.contactId), ...picks.map((p) => p.contactId)])
   const today = todayInZone(now, deps.timeZone)
   const room = Math.max(0, opts.dailyMax - (await deps.sentToday(today)))
@@ -101,6 +130,8 @@ export async function loadPickupList(
       dials: f.dials, lastCallAt: f.lastCallAt, lastNote: f.lastNote, recipient: null, sentLast7Days: null, message: null,
       status: f.contactedToday ? 'tomorrow' : 'queued' }
   })
+  // Staff asked for these too: they must not wait behind the whole queue (stable sort keeps oldest first).
+  pickRows.sort((a, b) => Number(askedByStaff.has(b.contactId)) - Number(askedByStaff.has(a.contactId)))
   const rows = [...askRows, ...pickRows]
   // The send refuses a guest who already has the catalogue (an earlier enquiry, sent without the AI mark): say so here
   // instead of offering a row that can never go, and do not let it use a place.
@@ -113,16 +144,15 @@ export async function loadPickupList(
   let ready = 0
   let checks = 0
   let i = 0
-  while (i < open.length && ready < room && checks < checkBudget) {
+  const stopAt = Date.now() + (opts.checkTimeBudgetMs ?? CHECK_TIME_BUDGET_MS)
+  while (i < open.length && ready < room && checks < checkBudget && Date.now() < stopAt) {
     const batch = open.slice(i, i + Math.min(PARALLEL_CHECKS, room - ready, checkBudget - checks))
     i += batch.length
     checks += batch.length
-    const results = await Promise.all(batch.map((r) => deps.compose(r.contactId)))
+    const results = await Promise.all(batch.map((r) => mailCheck(deps, r.contactId)))
     batch.forEach((r, k) => {
-      const c = results[k]
-      if (!c.canCompose) Object.assign(r, { status: 'cannot_send', message: c.message })
-      else Object.assign(r, { status: 'ready', recipient: c.recipient, sentLast7Days: c.sentToContactLast7Days, message: null })
-      if (c.canCompose) ready++
+      Object.assign(r, results[k])
+      if (r.status === 'ready') ready++
     })
   }
   return rows

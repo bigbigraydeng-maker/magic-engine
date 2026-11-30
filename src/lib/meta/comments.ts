@@ -8,7 +8,8 @@
  * (reading comments other people wrote) and pages_manage_engagement (reply/hide).
  * Without pages_read_user_content Graph answers #10 on every such read.
  * Private replies additionally require pages_messaging and only work within
- * 7 days of the comment, once per comment.
+ * 7 days of the comment, once per comment. They are sent through the Page's
+ * /messages edge (see sendPrivateReply), not through the comment.
  */
 
 import { GRAPH_BASE } from './graph-base'
@@ -22,6 +23,8 @@ export interface PageComment {
   createdAt: string
   /** True when this comment was written by the Page itself (skip — avoids reply loops). */
   isFromPage: boolean
+  /** The comment this one replies to. Null / absent for a top-level comment on the post. */
+  parentId?: string | null
 }
 
 interface RawComment {
@@ -29,6 +32,21 @@ interface RawComment {
   message?: string
   created_time?: string
   from?: { id?: string; name?: string }
+  parent?: { id?: string }
+}
+
+function toPageComment(raw: RawComment, postId: string, pageId: string): PageComment {
+  const fromId = raw.from?.id ?? null
+  return {
+    commentId: raw.id,
+    postId,
+    message: raw.message ?? '',
+    fromId,
+    fromName: raw.from?.name ?? null,
+    createdAt: raw.created_time ?? new Date().toISOString(),
+    isFromPage: fromId === pageId,
+    parentId: typeof raw.parent?.id === 'string' ? raw.parent.id : null,
+  }
 }
 
 /**
@@ -66,7 +84,7 @@ export type CommentFetchResult =
   | { ok: false; failure: CommentFetchFailure }
 
 interface GraphErrorBody {
-  error?: { message?: string; code?: number; error_subcode?: number }
+  error?: { message?: string; code?: number; error_subcode?: number; type?: string }
 }
 
 function reasonFor(
@@ -116,15 +134,21 @@ export function classifyCommentFetchError(rawBody: string): CommentFetchFailure 
  * makes Graph resolve it as a legacy singular status object and answer #12.
  *
  * `pageId` is used only to mark self-authored comments (isFromPage).
+ *
+ * `withParent` also asks for each comment's `parent`, which tells a reply
+ * under another comment from a top-level comment. It is asked for only by the
+ * callers that need it (the auto-answer modes), so every other read stays the
+ * request it has always been.
  */
 export async function fetchPostCommentsResult(
   postId: string,
   pageId: string,
   pageAccessToken: string,
   limit = 50,
+  options: { withParent?: boolean } = {},
 ): Promise<CommentFetchResult> {
   const params = new URLSearchParams({
-    fields: 'id,message,created_time,from',
+    fields: options.withParent ? 'id,message,created_time,from,parent' : 'id,message,created_time,from',
     // 'stream' returns ALL comments (top-level + nested replies + comments that
     // arrived via paid/boosted delivery), whereas the default 'toplevel' hides
     // most of them on a boosted post/Reel.
@@ -158,19 +182,7 @@ export async function fetchPostCommentsResult(
   }
 
   const json = (await res.json()) as { data?: RawComment[] }
-  const comments = (json.data ?? []).map((c) => {
-    const fromId = c.from?.id ?? null
-    return {
-      commentId: c.id,
-      postId,
-      message: c.message ?? '',
-      fromId,
-      fromName: c.from?.name ?? null,
-      createdAt: c.created_time ?? new Date().toISOString(),
-      isFromPage: fromId === pageId,
-    }
-  })
-  return { ok: true, comments }
+  return { ok: true, comments: (json.data ?? []).map((c) => toPageComment(c, postId, pageId)) }
 }
 
 /**
@@ -205,36 +217,170 @@ export async function replyToComment(
   return json.id ?? null
 }
 
+/** Remove the access token from text that is about to be logged or stored. */
+function withoutToken(text: string, pageAccessToken: string): string {
+  let out = text
+  if (pageAccessToken.length > 0) {
+    out = out.split(pageAccessToken).join('[token]').split(encodeURIComponent(pageAccessToken)).join('[token]')
+  }
+  return out.replace(/access_token=[^&\s"']+/gi, 'access_token=[token]')
+}
+
+/** A short, token-free line for a failed Graph call: status, Graph code / subcode / type, start of the message. */
+function graphFailureSummary(status: number, rawBody: string, pageAccessToken: string): string {
+  let parsed: GraphErrorBody | null = null
+  try {
+    parsed = JSON.parse(rawBody) as GraphErrorBody
+  } catch {
+    parsed = null
+  }
+  const err = parsed?.error
+  const parts = [`HTTP ${status}`]
+  if (typeof err?.code === 'number') parts.push(`code ${err.code}`)
+  if (typeof err?.error_subcode === 'number') parts.push(`subcode ${err.error_subcode}`)
+  if (typeof err?.type === 'string') parts.push(err.type)
+  // Scrub before cutting: a cut through the middle of the token would leave a piece no pattern matches.
+  const message = withoutToken(typeof err?.message === 'string' ? err.message : rawBody, pageAccessToken)
+  return `${parts.join(' ')}: ${message.replace(/\s+/g, ' ').trim().slice(0, 200)}`
+}
+
+export type PrivateReplyResult = { ok: true } | { ok: false; error: string }
+
 /**
- * Send a private (DM) reply to the person who wrote a comment.
- * Only valid within 7 days of the comment and once per comment.
- * Returns true on success.
+ * Send ONE private reply (a Messenger message) to the person who wrote a comment.
+ *
+ * Meta's rule (Messenger Platform → Private Replies): POST /{PAGE-ID}/messages
+ * with `recipient.comment_id`. One private reply per comment, only within 7 days
+ * of the comment, and the conversation can continue only after the person
+ * replies. The older /{comment-id}/private_replies edge this function used to
+ * call never delivered a message.
+ *
+ * `error` is safe to store and show: it never contains the access token.
  */
 export async function sendPrivateReply(
   commentId: string,
   message: string,
+  pageId: string,
   pageAccessToken: string,
-): Promise<boolean> {
-  const url = `${GRAPH_BASE}/${commentId}/private_replies`
+): Promise<PrivateReplyResult> {
+  const url = `${GRAPH_BASE}/${pageId}/messages?access_token=${encodeURIComponent(pageAccessToken)}`
+  const payload = {
+    recipient: { comment_id: commentId },
+    message: { text: message },
+    messaging_type: 'RESPONSE',
+  }
   let res: Response
   try {
     res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ message, access_token: pageAccessToken }).toString(),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
     })
   } catch (err) {
-    console.error('[meta/comments] sendPrivateReply error:', err)
-    return false
+    const error = withoutToken(`network: ${err instanceof Error ? err.message : String(err)}`, pageAccessToken).slice(0, 240)
+    console.error('[meta/comments] sendPrivateReply error:', error)
+    return { ok: false, error }
   }
 
+  const body = await res.text().catch(() => '')
+  if (!res.ok || /^\s*\{\s*"error"/.test(body)) {
+    const error = graphFailureSummary(res.status, body, pageAccessToken)
+    console.error('[meta/comments] sendPrivateReply failed:', error)
+    return { ok: false, error }
+  }
+
+  return { ok: true }
+}
+
+/**
+ * The two single-comment lookups below sit in front of a send. A read that
+ * hangs is given up after this long and counts as "cannot tell".
+ */
+const LOOKUP_TIMEOUT_MS = 15_000
+
+/**
+ * The comment this comment replies to.
+ *   a string   it is a reply under that comment
+ *   null       it is a top-level comment on the post
+ *   undefined  we could not find out (the read failed or timed out)
+ *
+ * For a comment we no longer have the list row of (the backlog replay).
+ */
+export async function fetchCommentParentId(
+  commentId: string,
+  pageAccessToken: string,
+): Promise<string | null | undefined> {
+  const url = `${GRAPH_BASE}/${commentId}?fields=id,parent&access_token=${encodeURIComponent(pageAccessToken)}`
+  let res: Response
+  try {
+    res = await fetch(url, { signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS) })
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    console.error('[meta/comments] fetchCommentParentId error:', withoutToken(message, pageAccessToken))
+    return undefined
+  }
   if (!res.ok) {
     const body = await res.text().catch(() => '')
-    console.error(`[meta/comments] sendPrivateReply HTTP ${res.status}:`, body.slice(0, 300))
-    return false
+    console.error('[meta/comments] fetchCommentParentId failed:', graphFailureSummary(res.status, body, pageAccessToken))
+    return undefined
+  }
+  try {
+    const json = (await res.json()) as RawComment & { error?: unknown }
+    // An answer that is not this comment (an error body, an empty object) tells us nothing.
+    if (json.error || typeof json.id !== 'string') return undefined
+    return typeof json.parent?.id === 'string' ? json.parent.id : null
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Has the Page already replied under this comment?
+ *
+ *   true   a reply written by the Page is there
+ *   false  every reply (there may be none) has a known author that is not the Page
+ *   null   we cannot tell: the read failed or timed out, there are more replies
+ *          than one page, or a reply came back without its author
+ *
+ * Callers treat null as "do not send".
+ */
+export async function pageHasReplied(
+  commentId: string,
+  pageId: string,
+  pageAccessToken: string,
+): Promise<boolean | null> {
+  const params = new URLSearchParams({
+    fields: 'id,from',
+    filter: 'stream',
+    limit: '100',
+    access_token: pageAccessToken,
+  })
+  let res: Response
+  try {
+    res = await fetch(`${GRAPH_BASE}/${commentId}/comments?${params.toString()}`, {
+      signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
+    })
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    console.error('[meta/comments] pageHasReplied error:', withoutToken(message, pageAccessToken))
+    return null
+  }
+  if (!res.ok) {
+    const body = await res.text().catch(() => '')
+    console.error('[meta/comments] pageHasReplied failed:', graphFailureSummary(res.status, body, pageAccessToken))
+    return null
   }
 
-  return true
+  let json: { data?: RawComment[]; paging?: { next?: string } }
+  try {
+    json = (await res.json()) as { data?: RawComment[]; paging?: { next?: string } }
+  } catch {
+    return null
+  }
+  if (!Array.isArray(json.data)) return null
+  if (json.data.some((reply) => reply.from?.id === pageId)) return true
+  if (json.paging?.next) return null
+  return json.data.every((reply) => typeof reply.from?.id === 'string') ? false : null
 }
 
 /**

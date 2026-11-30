@@ -3,6 +3,7 @@
  * 取数（读台账文件、查触点）在 API 路由里做，这里只管归类与算日期，方便单测钉住。
  */
 import type { LedgerEntry } from '@/lib/ledger/types'
+import { callbackBeforeStatedHoliday } from './note-callback-grounding'
 
 export const DUE_CALENDAR_TIMEZONE = 'Pacific/Auckland'
 
@@ -81,6 +82,7 @@ export interface CallbackTouchRow {
   contact_id: string
   occurred_at: string
   metadata: { callback_at?: unknown } | null
+  raw?: string | null
 }
 
 export interface CallbackContactRow {
@@ -106,6 +108,8 @@ export function callbackItems(
   const latest = new Map<string, CallbackTouchRow>()
   for (const t of touches) {
     if (typeof t.metadata?.callback_at !== 'string') continue
+    // 早于原话说的「圣诞后」的时间不认（跟名单同一份判据）
+    if (t.raw && callbackBeforeStatedHoliday(t.raw, t.metadata.callback_at, new Date(t.occurred_at), DUE_CALENDAR_TIMEZONE)) continue
     const prev = latest.get(t.contact_id)
     if (!prev || t.occurred_at > prev.occurred_at) latest.set(t.contact_id, t)
   }

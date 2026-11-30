@@ -165,12 +165,16 @@ export async function listContactNamesForClient(
  *                    src/lib/conversions/payment-email-detect-run.ts and
  *                    src/lib/crm/stage-from-conversation.ts.
  *   traveling_soon = 即将出行 — written by src/lib/crm/stage-from-conversation.ts.
+ *   trip_completed = 已出行归来 — set by staff after the group comes home. A guest
+ *                    who travelled has paid, so a missing order here is just as
+ *                    missing (2026-11-29: 17 such guests had no order and never
+ *                    showed on this page).
  *
  * These are listed explicitly rather than derived from agent-customer-stages.ts:
  * that file only knows deposit_paid, so deriving from it would count 16 instead
  * of 29 on the live data.
  */
-export const PAID_STAGES = ['deposit_paid', 'paid_full', 'traveling_soon'] as const
+export const PAID_STAGES = ['deposit_paid', 'paid_full', 'traveling_soon', 'trip_completed'] as const
 
 /**
  * Contacts sitting in a paid stage with NO row at all in crm_bookings.

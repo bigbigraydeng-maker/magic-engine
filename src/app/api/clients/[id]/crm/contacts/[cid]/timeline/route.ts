@@ -20,6 +20,7 @@ import { requirePaidClientAccess } from '@/lib/auth/client-access'
 import { supabaseAdmin } from '@/lib/supabase'
 import { isAutomatedTouch } from '@/lib/crm/automated-touch'
 import { contactCardTitle } from '@/lib/crm/display-name'
+import { isVoicemailOrSilentCall } from '@/lib/crm/customer-spoke'
 import { reclassifyStoredOutcome } from '@/lib/crm/note-parser'
 import { asFacts } from '@/lib/crm/call-analysis-facts'
 import { normalisePhone } from '@/lib/crm/identity'
@@ -129,6 +130,8 @@ type TimelineEntry =
       outcome: string | null
       travelWindow: string | null
       callbackAt: string | null
+      /** 这通电话客人没出声（语音信箱 / 对方没说话）。 */
+      noTalk?: boolean
       competitor: string | null
       /** 这通电话的 AI 分析（电话接入的转写 + 提炼）。只读展示 + 人工复核；没有就不带。 */
       callAnalysis?: CallAnalysisView
@@ -361,6 +364,8 @@ export async function GET(_req: NextRequest, { params }: RouteParams): Promise<N
       outcome: cleanStr(reclassifyStoredOutcome(m.outcome as string | null, t.raw)),
       travelWindow: cleanStr(m.travel_window),
       callbackAt: cleanStr(m.callback_at),
+      // 线路接通了但客人没出声（语音信箱）：页面要说出来，否则「通话 28 秒」看着像聊过了。
+      ...(t.channel === 'phone' && isVoicemailOrSilentCall(m) ? { noTalk: true } : {}),
       competitor: cleanStr(m.competitor),
       callAnalysis: typeof m.call_analysis_id === 'string' ? analyses.get(m.call_analysis_id) : undefined,
     })

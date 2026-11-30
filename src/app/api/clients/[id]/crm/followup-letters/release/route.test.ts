@@ -90,7 +90,7 @@ describe('POST followup-letters/release', () => {
     expect(still).toHaveBeenCalledWith({ marker: 'deps' }, { contactId: GUEST, requestId: REQ }, expect.any(Date))
     expect(checks).toHaveBeenCalledWith(CLIENT, GUEST, { subject: 'Hello', body: 'Kia ora' })
     expect(send).toHaveBeenCalledTimes(1)
-    expect(send).toHaveBeenCalledWith({ clientId: CLIENT, contactId: GUEST, actorEmail: 'staff@example.com', requestId: REQ, subject: 'Hello', body: 'Kia ora', expectedRecipient: 'g@example.com', template: null })
+    expect(send).toHaveBeenCalledWith({ clientId: CLIENT, contactId: GUEST, actorEmail: 'staff@example.com', requestId: REQ, subject: 'Hello', body: 'Kia ora', expectedRecipient: 'g@example.com', template: null, aiDrafted: true })
   })
 
   it('a warning does not stop a letter; only a failed check does', async () => {
