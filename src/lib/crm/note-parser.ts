@@ -300,7 +300,7 @@ export function classifyNote(raw: string): NoteVerdict {
 }
 
 /** 整句以「（他）不想去（某地）」结尾才算；后面还跟着条件（「三月不想去」「想晚点」）不算。 */
-const DOES_NOT_WANT_TO_GO = /\b(?:does|do|did)(?:\s+not|n['’]t)\s+want\s+to\s+go(?:\s+to\s+[a-z]+)?\s*[.!]?$/i
+const DOES_NOT_WANT_TO_GO = /^(?:(?:she|he|they|client|customer)\s+)?(?:does|do|did)(?:\s+not|n['’]t)\s+want\s+to\s+go(?:\s+to\s+[a-z]+)?\s*[.!]?$/i
 
 /**
  * 存量触点的结果值 —— **读的时候顺手重判一次**。

@@ -19,7 +19,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requirePaidClientAccess } from '@/lib/auth/client-access'
 import { supabaseAdmin } from '@/lib/supabase'
-import {
+import { storedCallbackAt } from '@/lib/crm/contact-model'
+import { isUnansweredCall,
   segmentCounts,
   segmentContact,
   SEGMENT_ACTION_META,
@@ -326,7 +327,9 @@ export async function GET(_req: NextRequest, { params }: RouteParams): Promise<N
         // 判「电话线通不通」要靠它分清真打通了和手打出来的 spoke（见 isPhoneVerdict）
         source: t.source,
         travelWindow: (t.metadata?.travel_window as string) ?? null,
-        callbackAt: (t.metadata?.callback_at as string) ?? null,
+        callbackAt: storedCallbackAt(t),
+        // 语音信箱 / 没人接：不算联系上，也不算把回电约定做完（跟 contact-model 同一份判据）。
+        unansweredCall: t.channel === 'phone' && t.direction === 'outbound' && isUnansweredCall(t.metadata),
         // 邮件被打开 / 链接被点 = 行为信号，不是真人消息。分段逻辑必须区分，
         // 否则「打开了邮件」会冒充「客户回话了」挤进最高优先桶。
         engagement: engagementFromMetadata(t.metadata),
