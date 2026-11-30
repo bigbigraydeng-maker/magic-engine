@@ -921,12 +921,24 @@ describe('paused draft helpers', () => {
     const read = async (runs: Record<string, unknown>[]) =>
       (await loadPausedDraftContext(createFakeSupabase(tables(runs)), CLIENT_A, 'act_10001')).review.liveDeliveringCents
     expect(await read([action('succeeded', 16000)])).toBe(16000)
-    // Rolled back, not finished, another client, another action: none of them change the total.
+    // Rolled back (dead_letter), failed, not finished, another client, another action: none of them change the total.
     expect(await read([
-      action('rolled_back', 100), action('running', 200), action('succeeded', 300, { client_id: 'someone-else' }),
+      action('dead_letter', 100), action('failed', 150), action('running', 200, { finished_at: null }), action('succeeded', 300, { client_id: 'someone-else' }),
       action('succeeded', 400, { action_key: 'ads.pause_unit' }),
     ])).toBe(20000)
+    const raise = { action_key: 'ads.scale_unit_budget' }
+    expect(await read([action('running', 24000, { ...raise, finished_at: null })])).toBe(24000)
+    expect(await read([action('dead_letter', 24000, raise)])).toBe(24000)
+    expect(await read([action('succeeded', 16000, { input: { ad_account_id: '10001', adset_id: 'set-1', after_cents: 16000 } })])).toBe(16000)
     expect(await read([action('succeeded', 16000, { input: {} })])).toBeNull()
+
+    const broken = createFakeSupabase(tables([]))
+    const from = broken.from.bind(broken)
+    const failing: Record<string, unknown> = {}
+    for (const name of ['select', 'eq', 'in', 'gte', 'order']) failing[name] = () => failing
+    failing.range = async () => ({ data: null, error: { message: 'unavailable' } })
+    broken.from = ((table: string) => (table === 'action_runs' ? failing : from(table))) as typeof broken.from
+    expect((await loadPausedDraftContext(broken, CLIENT_A, 'act_10001')).review.liveDeliveringCents).toBeNull()
   })
 
   it('does not treat a missing ad set capture as zero, and reads past the first snapshot page', async () => {

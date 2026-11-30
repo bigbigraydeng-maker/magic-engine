@@ -6,12 +6,16 @@
  * pressed. Re-capturing right after the write was tried and dropped: the new capture breaks the
  * kernel's same-round evidence for other pending actions (see the ledger card).
  *
- * Pure: no database, no Meta, nothing written. Once a complete capture is newer than the write, the
- * capture wins, so a later change made in Ads Manager is never hidden by an old run.
+ * Pure: no database, no Meta, nothing written. Anything captured after the write wins - a complete
+ * capture, or just a newer row for that entity (rows are stored before the capture's receipt) - so a
+ * change captured later is not hidden by an old run. A raise that reached Meta may end as running,
+ * failed or dead_letter (a rolled-back run is dead_letter): it counts as the higher of the two
+ * amounts until the next capture. An unfinished cut is never credited.
  */
 
 export interface OwnWriteRun {
   action_key: unknown
+  status: unknown
   input: unknown
   finished_at: unknown
 }
@@ -43,6 +47,8 @@ interface Write {
   entityId: string
   at: number
   budgetMinor: number
+  /** Not confirmed: may be live or not, so it can only raise the count. */
+  maybe: boolean
 }
 
 /** null = a run could not be understood. The caller must treat the total as unread, not as unchanged. */
@@ -52,38 +58,45 @@ export function applyOwnWrites<T extends OverlayRow>(
   runs: readonly OwnWriteRun[],
   adAccountId: string,
 ): T[] | null {
+  const capturedAt = { adset: latestComplete(captures, 'adset'), campaign: latestComplete(captures, 'campaign') }
+  const allCapturedAt = Math.min(capturedAt.adset, capturedAt.campaign)
   const writes: Write[] = []
   for (const run of runs) {
-    const write = parseWrite(run, adAccountId)
+    const write = parseWrite(run, adAccountId, allCapturedAt)
     if (write === 'bad') return null
-    if (write !== 'other_account') writes.push(write)
+    if (write !== 'skip') writes.push(write)
   }
-  const capturedAt = { adset: latestComplete(captures, 'adset'), campaign: latestComplete(captures, 'campaign') }
   const out = rows.map((row) => ({ ...row }))
-  for (const write of writes.sort((a, b) => a.at - b.at)) {
+  for (const write of writes.sort((x, y) => (x.at < y.at ? -1 : x.at > y.at ? 1 : 0))) {
     if (write.at <= capturedAt[write.level]) continue
     const target = newestRow(out, write)
     // ME changed something no snapshot has ever seen: the total is not known.
     if (!target) return null
-    target.daily_budget_minor = write.budgetMinor
+    if (Date.parse(String(target.captured_at)) >= write.at) continue
+    const known = Number(target.daily_budget_minor)
+    target.daily_budget_minor = write.maybe && Number.isFinite(known) ? Math.max(known, write.budgetMinor) : write.budgetMinor
   }
   return out
 }
 
-function parseWrite(run: OwnWriteRun, adAccountId: string): Write | 'bad' | 'other_account' {
+function parseWrite(run: OwnWriteRun, adAccountId: string, allCapturedAt: number): Write | 'bad' | 'skip' {
+  const confirmed = run.status === 'succeeded'
+  if (!confirmed && run.action_key !== 'ads.scale_unit_budget') return 'skip'
+  // Still running: it may reach Meta at any moment, so no capture is newer than it.
+  const at = run.status === 'running' ? Number.POSITIVE_INFINITY
+    : typeof run.finished_at === 'string' ? Date.parse(run.finished_at) : Number.NaN
+  if (Number.isNaN(at)) return 'bad'
+  if (at <= allCapturedAt) return 'skip'
   const input = run.input as Record<string, unknown> | null
   if (!input || typeof input !== 'object' || typeof input.ad_account_id !== 'string') return 'bad'
-  if (bare(input.ad_account_id) !== bare(adAccountId)) return 'other_account'
-  const at = typeof run.finished_at === 'string' ? Date.parse(run.finished_at) : Number.NaN
-  if (!Number.isFinite(at)) return 'bad'
+  if (bare(input.ad_account_id) !== bare(adAccountId)) return 'skip'
   const onCampaign = run.action_key === 'ads.cut_campaign_budget'
     || (run.action_key === 'ads.scale_unit_budget' && typeof input.campaign_id === 'string' && input.campaign_id !== '')
   const entityId = onCampaign ? input.campaign_id : input.adset_id
   if (typeof entityId !== 'string' || !entityId) return 'bad'
-  const level = onCampaign ? 'campaign' : 'adset'
-  const after = input.after_cents
-  if (typeof after !== 'number' || !Number.isSafeInteger(after) || after <= 0) return 'bad'
-  return { level, entityId, at, budgetMinor: after }
+  const after = typeof input.after_cents === 'number' ? Math.round(input.after_cents) : Number.NaN
+  if (!Number.isSafeInteger(after) || after <= 0) return 'bad'
+  return { level: onCampaign ? 'campaign' : 'adset', entityId, at, budgetMinor: after, maybe: !confirmed }
 }
 
 function latestComplete(captures: readonly CaptureRow[], level: Write['level']): number {

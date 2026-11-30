@@ -10,8 +10,8 @@ const row = (level: 'adset' | 'campaign', entity_id: string, daily: number | nul
 })
 const cap = (level: 'adset' | 'campaign', captured_at: string, over: Record<string, unknown> = {}) =>
   ({ level, complete: true, skipped_shared: false, error: null, captured_at, ...over })
-const run = (action_key: string, input: Record<string, unknown>, finished_at: unknown = T('10:40')) =>
-  ({ action_key, input: { ad_account_id: ACC, ...input }, finished_at })
+const run = (action_key: string, input: Record<string, unknown>, finished_at: unknown = T('10:40'), status = 'succeeded') =>
+  ({ action_key, status, input: { ad_account_id: ACC, ...input }, finished_at })
 const ROWS = [row('campaign', 'c1', null, T('10:39')), row('adset', 'as1', 20000, T('10:39')), row('adset', 'as1', 20000, T('01:30'), 'daily')]
 const CAPS = [cap('campaign', T('10:39')), cap('adset', T('10:39'))]
 const total = (rows: ReturnType<typeof applyOwnWrites>) =>
@@ -53,7 +53,7 @@ describe('applyOwnWrites', () => {
   })
 
   it.each([
-    ['no account', { action_key: 'ads.cut_unit_budget', input: { adset_id: 'as1', after_cents: 1 }, finished_at: T('10:40') }],
+    ['no account', { action_key: 'ads.cut_unit_budget', status: 'succeeded', input: { adset_id: 'as1', after_cents: 1 }, finished_at: T('10:40') }],
     ['no entity', run('ads.cut_unit_budget', { after_cents: 1 })],
     ['bad amount', run('ads.cut_unit_budget', { adset_id: 'as1', after_cents: 'x' })],
     ['zero', run('ads.cut_unit_budget', { adset_id: 'as1', after_cents: 0 })],
@@ -61,6 +61,35 @@ describe('applyOwnWrites', () => {
     ['never seen entity', run('ads.cut_unit_budget', { adset_id: 'as-new', after_cents: 1 })],
   ])('not understood (%s): unread, never treated as unchanged', (_, r) => {
     expect(applyOwnWrites(ROWS, CAPS, [r], ACC)).toBeNull()
+  })
+
+  it('a newer row wins even when its capture receipt is missing: 200 -> 160 by ME, then 240 in Ads Manager', () => {
+    const rows = [...ROWS, row('adset', 'as1', 24000, T('10:55'), 'changed')]
+    expect(total(applyOwnWrites(rows, CAPS, [run('ads.cut_unit_budget', { adset_id: 'as1', after_cents: 16000 })], ACC))).toBe(24000)
+  })
+
+  it.each(['running', 'failed', 'dead_letter'])('a %s raise counts as the higher amount, a %s cut is not credited', (status) => {
+    const finished = status === 'running' ? null : T('10:40')
+    const raise = (after_cents: number) => run('ads.scale_unit_budget', { adset_id: 'as1', after_cents }, finished, status)
+    expect(total(applyOwnWrites(ROWS, CAPS, [raise(24000)], ACC))).toBe(24000)
+    expect(total(applyOwnWrites(ROWS, CAPS, [raise(15000)], ACC))).toBe(20000)
+    const cut = run('ads.cut_unit_budget', { adset_id: 'as1', after_cents: 16000 }, finished, status)
+    expect(total(applyOwnWrites(ROWS, CAPS, [cut], ACC))).toBe(20000)
+  })
+
+  it('campaign-budget series: the campaign amount is what counts', () => {
+    const cbo = [
+      { ...row('campaign', 'c1', 20000, T('10:39')), budget_level: 'cbo' },
+      { ...row('adset', 'as1', null, T('10:39')), budget_level: 'cbo' },
+    ]
+    expect(total(applyOwnWrites(cbo, CAPS, [run('ads.cut_campaign_budget', { campaign_id: 'c1', after_cents: 16000 })], ACC))).toBe(16000)
+    expect(total(applyOwnWrites(cbo, CAPS, [run('ads.scale_unit_budget', { campaign_id: 'c1', after_cents: 24000 })], ACC))).toBe(24000)
+  })
+
+  it('a run older than the captures cannot block, and a fractional amount is rounded like the capability does', () => {
+    const caps = [cap('campaign', T('10:55')), cap('adset', T('10:55'))]
+    expect(applyOwnWrites(ROWS, caps, [run('ads.cut_unit_budget', { after_cents: 'x' })], ACC)).not.toBeNull()
+    expect(total(applyOwnWrites(ROWS, CAPS, [run('ads.cut_unit_budget', { adset_id: 'as1', after_cents: 16000.4 })], ACC))).toBe(16000)
   })
 
   it('does not touch the rows it was given', () => {

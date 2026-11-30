@@ -166,22 +166,40 @@ async function readDeliveringSpend(
   return current ? spendFromSnapshots(current, captures, now) : unreadSpend()
 }
 
-/** Writes ME finished and read back. A rolled-back run is not `succeeded`, so it never counts. */
+/**
+ * Budget runs that changed Meta, or may have. A rolled-back run ends as dead_letter; there is no
+ * `rolled_back` status. The overlay decides what each one may do to the total.
+ */
 async function readOwnWrites(sb: SupabaseClient, clientId: string, since: string): Promise<OwnWriteRun[] | null> {
-  return readPaged(async (from, to) => {
-    const { data, error } = await sb
-      .from('action_runs')
-      .select('action_key, input, finished_at')
-      .eq('client_id', clientId)
-      .in('action_key', [...OWN_WRITE_ACTIONS])
-      .eq('status', 'succeeded')
-      .gte('finished_at', since)
-      .order('finished_at', { ascending: false })
-      .order('id', { ascending: true })
-      .range(from, to)
-    if (error) return null
-    return (data ?? []) as OwnWriteRun[]
-  }, PAGE)
+  const [settled, running] = await Promise.all([
+    readPaged(async (from, to) => {
+      const { data, error } = await sb
+        .from('action_runs')
+        .select('action_key, status, input, finished_at')
+        .eq('client_id', clientId)
+        .in('action_key', [...OWN_WRITE_ACTIONS])
+        .in('status', ['succeeded', 'failed', 'dead_letter'])
+        .gte('finished_at', since)
+        .order('finished_at', { ascending: false })
+        .order('id', { ascending: true })
+        .range(from, to)
+      if (error) return null
+      return (data ?? []) as OwnWriteRun[]
+    }, PAGE),
+    readPaged(async (from, to) => {
+      const { data, error } = await sb
+        .from('action_runs')
+        .select('action_key, status, input, finished_at')
+        .eq('client_id', clientId)
+        .in('action_key', [...OWN_WRITE_ACTIONS])
+        .eq('status', 'running')
+        .order('id', { ascending: true })
+        .range(from, to)
+      if (error) return null
+      return (data ?? []) as OwnWriteRun[]
+    }, PAGE),
+  ])
+  return settled && running ? [...settled, ...running] : null
 }
 
 function unreadSpend(): SpendRead {
