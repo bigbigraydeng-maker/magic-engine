@@ -12,6 +12,7 @@ vi.mock('@/lib/microsoft/mail-send-new', async () => {
 })
 vi.mock('@/lib/crm/email-templates/send-record-prod', () => ({ recordSendAttemptProd: vi.fn(async () => undefined) }))
 vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { marker: 'db' } }))
+vi.mock('@/lib/crm/email-templates/booked-elsewhere', () => ({ findBookedElsewhere: vi.fn(async () => null) }))
 vi.mock('@/lib/crm/email-compose/ai-letter-record', async () => {
   const actual = await vi.importActual<typeof import('@/lib/crm/email-compose/ai-letter-record')>('@/lib/crm/email-compose/ai-letter-record')
   return { ...actual, linkAiLetterForSend: vi.fn(async () => ({ ok: true, edited: false })) }
@@ -19,6 +20,7 @@ vi.mock('@/lib/crm/email-compose/ai-letter-record', async () => {
 
 import { requirePaidClientAccess } from '@/lib/auth/client-access'
 import { SendStartedError, sendMailNew } from '@/lib/microsoft/mail-send-new'
+import { findBookedElsewhere } from '@/lib/crm/email-templates/booked-elsewhere'
 import { emptyMeta } from '@/lib/crm/email-templates/send-gates'
 import { createMailNewDeps } from '@/lib/microsoft/mail-send-new-prod'
 import { recordSendAttemptProd } from '@/lib/crm/email-templates/send-record-prod'
@@ -40,6 +42,14 @@ describe('POST email/compose', () => {
       { clientId: 'client-a', contactId: 'contact-1', subject: 'S', body: 'B', sentByEmail: 'sales@client.co.nz', requestId: 'r', expectedRecipient: 'a@b.com' },
       { marker: 'deps' },
     )
+  })
+
+  it('an AI letter is checked for a booking under another record; one staff wrote is not', async () => {
+    ;(sendMailNew as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true, messageId: 'm1', conversationId: 'c1' })
+    await post({ subject: 'S', body: 'B', requestId: 'r', expectedRecipient: 'a@b.com' })
+    expect(findBookedElsewhere).not.toHaveBeenCalled()
+    await post({ subject: 'S', body: 'B', requestId: 'e1f2a3b4-0000-4000-8000-000000000001', expectedRecipient: 'a@b.com', aiLetterId: '0b9c2a51-1d2e-4c4b-9a1e-5f2f0d3c4b5a' })
+    expect(findBookedElsewhere).toHaveBeenCalledWith({ marker: 'db' }, 'client-a', 'contact-1')
   })
 
   it('no aiLetterId → nothing is linked (a letter staff wrote themselves)', async () => {

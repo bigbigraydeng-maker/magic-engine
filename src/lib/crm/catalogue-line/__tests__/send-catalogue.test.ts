@@ -98,6 +98,7 @@ describe('sendCatalogueEmail', () => {
       body: `Kia ora Amy,\n\n${URL}`,
       expectedRecipient: 'amy@gmail.com',
       template: { key: 'catalogue-send', version: 4, catalogVersion: null, picks: [], inputs: {}, callBasis: 'none' },
+      aiDrafted: false,
     })
     expect(d.preview).toHaveBeenCalledWith(expect.objectContaining({ request: { key: 'catalogue-send', picks: [], inputs: {}, callBasis: 'none' } }))
   })
