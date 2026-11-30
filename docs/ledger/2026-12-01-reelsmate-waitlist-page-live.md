@@ -6,7 +6,7 @@ owner: agent
 decided_on: 2026-12-01
 source: session:cdf6277e
 verify_by: 2026-12-08
-verify_how: 12-08 查三样：①reelsmate.co.nz/zh/waitlist/ 能打开、第一屏有登记表；②12-02 起 hello@ 收到的「候补名单页」登记条数（不算 TEST）；③同期 Meta 数据集 2228804581237989 里 SubmitApplication 的浏览器条数。②③相等算成；不等或①打不开算不成，第一步对照两边时间；②为 0 时写「判不了」，不算成
+verify_how: 12-08 查三样：①reelsmate.co.nz/zh/waitlist/ 能打开、第一屏有登记表；②12-02 起 hello@ 收到的「候补名单页」登记条数（不算 TEST）；③同期 Meta「Magic Engine Pixel」数据集里 SubmitApplication 的浏览器条数。②③相等算成；不等或①打不开算不成，第一步对照两边时间；②为 0 时写「判不了」，不算成
 done_on: 2026-12-01
 done_ref: doc:docs/ledger/evidence/2026-12-01-reelsmate-waitlist-page-live--2026-12-01.md
 ---
