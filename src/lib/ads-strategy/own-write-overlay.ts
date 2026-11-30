@@ -73,8 +73,14 @@ export function applyOwnWrites<T extends OverlayRow>(
     // ME changed something no snapshot has ever seen: the total is not known.
     if (!target) return null
     if (Date.parse(String(target.captured_at)) >= write.at) continue
-    const known = Number(target.daily_budget_minor)
-    target.daily_budget_minor = write.maybe && Number.isFinite(known) ? Math.max(known, write.budgetMinor) : write.budgetMinor
+    if (write.maybe) {
+      const known = target.daily_budget_minor === null ? Number.NaN : Number(target.daily_budget_minor)
+      // An unconfirmed raise must not turn an unread budget into a number.
+      if (!Number.isSafeInteger(known) || known <= 0) return null
+      target.daily_budget_minor = Math.max(known, write.budgetMinor)
+    } else {
+      target.daily_budget_minor = write.budgetMinor
+    }
   }
   return out
 }

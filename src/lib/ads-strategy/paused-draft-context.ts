@@ -171,35 +171,35 @@ async function readDeliveringSpend(
  * `rolled_back` status. The overlay decides what each one may do to the total.
  */
 async function readOwnWrites(sb: SupabaseClient, clientId: string, since: string): Promise<OwnWriteRun[] | null> {
-  const [settled, running] = await Promise.all([
-    readPaged(async (from, to) => {
-      const { data, error } = await sb
-        .from('action_runs')
-        .select('action_key, status, input, finished_at')
-        .eq('client_id', clientId)
-        .in('action_key', [...OWN_WRITE_ACTIONS])
-        .in('status', ['succeeded', 'failed', 'dead_letter'])
-        .gte('finished_at', since)
-        .order('finished_at', { ascending: false })
-        .order('id', { ascending: true })
-        .range(from, to)
-      if (error) return null
-      return (data ?? []) as OwnWriteRun[]
-    }, PAGE),
-    readPaged(async (from, to) => {
-      const { data, error } = await sb
-        .from('action_runs')
-        .select('action_key, status, input, finished_at')
-        .eq('client_id', clientId)
-        .in('action_key', [...OWN_WRITE_ACTIONS])
-        .eq('status', 'running')
-        .order('id', { ascending: true })
-        .range(from, to)
-      if (error) return null
-      return (data ?? []) as OwnWriteRun[]
-    }, PAGE),
-  ])
-  return settled && running ? [...settled, ...running] : null
+  // Running first: a run that finishes between the two reads is then seen twice, never missed.
+  const running = await readPaged(async (from, to) => {
+    const { data, error } = await sb
+      .from('action_runs')
+      .select('action_key, status, input, finished_at')
+      .eq('client_id', clientId)
+      .in('action_key', [...OWN_WRITE_ACTIONS])
+      .eq('status', 'running')
+      .order('id', { ascending: true })
+      .range(from, to)
+    if (error) return null
+    return (data ?? []) as OwnWriteRun[]
+  }, PAGE)
+  if (!running) return null
+  const settled = await readPaged(async (from, to) => {
+    const { data, error } = await sb
+      .from('action_runs')
+      .select('action_key, status, input, finished_at')
+      .eq('client_id', clientId)
+      .in('action_key', [...OWN_WRITE_ACTIONS])
+      .in('status', ['succeeded', 'failed', 'dead_letter'])
+      .gte('finished_at', since)
+      .order('finished_at', { ascending: false })
+      .order('id', { ascending: true })
+      .range(from, to)
+    if (error) return null
+    return (data ?? []) as OwnWriteRun[]
+  }, PAGE)
+  return settled ? [...settled, ...running] : null
 }
 
 function unreadSpend(): SpendRead {

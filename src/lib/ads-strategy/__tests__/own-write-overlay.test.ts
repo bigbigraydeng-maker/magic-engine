@@ -77,6 +77,17 @@ describe('applyOwnWrites', () => {
     expect(total(applyOwnWrites(ROWS, CAPS, [cut], ACC))).toBe(20000)
   })
 
+  it.each([null, 'x', 0])('an unconfirmed raise never turns an unread budget (%s) into a number', (daily) => {
+    const rows = [ROWS[0], { ...ROWS[1], daily_budget_minor: daily as number | null }]
+    expect(applyOwnWrites(rows, CAPS, [run('ads.scale_unit_budget', { adset_id: 'as1', after_cents: 24000 }, T('10:40'), 'dead_letter')], ACC)).toBeNull()
+  })
+
+  it('seeing the same run both running and finished does not double it', () => {
+    const input = { adset_id: 'as1', after_cents: 24000 }
+    const runs = [run('ads.scale_unit_budget', input), run('ads.scale_unit_budget', input, null, 'running')]
+    expect(total(applyOwnWrites(ROWS, CAPS, runs, ACC))).toBe(24000)
+  })
+
   it('campaign-budget series: the campaign amount is what counts', () => {
     const cbo = [
       { ...row('campaign', 'c1', 20000, T('10:39')), budget_level: 'cbo' },
