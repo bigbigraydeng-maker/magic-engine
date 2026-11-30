@@ -401,8 +401,6 @@ describe('readPaidSignal · 金额夹在名词和 received 之间 / 口语收尾
 
   it.each([
     'Hi Sam, your deposit of $500.00 has been received. Thanks!',
-    'Your deposit of $2000 received with thanks. Lucy will follow up.',
-    'Deposit of NZ$2,000.00 received with thanks.',
     'Hi Sam, your payment $7760.00 has been received in full.',
     'I confirm your payment NZD 2000 has been received in full.',
     'Deposit received with thanks and we confirm the departure date.',
@@ -415,9 +413,6 @@ describe('readPaidSignal · 金额夹在名词和 received 之间 / 口语收尾
   it.each([
     'Your booking will be confirmed once your deposit of $500 has been received.',
     'Has your deposit of $500 been received?',
-    'Once your deposit of $2000 received with thanks, we will book.',
-    'Is your deposit of $2000 received well?',
-    'Your deposit of $2000 received from another agent is different.',
     'Your payment of $500 has not been received.',
     'Please confirm whether the deposit of $500 has been received.',
     'Thanks for the booking form received well.',

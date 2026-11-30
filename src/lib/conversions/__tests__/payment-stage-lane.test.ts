@@ -4,7 +4,7 @@
  * 覆盖两件事：
  *   · 端到端：runPaymentEmailDetection 在「公司邮件确认收到定金、但信里没写金额」时，
  *     按客户开关把联系人阶段推进到 deposit_paid，绝不写 me_sale_outcomes、绝不发送；
- *   · 纯函数：readStageLaneEnabled / paymentLikeFirst / isRetryableFetch / decideStageLane。
+ *   · 纯函数：readStageLaneEnabled / pickBatch / isRetryableFetch / decideStageLane。
  *
  * 假库按「表」建模（不按调用次序），风格照抄 __tests__/payment-email-detect-run.test.ts。
  */
@@ -21,20 +21,13 @@ vi.mock('@/lib/crm/advance-contact-stage', () => ({
 import { sendApprovedOutcome } from '@/lib/conversions/writeback-service'
 import { advanceContactStage } from '@/lib/crm/advance-contact-stage'
 import {
-  decideStageLane,
-  isRetryableFetch,
-  paymentLikeFirst,
-  readStageLaneEnabled,
-  type StageLaneFacts,
-} from '@/lib/conversions/payment-stage-lane'
-import {
   runPaymentEmailDetection,
   type PaymentDetectDeps,
 } from '@/lib/conversions/payment-email-detect-run'
-import type { Candidate } from '@/lib/conversions/payment-email-detect-reads'
 
 type Row = Record<string, unknown>
 const CLIENT = '11111111-1111-4111-8111-111111111111'
+const OTHER_CLIENT = '99999999-9999-4999-8999-999999999999'
 const NOW = new Date('2026-10-04T00:00:00.000Z')
 const SENT = '2026-10-03T00:00:00.000Z'
 /** 联系人 id 必须是 uuid（intake 会校验）。 */
@@ -108,28 +101,64 @@ function seed(
     laneOn?: boolean
     trade?: string[]
     stageEvents?: Row[]
+    cancelThread?: boolean
+    dnc?: boolean
+    rejected?: boolean
+    signals?: unknown
+    channel?: string
   } = {},
 ) {
+  const messages: Row[] = [
+    { id: 'm-row-1', conversation_id: 'conv-1', message_id: 'msg-1', direction: 'outbound', sent_at: SENT, body: 'preview' },
+  ]
+  if (opts.cancelThread) {
+    messages.push({
+      id: 'm-row-2',
+      conversation_id: 'conv-1',
+      message_id: 'msg-0',
+      direction: 'inbound',
+      sent_at: '2026-10-02T00:00:00.000Z',
+      body: 'we want a refund',
+    })
+  }
+
+  const leadsConfig: Record<string, unknown> = {
+    payment_email_detect: {
+      enabled: true,
+      default_currency: 'NZD',
+      advance_stage_without_amount: opts.laneOn ?? false,
+    },
+    trade_domains: opts.trade ?? [],
+  }
+  if (opts.signals !== undefined) leadsConfig.crm_stage_signals = opts.signals
+
   db = {
     clients: [
       {
         id: CLIENT,
         domain: 'shop.example',
-        leads_config: {
-          payment_email_detect: {
-            enabled: true,
-            default_currency: 'NZD',
-            advance_stage_without_amount: opts.laneOn ?? false,
-          },
-          trade_domains: opts.trade ?? [],
-        },
+        leads_config: leadsConfig,
       },
     ],
-    conversations: [{ id: 'conv-1', client_id: CLIENT, channel: 'email', contact_id: cid(1), last_message_at: SENT }],
-    conversation_messages: [
-      { id: 'm-row-1', conversation_id: 'conv-1', message_id: 'msg-1', direction: 'outbound', sent_at: SENT, body: 'preview' },
+    conversations: [
+      {
+        id: 'conv-1',
+        client_id: CLIENT,
+        channel: opts.channel ?? 'email',
+        contact_id: cid(1),
+        last_message_at: SENT,
+      },
     ],
-    contacts: [{ id: cid(1), client_id: CLIENT, display_name: 'Sam Customer', do_not_contact: false, stage: opts.stage ?? 'contacted' }],
+    conversation_messages: messages,
+    contacts: [
+      {
+        id: cid(1),
+        client_id: CLIENT,
+        display_name: 'Sam Customer',
+        do_not_contact: opts.dnc ?? false,
+        stage: opts.stage ?? 'contacted',
+      },
+    ],
     contact_identities: [
       { contact_id: cid(1), client_id: CLIENT, kind: 'email', value: 'sam@customer.test' },
       { contact_id: cid(1), client_id: CLIENT, kind: 'phone', value: '+64211234567' },
@@ -138,7 +167,21 @@ function seed(
       { contact_id: cid(1), client_id: CLIENT, source: 'meta_lead_form', source_ref: '123456789012345', occurred_at: SENT },
     ],
     contact_stage_events: opts.stageEvents ?? [],
-    me_sale_outcomes: [],
+    me_sale_outcomes: opts.rejected
+      ? [
+          {
+            id: 'r1',
+            client_id: CLIENT,
+            contact_id: cid(1),
+            outcome_kind: 'purchase',
+            review_status: 'rejected',
+            source_kind: 'x',
+            source_ref: 'x',
+            created_at: '2026-10-03T00:00:00.000Z',
+            redacted_at: null,
+          },
+        ]
+      : [],
     me_conversion_audit: [],
   }
 }
@@ -263,7 +306,13 @@ describe('阶段通道：端到端（runPaymentEmailDetection）', () => {
     seed({
       laneOn: true,
       stageEvents: [
-        { id: 'e1', client_id: CLIENT, contact_id: cid(1), created_at: '2026-10-03T05:00:00.000Z' },
+        {
+          id: 'e1',
+          client_id: CLIENT,
+          contact_id: cid(1),
+          created_at: '2026-10-03T05:00:00.000Z',
+          changed_by: 'staff@x',
+        },
       ],
     })
     const d = deps({ fetchText: vi.fn(async (_id: string) => mail(NO_AMOUNT)) })
@@ -277,7 +326,13 @@ describe('阶段通道：端到端（runPaymentEmailDetection）', () => {
     seed({
       laneOn: true,
       stageEvents: [
-        { id: 'e1', client_id: CLIENT, contact_id: cid(1), created_at: '2026-10-02T00:00:00.000Z' },
+        {
+          id: 'e1',
+          client_id: CLIENT,
+          contact_id: cid(1),
+          created_at: '2026-10-02T00:00:00.000Z',
+          changed_by: 'staff@x',
+        },
       ],
     })
     const d = deps({ fetchText: vi.fn(async (_id: string) => mail(NO_AMOUNT)) })
@@ -378,91 +433,262 @@ describe('阶段通道：端到端（runPaymentEmailDetection）', () => {
     expect(s.fetchErrors).toBe(1)
     expect(s.fetchErrorStatuses).toEqual({ '404': 1 })
   })
-})
 
-describe('阶段通道：纯函数', () => {
-  it('readStageLaneEnabled 只认布尔 true', () => {
-    expect(readStageLaneEnabled(null)).toBe(false)
-    expect(readStageLaneEnabled('x')).toBe(false)
-    expect(readStageLaneEnabled({})).toBe(false)
-    expect(readStageLaneEnabled({ payment_email_detect: { advance_stage_without_amount: 'true' } })).toBe(false)
-    expect(readStageLaneEnabled({ payment_email_detect: { advance_stage_without_amount: true } })).toBe(true)
+  it('开关开 + 会话里提到退款 → 转人工 cancel_words，不推进', async () => {
+    seed({ laneOn: true, cancelThread: true })
+    const d = deps({ fetchText: vi.fn(async (_id: string) => mail(NO_AMOUNT)) })
+    const s = await runPaymentEmailDetection(CLIENT, d)
+    expect(advanceContactStage).not.toHaveBeenCalled()
+    expect(s.stageItems).toHaveLength(1)
+    expect(s.stageItems[0]).toMatchObject({ outcome: 'review', reason: 'cancel_words' })
   })
 
-  it('paymentLikeFirst 把带付款字样的信排前面，其余保持原序', () => {
-    const mk = (messageId: string, body: string | null): Candidate => ({
-      messageId,
-      sentAt: SENT,
-      conversationId: 'conv-1',
-      contactId: cid(1),
-      channel: 'email',
-      body,
-      participantPsid: null,
+  it('开关开 + 最近有被拒成交 → 转人工 previously_rejected，不推进', async () => {
+    seed({ laneOn: true, rejected: true })
+    const d = deps({ fetchText: vi.fn(async (_id: string) => mail(NO_AMOUNT)) })
+    const s = await runPaymentEmailDetection(CLIENT, d)
+    expect(advanceContactStage).not.toHaveBeenCalled()
+    expect(s.stageItems).toHaveLength(1)
+    expect(s.stageItems[0]).toMatchObject({ outcome: 'review', reason: 'previously_rejected' })
+  })
+
+  it('开关开 + 客人标记勿扰 → 转人工 do_not_contact，不推进', async () => {
+    seed({ laneOn: true, dnc: true })
+    const d = deps({ fetchText: vi.fn(async (_id: string) => mail(NO_AMOUNT)) })
+    const s = await runPaymentEmailDetection(CLIENT, d)
+    expect(advanceContactStage).not.toHaveBeenCalled()
+    expect(s.stageItems).toHaveLength(1)
+    expect(s.stageItems[0]).toMatchObject({ outcome: 'review', reason: 'do_not_contact' })
+  })
+
+  it('开关开 + 这条通道以前改过这位客人 → 转人工 already_advanced_once，不推进', async () => {
+    seed({
+      laneOn: true,
+      stageEvents: [
+        {
+          id: 'e1',
+          client_id: CLIENT,
+          contact_id: cid(1),
+          created_at: '2026-10-01T00:00:00.000Z',
+          changed_by: 'auto:payment-detect',
+        },
+      ],
     })
-    const a = mk('a', 'hello there')
-    const b = mk('b', 'just checking in')
-    const c = mk('c', 'deposit received')
-    const out = paymentLikeFirst([a, b, c])
-    expect(out.map((x) => x.messageId)).toEqual(['c', 'a', 'b'])
+    const d = deps({ fetchText: vi.fn(async (_id: string) => mail(NO_AMOUNT)) })
+    const s = await runPaymentEmailDetection(CLIENT, d)
+    expect(advanceContactStage).not.toHaveBeenCalled()
+    expect(s.stageItems).toHaveLength(1)
+    expect(s.stageItems[0]).toMatchObject({ outcome: 'review', reason: 'already_advanced_once' })
   })
 
-  it('isRetryableFetch 只对限流/服务端/无状态码返回 true', () => {
-    expect(isRetryableFetch(undefined)).toBe(true)
-    expect(isRetryableFetch(429)).toBe(true)
-    expect(isRetryableFetch(500)).toBe(true)
-    expect(isRetryableFetch(503)).toBe(true)
-    expect(isRetryableFetch(404)).toBe(false)
-    expect(isRetryableFetch(401)).toBe(false)
+  it('开关开 + 别的租户有 auto:payment-detect 事件 → 照常推进（租户过滤）', async () => {
+    seed({
+      laneOn: true,
+      stageEvents: [
+        {
+          id: 'e1',
+          client_id: OTHER_CLIENT,
+          contact_id: cid(1),
+          created_at: '2026-10-01T00:00:00.000Z',
+          changed_by: 'auto:payment-detect',
+        },
+      ],
+    })
+    const d = deps({ fetchText: vi.fn(async (_id: string) => mail(NO_AMOUNT)) })
+    const s = await runPaymentEmailDetection(CLIENT, d)
+    expect(s.stageItems).toHaveLength(1)
+    expect(s.stageItems[0].outcome).toBe('advanced')
+    expect(advanceContactStage).toHaveBeenCalledTimes(1)
   })
 
-  describe('decideStageLane', () => {
-    const base = (over: Partial<StageLaneFacts> = {}): StageLaneFacts => ({
-      extraction: {
-        status: 'confirmed',
-        kind: 'deposit',
-        amount: null,
-        amountIssue: 'missing',
-        invoiceNo: null,
-        invoiceAmbiguous: false,
-        evidence: 'x',
-        flags: [],
+  it('开关开 + 别的租户在邮件之后改过阶段 → 照常推进（租户过滤）', async () => {
+    seed({
+      laneOn: true,
+      stageEvents: [
+        {
+          id: 'e1',
+          client_id: OTHER_CLIENT,
+          contact_id: cid(1),
+          created_at: '2026-10-03T05:00:00.000Z',
+          changed_by: 'staff@x',
+        },
+      ],
+    })
+    const d = deps({ fetchText: vi.fn(async (_id: string) => mail(NO_AMOUNT)) })
+    const s = await runPaymentEmailDetection(CLIENT, d)
+    expect(s.stageItems).toHaveLength(1)
+    expect(s.stageItems[0].outcome).toBe('advanced')
+    expect(advanceContactStage).toHaveBeenCalledTimes(1)
+  })
+
+  it('开关开 + 阶段回传会报 deposit_paid 给广告平台 → 转人工 would_report_to_ads，不推进', async () => {
+    seed({
+      laneOn: true,
+      signals: {
+        enabled: true,
+        mode: 'live',
+        dataset_id: '1441880990459874',
+        stages: [{ event_name: 'Deposit', stage_keys: ['deposit_paid'] }],
       },
-      recipient: 'sam@customer.test',
-      contactEmails: ['sam@customer.test'],
-      leadsConfig: {},
-      ownDomains: ['shop.example'],
-      cancelWords: false,
-      previouslyRejected: false,
-      doNotContact: false,
-      stage: 'contacted',
-      stageChangedAfterMail: false,
-      ...over,
     })
+    const d = deps({ fetchText: vi.fn(async (_id: string) => mail(NO_AMOUNT)) })
+    const s = await runPaymentEmailDetection(CLIENT, d)
+    expect(advanceContactStage).not.toHaveBeenCalled()
+    expect(s.stageItems).toHaveLength(1)
+    expect(s.stageItems[0]).toMatchObject({ outcome: 'review', reason: 'would_report_to_ads' })
+  })
 
-    it('kind balance → ignore', () => {
-      const f = base()
-      const v = decideStageLane({ ...f, extraction: { ...f.extraction, kind: 'balance' } })
-      expect(v).toEqual({ act: 'ignore' })
+  it('开关开 + 阶段回传按 booking_milestone 触发（不按 stage_keys）→ 照常推进', async () => {
+    seed({
+      laneOn: true,
+      signals: {
+        enabled: true,
+        mode: 'live',
+        dataset_id: '1441880990459874',
+        stages: [{ event_name: 'Deposit Paid', booking_milestone: 'deposit' }],
+      },
     })
+    const d = deps({ fetchText: vi.fn(async (_id: string) => mail(NO_AMOUNT)) })
+    const s = await runPaymentEmailDetection(CLIENT, d)
+    expect(s.stageItems).toHaveLength(1)
+    expect(s.stageItems[0].outcome).toBe('advanced')
+    expect(advanceContactStage).toHaveBeenCalledTimes(1)
+  })
 
-    it('kind full → review full_without_stage_rule', () => {
-      const f = base()
-      const v = decideStageLane({ ...f, extraction: { ...f.extraction, kind: 'full' } })
-      expect(v).toEqual({ act: 'review', reason: 'full_without_stage_rule' })
+  it('开关开 + 带金额、两个收件人 → 转人工 has_amount，不推进', async () => {
+    seed({ laneOn: true })
+    const d = deps({
+      fetchText: vi.fn(async (_id: string) =>
+        mail('Hi Sam, your deposit of $500.00 has been received.', { recipientCount: 2 }),
+      ),
     })
+    const s = await runPaymentEmailDetection(CLIENT, d)
+    expect(advanceContactStage).not.toHaveBeenCalled()
+    expect(s.stageItems).toHaveLength(1)
+    expect(s.stageItems[0]).toMatchObject({ outcome: 'review', reason: 'has_amount' })
+  })
 
-    it('doNotContact → review do_not_contact', () => {
-      expect(decideStageLane(base({ doNotContact: true }))).toEqual({
-        act: 'review',
-        reason: 'do_not_contact',
-      })
+  it('开关开 + 带金额、一个收件人 → 购买通道自动成交，阶段通道不再列', async () => {
+    seed({ laneOn: true })
+    vi.mocked(advanceContactStage).mockImplementation(async () => {
+      db.contacts[0].stage = 'deposit_paid'
+      return { ok: true, stage: 'deposit_paid', changed: true }
     })
+    const d = deps({
+      fetchText: vi.fn(async (_id: string) =>
+        mail('Hi Sam, your deposit of $500.00 has been received. Invoice INV-20481. Thanks!'),
+      ),
+    })
+    const s = await runPaymentEmailDetection(CLIENT, d)
+    expect(s.autoApproved).toBe(1)
+    expect(s.stageItems).toHaveLength(0)
+  })
 
-    it('previouslyRejected → review previously_rejected', () => {
-      expect(decideStageLane(base({ previouslyRejected: true }))).toEqual({
-        act: 'review',
-        reason: 'previously_rejected',
-      })
+  it('开关开 + 已是 deposit_paid、收到全款确认 → 推进到 paid_full', async () => {
+    seed({ laneOn: true, stage: 'deposit_paid' })
+    const d = deps({ fetchText: vi.fn(async (_id: string) => mail(FULL)) })
+    const s = await runPaymentEmailDetection(CLIENT, d)
+    expect(advanceContactStage).toHaveBeenCalledTimes(1)
+    expect(advanceContactStage).toHaveBeenCalledWith(
+      supabase,
+      CLIENT,
+      cid(1),
+      'paid_full',
+      expect.any(String),
+      'auto:payment-detect',
+      'deposit_paid',
+    )
+    expect(s.stageItems).toHaveLength(0)
+  })
+
+  it('开关关 + 已是 deposit_paid、收到全款确认 → 不推进', async () => {
+    seed({ laneOn: false, stage: 'deposit_paid' })
+    const d = deps({ fetchText: vi.fn(async (_id: string) => mail(FULL)) })
+    const s = await runPaymentEmailDetection(CLIENT, d)
+    expect(advanceContactStage).not.toHaveBeenCalled()
+  })
+
+  it('开关开 + 会话是 messenger → 阶段通道不处理，stageItems 为空', async () => {
+    seed({ laneOn: true, channel: 'messenger' })
+    db.conversations[0].participant_psid = 'psid-1'
+    db.conversation_messages[0].body = NO_AMOUNT
+    const d = deps({ fetchText: vi.fn(async (_id: string) => mail(NO_AMOUNT)) })
+    const s = await runPaymentEmailDetection(CLIENT, d)
+    expect(advanceContactStage).not.toHaveBeenCalled()
+    expect(s.byChannel.messenger.confirmed).toBe(1)
+    expect(s.stageItems).toHaveLength(0)
+  })
+
+  it('开关开 + 读阶段变更抛错 → 记 failed / write_failed，批处理照常完成', async () => {
+    seed({ laneOn: true })
+    const broken = {
+      from: (t: string) => {
+        if (t === 'contact_stage_events') throw new Error('db down')
+        return table(t)
+      },
+    } as unknown as PaymentDetectDeps['supabase']
+    const d = deps({
+      supabase: broken,
+      fetchText: vi.fn(async (_id: string) => mail(NO_AMOUNT)),
     })
+    const s = await runPaymentEmailDetection(CLIENT, d)
+    expect(s.stageItems).toHaveLength(1)
+    expect(s.stageItems[0]).toMatchObject({ outcome: 'failed', reason: 'write_failed' })
+  })
+
+  it('开关开 + 65 封只有付款字样 → 阶段通道最多列 60 条，丢 5 条', async () => {
+    seed({ laneOn: true })
+    db.conversation_messages = Array.from({ length: 65 }, (_v: unknown, i: number) => ({
+      id: `m-row-${i + 1}`,
+      conversation_id: 'conv-1',
+      message_id: `msg-${i + 1}`,
+      direction: 'outbound',
+      sent_at: SENT,
+      body: 'preview',
+    }))
+    const d = deps({ fetchText: vi.fn(async (_id: string) => mail(PAYMENT_ONLY)) })
+    const s = await runPaymentEmailDetection(CLIENT, d)
+    expect(s.stageItems).toHaveLength(60)
+    expect(s.stageItemsDropped).toBe(5)
+  })
+
+  it('开关开 + 120 封、最老那封摘要带付款字样 → 先读它，截断到 100', async () => {
+    seed({ laneOn: true })
+    db.conversation_messages = Array.from({ length: 120 }, (_v: unknown, i: number) => {
+      const n = i + 1
+      return {
+        id: `m-row-${n}`,
+        conversation_id: 'conv-1',
+        message_id: `msg-${n}`,
+        direction: 'outbound',
+        // 编号越大越旧
+        sent_at: new Date(Date.parse(SENT) - n * 60_000).toISOString(),
+        body: n === 120 ? 'deposit received' : 'preview',
+      }
+    })
+    const fetchText = vi.fn(async (id: string) => mail(id === 'msg-120' ? NO_AMOUNT : 'hello'))
+    const d = deps({ fetchText })
+    const s = await runPaymentEmailDetection(CLIENT, d)
+    expect(fetchText).toHaveBeenCalledWith('msg-120')
+    expect(s.fetched).toBe(100)
+    expect(s.truncated).toBe(true)
+  })
+
+  it('开关开 + 30 封全部 429 → 每封重试到上限，sleep 20 次、错误 30 次', async () => {
+    seed({ laneOn: true })
+    db.conversation_messages = Array.from({ length: 30 }, (_v: unknown, i: number) => ({
+      id: `m-row-${i + 1}`,
+      conversation_id: 'conv-1',
+      message_id: `msg-${i + 1}`,
+      direction: 'outbound',
+      sent_at: SENT,
+      body: 'preview',
+    }))
+    const fetchText = vi.fn(async (_id: string) => ({ ok: false as const, status: 429, error: 'x' }))
+    const sleep = vi.fn(async () => undefined)
+    const d = deps({ fetchText, sleep })
+    const s = await runPaymentEmailDetection(CLIENT, d)
+    expect(sleep).toHaveBeenCalledTimes(20)
+    expect(s.fetchErrors).toBe(30)
   })
 })

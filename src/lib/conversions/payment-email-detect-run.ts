@@ -47,7 +47,7 @@ import {
   MAX_STAGE_ITEMS,
   STAGE_ADVANCE_FROM,
   isRetryableFetch,
-  paymentLikeFirst,
+  pickBatch,
   readStageLaneEnabled,
   runStageLane,
   type StageLaneItem,
@@ -64,6 +64,8 @@ export const DETECT_DEADLINE_MS = 90_000
 /** 同时在途的读邮件请求数。微软对单个邮箱最多 4 个并发，超了回 429（2026-12-01 查到每次 10–19 封读不出）；留 1 个余量。 */
 export const FETCH_CONCURRENCY = 3
 export const FETCH_RETRY_DELAY_MS = 1_500
+/** 一次运行最多重试这么多封：限流严重时不能让重试把 90 秒预算吃光。 */
+export const MAX_FETCH_RETRIES = 20
 export const DEFAULT_LOOKBACK_DAYS = 8
 export const AUTO_REVIEWER_IDENTITY = 'auto:payment-email-evidence'
 export const DETECTOR_ACTOR = 'payment-email-detect'
@@ -111,7 +113,7 @@ export interface PaymentDetectSummary {
   fetchErrorStatuses: Record<string, number>
   /** 阶段通道是否真的会改阶段（客户没开 = 只记「本来会改谁」）。 */
   stageLaneEnabled: boolean
-  /** 阶段通道逐条结果，只带编号；最多 MAX_STAGE_ITEMS 条，多的只计数。 */
+  /** 阶段通道逐条结果，只带编号；「给人看」的最多 MAX_STAGE_ITEMS 条，多的只计数；改了阶段的和失败的一条不丢。 */
   stageItems: StageLaneItem[]
   stageItemsDropped: number
 }
@@ -304,10 +306,16 @@ export function decideLane(c: EvalContext): Verdict {
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 /** 取一封候选消息的全文：email 走 Graph，messenger/whatsapp 直接用库里存的 body。 */
-async function fetchCandidateText(cand: Candidate, deps: PaymentDetectDeps): Promise<MessageTextResult> {
+async function fetchCandidateText(
+  cand: Candidate,
+  deps: PaymentDetectDeps,
+  retry: { left: number },
+): Promise<MessageTextResult> {
   if (cand.channel === 'email') {
     const first = await deps.fetchText(cand.messageId)
     if (first.ok || !isRetryableFetch(first.status)) return first
+    if (retry.left <= 0) return first
+    retry.left -= 1
     await (deps.sleep ?? defaultSleep)(FETCH_RETRY_DELAY_MS)
     return deps.fetchText(cand.messageId)
   }
@@ -348,8 +356,9 @@ export async function runPaymentEmailDetection(
   if (todo.length === 0) return { ...summary, reason: 'no_candidates' }
 
   let sends = 0
+  const retry = { left: MAX_FETCH_RETRIES }
   const t0 = Date.now()
-  const batch = paymentLikeFirst(todo).slice(0, MAX_FETCH_PER_RUN)
+  const batch = pickBatch(todo, MAX_FETCH_PER_RUN)
   for (const group of chunk(batch, FETCH_CONCURRENCY)) {
     if (Date.now() - t0 > DETECT_DEADLINE_MS) {
       summary.truncated = true
@@ -357,7 +366,7 @@ export async function runPaymentEmailDetection(
     }
     // 只并发读邮件全文（慢的是网络）；messenger/whatsapp 全文已在库里，立即 resolve。
     // 判定、写库、发送仍然逐封串行，名额与防重不会被并发打乱。
-    const texts = await Promise.all(group.map((c) => fetchCandidateText(c, deps)))
+    const texts = await Promise.all(group.map((c) => fetchCandidateText(c, deps, retry)))
     for (let i = 0; i < group.length; i++) {
       const used = await processOne(group[i], texts[i], { clientId, cfg, deps, summary, now }, sends)
       if (used) sends++
@@ -397,7 +406,20 @@ async function processOne(cand: Candidate, text: MessageTextResult, ctx: RunCtx,
     // 本封邮件自己的全文也查取消/退款字样（线程里存的只是 255 字摘要，会漏）。
     bodyCancel: CANCEL_WORDS.test(text.message.body),
   }
+  const used = await runPurchaseLane(cand, ex, mail, ctx, sends < MAX_AUTO_SENDS_PER_RUN)
   if (cand.channel === 'email') await recordStageLane(cand, ex, mail, ctx)
+  return used
+}
+
+/** 成交车道：类型不明、超过外发窗口的不做；其余交给 handleConfirmed。 */
+async function runPurchaseLane(
+  cand: Candidate,
+  ex: Confirmed,
+  mail: { recipient: string | null; recipientCount: number; bodyCancel: boolean },
+  ctx: RunCtx,
+  canSend: boolean,
+): Promise<boolean> {
+  const { summary } = ctx
   if (ex.kind === 'unknown') {
     summary.unknownKind++
     return false
@@ -406,7 +428,7 @@ async function processOne(cand: Candidate, text: MessageTextResult, ctx: RunCtx,
     summary.expired++
     return false
   }
-  return handleConfirmed(cand, ex, mail, ctx, sends < MAX_AUTO_SENDS_PER_RUN)
+  return handleConfirmed(cand, ex, mail, ctx, canSend)
 }
 
 type Confirmed = Extract<PaymentExtraction, { status: 'confirmed' }>
@@ -457,7 +479,8 @@ async function recordStageLane(
 }
 
 function pushStageItem(summary: PaymentDetectSummary, item: StageLaneItem): void {
-  if (summary.stageItems.length < MAX_STAGE_ITEMS) summary.stageItems.push(item)
+  const reviews = summary.stageItems.filter((i) => i.outcome === 'review').length
+  if (item.outcome !== 'review' || reviews < MAX_STAGE_ITEMS) summary.stageItems.push(item)
   else summary.stageItemsDropped++
 }
 
@@ -634,7 +657,9 @@ async function advanceStageForPayment(ctx: RunCtx, contactId: string, kind: 'dep
       .maybeSingle()
     if (error) throw new Error(error.message)
     const current = (data as { stage: string | null } | null)?.stage ?? null
-    if (current !== null && !STAGE_ADVANCE_FROM.has(current)) return
+    // 阶段通道可能已经先把人改成「已付定金」；开了它的客户，全款确认要能接着往前走一档。
+    const depositThenFull = ctx.cfg.stageLaneEnabled && kind === 'full' && current === 'deposit_paid'
+    if (current !== null && !STAGE_ADVANCE_FROM.has(current) && !depositThenFull) return
     const res = await advanceContactStage(
       ctx.deps.supabase,
       ctx.clientId,

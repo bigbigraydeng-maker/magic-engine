@@ -9,6 +9,7 @@ import { advanceContactStage } from '@/lib/crm/advance-contact-stage'
 import { contactKindOf, readDomainRules } from '@/lib/crm/contact-kind'
 import { looksLikeCustomerAddress } from '@/lib/mailchimp/paid-signal'
 import type { PaymentExtraction } from './payment-email-extract'
+import { parseCrmStageSignalsConfig } from './crm-stage-signals'
 import { hasRecentRejection, type Candidate, type ContactFacts } from './payment-email-detect-reads'
 
 export const STAGE_LANE_ACTOR = 'auto:payment-detect'
@@ -25,7 +26,8 @@ export type StageLaneOutcome = 'advanced' | 'would_advance' | 'review' | 'failed
 export type StageLaneReason =
   | 'unknown_kind' | 'full_without_stage_rule' | 'forwarded' | 'recipient_mismatch' | 'not_a_guest'
   | 'cancel_words' | 'previously_rejected' | 'do_not_contact' | 'stage_not_advanceable'
-  | 'stage_changed_after_mail' | 'write_failed' | 'text_unreadable'
+  | 'stage_changed_after_mail' | 'write_failed'
+  | 'has_amount' | 'would_report_to_ads' | 'already_advanced_once'
 export interface StageLaneItem {
   messageId: string
   contactId: string
@@ -52,6 +54,8 @@ export interface StageLaneFacts {
   doNotContact: boolean
   stage: string | null
   stageChangedAfterMail: boolean
+  /** 这条通道以前改过这位客人：员工可能改回去了，再来一封也只列给人看。 */
+  alreadyAdvancedOnce: boolean
 }
 export type StageLaneVerdict = { act: 'advance' } | { act: 'review'; reason: StageLaneReason } | { act: 'ignore' }
 
@@ -66,8 +70,14 @@ function normalizeEmail(value: string): string {
   return value.trim().toLowerCase()
 }
 
-export function decideStageLane(f: StageLaneFacts): StageLaneVerdict {
-  if (f.extraction.kind === 'balance') return { act: 'ignore' }
+/** 这个客户的「改到 deposit_paid」会不会被线索阶段回传报给广告平台；会就不自动改（这条通道承诺不外发）。 */
+function depositStageReportsToAds(leadsConfig: unknown): boolean {
+  const cfg = parseCrmStageSignalsConfig(leadsConfig)
+  return cfg !== null && cfg.enabled && cfg.stages.some((s) => s.stageKeys.includes('deposit_paid'))
+}
+
+/** 身份类检查（b–e）：已付/非客人/转发/收件人不符。命中即返回，未命中返回 null。 */
+function checkIdentity(f: StageLaneFacts): StageLaneVerdict | null {
   if (f.stage !== null && PAID_OR_LATER.has(f.stage)) return { act: 'ignore' }
 
   const kindInput = [...f.contactEmails, ...(f.recipient ? [f.recipient] : [])]
@@ -87,17 +97,29 @@ export function decideStageLane(f: StageLaneFacts): StageLaneVerdict {
     return { act: 'review', reason: 'recipient_mismatch' }
   }
 
+  return null
+}
+
+export function decideStageLane(f: StageLaneFacts): StageLaneVerdict {
+  if (f.extraction.kind === 'balance') return { act: 'ignore' }
+  const identity = checkIdentity(f)
+  if (identity !== null) return identity
+
   if (f.cancelWords) return { act: 'review', reason: 'cancel_words' }
   if (f.previouslyRejected) return { act: 'review', reason: 'previously_rejected' }
   if (f.doNotContact) return { act: 'review', reason: 'do_not_contact' }
 
   if (f.extraction.kind === 'unknown') return { act: 'review', reason: 'unknown_kind' }
   if (f.extraction.kind === 'full') return { act: 'review', reason: 'full_without_stage_rule' }
+  if (f.extraction.amountIssue !== 'missing') return { act: 'review', reason: 'has_amount' }
 
   if (f.stage !== null && !STAGE_ADVANCE_FROM.has(f.stage)) {
     return { act: 'review', reason: 'stage_not_advanceable' }
   }
   if (f.stageChangedAfterMail) return { act: 'review', reason: 'stage_changed_after_mail' }
+
+  if (f.alreadyAdvancedOnce) return { act: 'review', reason: 'already_advanced_once' }
+  if (depositStageReportsToAds(f.leadsConfig)) return { act: 'review', reason: 'would_report_to_ads' }
 
   return { act: 'advance' }
 }
@@ -105,6 +127,7 @@ export function decideStageLane(f: StageLaneFacts): StageLaneVerdict {
 interface StageState {
   stage: string | null
   stageChangedAfterMail: boolean
+  alreadyAdvancedOnce: boolean
 }
 
 async function readStageState(
@@ -123,16 +146,18 @@ async function readStageState(
 
   const { data: events, error: eErr } = await supabase
     .from('contact_stage_events')
-    .select('id')
+    .select('created_at, changed_by')
     .eq('client_id', clientId)
     .eq('contact_id', contactId)
-    .gte('created_at', sentAt)
-    .limit(1)
+    .order('created_at', { ascending: false })
+    .limit(200)
   if (eErr) throw new Error(`读取阶段变更失败：${eErr.message}`)
 
+  const rows = (events ?? []) as Array<{ created_at: string; changed_by: string | null }>
   return {
     stage: (contact as { stage: string | null } | null)?.stage ?? null,
-    stageChangedAfterMail: (events ?? []).length > 0,
+    stageChangedAfterMail: rows.some((r) => Date.parse(r.created_at) >= Date.parse(sentAt)),
+    alreadyAdvancedOnce: rows.some((r) => r.changed_by === STAGE_LANE_ACTOR),
   }
 }
 
@@ -177,6 +202,7 @@ export async function runStageLane(input: RunStageLaneInput): Promise<StageLaneI
     doNotContact: input.facts.doNotContact,
     stage: state.stage,
     stageChangedAfterMail: state.stageChangedAfterMail,
+    alreadyAdvancedOnce: state.alreadyAdvancedOnce,
   })
 
   if (verdict.act === 'ignore') return null
@@ -203,12 +229,19 @@ export async function runStageLane(input: RunStageLaneInput): Promise<StageLaneI
   }
 }
 
-/** 摘要里带付款字样的信排前面（再按新到旧）：一天读不完 100 封时，丢下的也是最不可能是收款的。 */
+/** 摘要里带付款字样的信先读（组内仍是新到旧）。 */
 const PAYMENT_HINT = /\b(deposit|payment|paid|received|receipt)\b|定金|订金|付款|收到|到账|全款/i
 
-export function paymentLikeFirst(list: readonly Candidate[]): Candidate[] {
+/** 每次至少留给「不像收款」的新信这么多名额：确认句可能在 255 字摘要之后，摘要里看不出来。 */
+export const RESERVED_FOR_NEWEST = 30
+
+export function pickBatch(list: readonly Candidate[], limit: number): Candidate[] {
   const hit = (c: Candidate) => PAYMENT_HINT.test(c.body ?? '')
-  return [...list.filter(hit), ...list.filter((c) => !hit(c))]
+  const hinted = list.filter(hit)
+  const others = list.filter((c) => !hit(c))
+  const firstHinted = hinted.slice(0, Math.max(limit - Math.min(RESERVED_FOR_NEWEST, others.length), 0))
+  const fill = others.slice(0, limit - firstHinted.length)
+  return [...firstHinted, ...fill]
 }
 
 /** 微软限流（429）、服务端出错（5xx）或没连上（无状态码）才值得再读一次；404 之类再读也没用。 */
