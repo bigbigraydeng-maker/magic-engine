@@ -302,3 +302,10 @@ describe('real SDK, stub network', () => {
     expect(q?.get('payload->>cardRunId')).toBe('in.(run-1)')
   })
 })
+
+describe('replayed write', () => {
+  it('counts a matched read-back as done even when nothing new was written', () => {
+    const out = outcomeFromPayload({ ...BASE_PAYLOAD, kind: 'adset_daily_budget', wroteMeta: false, readbackMatched: true })
+    expect(out).toMatchObject({ state: 'done' })
+  })
+})

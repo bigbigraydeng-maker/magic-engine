@@ -65,7 +65,15 @@ async function open(props: Partial<Parameters<typeof HeldCards>[0]> = {}) {
 
 const confirmButton = () => screen.getByRole('button', { name: '确认' })
 
-beforeEach(() => { vi.useFakeTimers() })
+beforeEach(() => {
+  vi.useFakeTimers()
+  const kept = new Map<string, string>()
+  vi.stubGlobal('localStorage', {
+    getItem: (k: string) => kept.get(k) ?? null,
+    setItem: (k: string, v: string) => { kept.set(k, v) },
+    removeItem: (k: string) => { kept.delete(k) },
+  })
+})
 afterEach(() => {
   cleanup()
   vi.useRealTimers()
@@ -205,11 +213,11 @@ describe('请求没回音', () => {
     await open()
     fireEvent.click(confirmButton())
     await tick()
-    expect(screen.getByText(/没收到回音，正在查有没有改成/)).toBeInTheDocument()
+    expect(screen.getByText(/还没收到结果，正在查/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '确认' })).not.toBeInTheDocument()
     s.list = [settled({ budgetOutcome: { state: 'working', line: '正在改' } })]
     await tick(3_000)
-    expect(screen.getByText(/没收到回音，正在查有没有改成/)).toBeInTheDocument()
+    expect(screen.getByText(/还没收到结果，正在查/)).toBeInTheDocument()
     s.list = [settled({ budgetOutcome: DONE })]
     await tick(3_000)
     expect(screen.getByText('已改好')).toBeInTheDocument()
@@ -217,17 +225,18 @@ describe('请求没回音', () => {
   })
 
   it.each([
+    ['没有说明的 429', { status: 429, body: '<html>' }],
     ['断线', { fail: true }],
     ['500', { status: 500, body: { error: '确认卡暂时处理不了。' } }],
     ['502 网页', { status: 502, body: '<html>' }],
     ['回来的内容读不懂', { status: 200, body: { hello: 1 } }],
-  ] as Array<[string, Answer]>)('%s：查了 45 秒卡还在等 → 说清楚，按钮恢复', async (_name, answer) => {
+  ] as Array<[string, Answer]>)('%s：查了 45 秒卡还在等 → 说清楚，刷新前不能再点', async (_name, answer) => {
     server([card()], answer)
     await open()
     fireEvent.click(confirmButton())
     await tick(46_000)
-    expect(screen.getByRole('alert')).toHaveTextContent('没收到结果，这张卡还在等你点')
-    expect(confirmButton()).toBeEnabled()
+    expect(screen.getByText(/没收到结果，这张卡现在还没点成/)).toBeInTheDocument()
+    expect(confirmButton()).toBeDisabled()
   })
 
   it('连列表也查不到：说查不到，不说成功也不说失败', async () => {
@@ -237,7 +246,100 @@ describe('请求没回音', () => {
     fireEvent.click(confirmButton())
     await tick(46_000)
     expect(screen.getByText(/暂时查不到有没有改成/)).toBeInTheDocument()
+    expect(confirmButton()).toBeDisabled()
     expect(screen.queryByText('已改好')).not.toBeInTheDocument()
+  })
+})
+
+describe('复审找到的几种情况', () => {
+  it('从弹窗过来又断线：不写「还没改，点确认才会改」，也不能再点', async () => {
+    Element.prototype.scrollIntoView = vi.fn()
+    const s = server([card()], { fail: true })
+    await open({ focus: { runId: RUN, nonce: 1 } })
+    s.listFails = true
+    fireEvent.click(confirmButton())
+    await tick(46_000)
+    expect(document.body.textContent).not.toContain('点下面的「确认」才会改')
+    expect(confirmButton()).toBeDisabled()
+    fireEvent.click(confirmButton())
+    expect(s.posts).toBe(1)
+  })
+
+  it('点完马上刷新、卡还在「待确认」：接着等，不能再点，查到就写出结果', async () => {
+    const s = server([card()], { afterMs: 20_000, body: settled() })
+    const first = await open()
+    fireEvent.click(confirmButton())
+    await tick(500)
+    first.unmount()
+    await open()
+    expect(screen.getByText(/还没收到结果，正在查/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '处理中…' })).toBeDisabled()
+    s.list = [settled({ budgetOutcome: DONE })]
+    await tick(3_000)
+    expect(screen.getByText('已改好')).toBeInTheDocument()
+    expect(s.posts).toBe(1)
+  })
+
+  it('很久以前点过的记号不会把卡锁住；别的卡的记号也不会', async () => {
+    localStorage.setItem(`me:card-click:${CLIENT}:${RUN}`, String(Date.now() - 91_000))
+    localStorage.setItem(`me:card-click:other:${RUN}`, String(Date.now()))
+    server([card()], {})
+    await open()
+    expect(confirmButton()).toBeEnabled()
+  })
+
+  it('请求一直没回：60 秒后改去查，不会永远转圈', async () => {
+    const s = server([card()], { afterMs: 10_000_000, body: settled() })
+    await open()
+    fireEvent.click(confirmButton())
+    await tick(59_000)
+    s.list = [settled({ budgetOutcome: DONE })]
+    await tick(2_000)
+    expect(screen.getByText('已改好')).toBeInTheDocument()
+  })
+
+  it('点的时候卡刚过期：只说过期，不写「没有确认改成」', async () => {
+    const gone = card({ status: 'expired', statusLine: '过了 30 分钟没人点，这张卡作废了。', confirmEnabled: false, declineEnabled: false })
+    const s = server([card()], { body: { ...gone, wroteMeta: false } })
+    await open()
+    s.list = [gone]
+    fireEvent.click(confirmButton())
+    await tick()
+    expect(screen.queryByText('没有确认改成')).not.toBeInTheDocument()
+    expect(screen.getByText('过了 30 分钟没人点，这张卡作废了。')).toBeInTheDocument()
+  })
+
+  it('已经知道改好了，列表一时读不准：不降回「还不能确定」', async () => {
+    const s = server([card()], { body: { ...settled(), wroteMeta: true } })
+    await open()
+    s.list = [settled({ budgetOutcome: { state: 'unknown', line: '暂时读不到' } })]
+    fireEvent.click(confirmButton())
+    await tick()
+    expect(screen.getByText('已改好')).toBeInTheDocument()
+    expect(screen.queryByText('暂时读不到')).not.toBeInTheDocument()
+  })
+
+  it('确认后服务端说没有改、台账还停在原地：原因留在页面上', async () => {
+    const s = server([card()], { status: 409, body: { error: '这张卡还没确认，或已经过期，没有改。' } })
+    await open()
+    s.list = [settled({ budgetOutcome: { state: 'working', line: '点过确认了，还没看到改动。' } })]
+    fireEvent.click(confirmButton())
+    await tick()
+    expect(screen.getByRole('alert')).toHaveTextContent('没有改')
+  })
+
+  it('列表要 5 秒才回：自动查不会把慢回答丢掉', async () => {
+    let body: unknown[] = [settled({ budgetOutcome: { state: 'working', line: '正在改…' } })]
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      const now = body
+      await new Promise((r) => setTimeout(r, 5_000))
+      return { ok: true, status: 200, json: async () => ({ cards: now }) }
+    }))
+    await open()
+    await tick(5_000)
+    body = [settled({ budgetOutcome: DONE })]
+    await tick(8_100)
+    expect(screen.getByText('已改好')).toBeInTheDocument()
   })
 })
 

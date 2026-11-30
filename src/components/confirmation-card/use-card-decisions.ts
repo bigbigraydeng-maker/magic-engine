@@ -4,11 +4,13 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { BUDGET_CARD_WHAT_PREFIX } from '@/lib/ads-budget-card/copy'
 import { pausedDraftClickUrl } from '@/lib/ads-strategy/paused-draft-copy'
 import type { PendingAction } from './CardProgress'
+import { clearClick, clickedRecently, markClick } from './click-marks'
 import { toCardPayload, type CardPayload } from './card-payload'
 
 type Resolution = 'confirm' | 'decline'
 type Reload = () => Promise<CardPayload[] | null>
 
+/** `unsure` also locks the buttons until a refresh: the write may still be on its way. */
 export interface CardNote {
   readonly tone: 'error' | 'unsure'
   readonly text: string
@@ -29,8 +31,9 @@ type Reply =
 
 const CHECK_EVERY_MS = 3_000
 const CHECK_TRIES = 15
-const REFUSED_FALLBACK = '没有点成。请刷新后再看。'
-const STILL_WAITING = '没收到结果，这张卡还在等你点。可以再点一次。'
+/** A confirm normally takes 20 seconds. After this the page stops waiting for the reply and asks the list. */
+const GIVE_UP_MS = 60_000
+const STILL_WAITING = '没收到结果，这张卡现在还没点成。请刷新页面，还在等你点再点一次。'
 const CANNOT_TELL = '暂时查不到有没有改成。请刷新页面看这张卡的状态，先别重复点。'
 
 function errorText(body: unknown): string | null {
@@ -51,7 +54,7 @@ function withWriteResult(card: CardPayload, before: CardPayload, body: unknown, 
     videoUploadDetail: card.videoUploadDetail ?? before.videoUploadDetail,
   }
   const wrote = (body as { wroteMeta?: unknown } | null)?.wroteMeta
-  if (resolution !== 'confirm' || !card.what.startsWith(BUDGET_CARD_WHAT_PREFIX) || typeof wrote !== 'boolean') return merged
+  if (resolution !== 'confirm' || card.status !== 'confirmed' || !card.what.startsWith(BUDGET_CARD_WHAT_PREFIX) || typeof wrote !== 'boolean') return merged
   return {
     ...merged,
     budgetOutcome: wrote
@@ -74,9 +77,9 @@ async function postDecision(clientId: string, card: CardPayload, resolution: Res
     if (!res.ok && res.status >= 500) return { kind: 'lost' }
     const body: unknown = await res.json().catch(() => null)
     const message = errorText(body)
-    if (!res.ok || message) return { kind: 'refused', message: message ?? REFUSED_FALLBACK }
+    if (message) return { kind: 'refused', message }
     const answer = toCardPayload(body)
-    return answer ? { kind: 'card', card: withWriteResult(answer, card, body, resolution) } : { kind: 'lost' }
+    return res.ok && answer ? { kind: 'card', card: withWriteResult(answer, card, body, resolution) } : { kind: 'lost' }
   } catch {
     return { kind: 'lost' }
   }
@@ -86,20 +89,27 @@ function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-/** Ask the list until the card has a real answer. The list is the same source a refresh reads. */
-async function findOut(runId: string, reload: Reload, stopped: () => boolean): Promise<CardNote | null> {
-  let last: CardPayload | null = null
-  for (let i = 0; i < CHECK_TRIES && !stopped(); i += 1) {
-    const list = await reload()
-    last = list?.find((c) => c.runId === runId) ?? null
-    if (last && last.status !== 'waiting' && last.budgetOutcome?.state !== 'working') break
-    await wait(CHECK_EVERY_MS)
-  }
-  if (!last) return { tone: 'unsure', text: CANNOT_TELL }
-  return last.status === 'waiting' ? { tone: 'error', text: STILL_WAITING } : null
+function settledIn(list: CardPayload[] | null, runId: string): CardPayload | null {
+  const found = list?.find((c) => c.runId === runId)
+  return found && found.status !== 'waiting' && found.budgetOutcome?.state !== 'working' ? found : null
 }
 
-export function useCardDecisions(clientId: string, reload: Reload) {
+type Found = { readonly card: CardPayload } | { readonly note: CardNote }
+
+/** Ask the list until the card has a real answer. The list is the same source a refresh reads. */
+async function findOut(runId: string, reload: Reload, stopped: () => boolean): Promise<Found> {
+  let seen: CardPayload | null = null
+  for (let i = 0; i < CHECK_TRIES && !stopped(); i += 1) {
+    const list = await reload()
+    const answer = settledIn(list, runId)
+    if (answer) return { card: answer }
+    seen = list?.find((c) => c.runId === runId) ?? null
+    await wait(CHECK_EVERY_MS)
+  }
+  return { note: { tone: 'unsure', text: seen?.status === 'waiting' ? STILL_WAITING : CANNOT_TELL } }
+}
+
+export function useCardDecisions(clientId: string, cards: CardPayload[] | null, reload: Reload) {
   const [decisions, setDecisions] = useState<Readonly<Record<string, CardDecision>>>({})
   const inFlight = useRef(new Set<string>())
   const gone = useRef(false)
@@ -117,26 +127,48 @@ export function useCardDecisions(clientId: string, reload: Reload) {
     }))
   }, [])
 
+  const check = useCallback(async (runId: string) => {
+    patch(runId, { pending: 'check', note: null })
+    const found = await findOut(runId, reload, () => gone.current)
+    if (!gone.current) clearClick(clientId, runId)
+    if ('card' in found) patch(runId, { pending: null, answered: found.card })
+    else patch(runId, { pending: null, note: found.note })
+  }, [clientId, patch, reload])
+
   const send = useCallback((card: CardPayload, resolution: Resolution) => {
     // A ref, not state: two clicks in one frame must still be one request.
     if (inFlight.current.has(card.runId)) return
     inFlight.current.add(card.runId)
+    markClick(clientId, card.runId)
     patch(card.runId, { pending: resolution, note: null })
     void (async () => {
-      const reply = await postDecision(clientId, card, resolution)
-      let note: CardNote | null = null
-      if (reply.kind === 'lost') {
-        patch(card.runId, { pending: 'check' })
-        note = await findOut(card.runId, reload, () => gone.current)
-      } else {
-        if (reply.kind === 'refused') note = { tone: 'error', text: reply.message }
-        else patch(card.runId, { answered: reply.card })
+      const reply = await Promise.race([
+        postDecision(clientId, card, resolution),
+        wait(GIVE_UP_MS).then((): Reply => ({ kind: 'lost' })),
+      ])
+      if (reply.kind === 'lost') await check(card.runId)
+      else {
+        clearClick(clientId, card.runId)
+        if (reply.kind === 'card') patch(card.runId, { answered: reply.card })
         await reload()
+        patch(card.runId, {
+          pending: null,
+          note: reply.kind === 'refused' ? { tone: 'error', text: reply.message } : null,
+        })
       }
       inFlight.current.delete(card.runId)
-      patch(card.runId, { pending: null, note })
     })()
-  }, [clientId, patch, reload])
+  }, [check, clientId, patch, reload])
+
+  // After a refresh: a card clicked moments ago is still being worked on, so wait for it.
+  useEffect(() => {
+    for (const card of cards ?? []) {
+      if (card.status !== 'waiting' || inFlight.current.has(card.runId)) continue
+      if (!clickedRecently(clientId, card.runId)) continue
+      inFlight.current.add(card.runId)
+      void check(card.runId).finally(() => inFlight.current.delete(card.runId))
+    }
+  }, [cards, check, clientId])
 
   return { decisions, send }
 }

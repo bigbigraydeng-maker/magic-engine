@@ -22,7 +22,7 @@ export interface CardFocus {
 
 const LIST_UNREADABLE = '确认卡读不出来。请刷新页面。'
 const WORKING_POLL_MS = 3_000
-const WORKING_POLL_MAX = 20
+const WORKING_POLL_MAX = 50
 
 function cardElementId(runId: string): string {
   return `confirmation-card-${runId}`
@@ -31,6 +31,15 @@ function cardElementId(runId: string): string {
 const NOTE_CLASS: Record<'error' | 'unsure', string> = {
   error: 'bg-red-50 text-red-800',
   unsure: 'bg-amber-100 text-amber-900',
+}
+
+/** The list wins once it carries a result, unless it cannot tell and the click already could. */
+function shownCard(card: CardPayload, decision: CardDecision | undefined): CardPayload {
+  const answered = decision?.answered ?? null
+  if (!answered) return card
+  const listKnows = card.budgetOutcome?.state === 'done' || card.budgetOutcome?.state === 'failed'
+  if (listKnows) return card
+  return card.budgetOutcome && !answered.budgetOutcome ? card : answered
 }
 
 function CardRow({
@@ -46,11 +55,12 @@ function CardRow({
   highlight: boolean
   onSend: (card: CardPayload, resolution: 'confirm' | 'decline') => void
 }) {
-  // What the list says wins once it carries a result; until then, what the click returned.
-  const view = card.budgetOutcome ? card : decision?.answered ?? card
+  const view = shownCard(card, decision)
   const goLive = pausedDraftClickUrl(clientId, view.runId, view.what) === GO_LIVE_CONFIRM_HREF
-  // A recorded result replaces whatever the click said; the two must never disagree on screen.
-  const note = card.budgetOutcome ? null : decision?.note ?? null
+  // A final result replaces whatever the click said; the two must never disagree on screen.
+  const final = view.budgetOutcome?.state === 'done' || view.budgetOutcome?.state === 'failed'
+  const note = final ? null : decision?.note ?? null
+  const locked = goLive || note?.tone === 'unsure'
 
   return (
     <div className="mt-4 scroll-mt-24" id={cardElementId(card.runId)}>
@@ -63,12 +73,12 @@ function CardRow({
         expiresLabel={view.expiresLabel}
         statusLine={view.statusLine}
         status={view.status}
-        confirmEnabled={goLive ? false : view.confirmEnabled}
-        declineEnabled={goLive ? false : view.declineEnabled}
+        confirmEnabled={locked ? false : view.confirmEnabled}
+        declineEnabled={locked ? false : view.declineEnabled}
         blockedReason={view.blockedReason}
         pending={decision?.pending ?? null}
         budgetOutcome={view.budgetOutcome}
-        highlight={highlight}
+        highlight={highlight && !decision}
         muted={isMutedStatus(view.status)}
         goLiveHref={goLive ? GO_LIVE_CONFIRM_HREF : undefined}
         goLiveLabel={goLive ? GO_LIVE_CONFIRM_LABEL : undefined}
@@ -142,6 +152,8 @@ function useCardList(clientId: string, refreshKey: number) {
   const [problem, setProblem] = useState<string | null>(null)
   const seq = useRef(0)
   const alive = useRef(true)
+  const current = useRef(clientId)
+  current.current = clientId
 
   useEffect(() => {
     alive.current = true
@@ -151,9 +163,10 @@ function useCardList(clientId: string, refreshKey: number) {
   useEffect(() => { setCards(null) }, [clientId])
 
   const reload = useCallback(async (): Promise<CardPayload[] | null> => {
+    if (current.current !== clientId) return null
     const mine = ++seq.current
     const answer = await fetchCards(clientId)
-    if (!alive.current || mine !== seq.current) return answer.cards
+    if (!alive.current || current.current !== clientId || mine !== seq.current) return answer.cards
     setProblem(answer.problem)
     if (answer.cards) setCards(answer.cards)
     return answer.cards
@@ -181,12 +194,17 @@ function useWorkingPoll(cards: CardPayload[] | null, reload: () => Promise<CardP
   useEffect(() => {
     if (!working) return
     let tries = 0
-    const timer = setInterval(() => {
-      tries += 1
-      if (tries >= WORKING_POLL_MAX) clearInterval(timer)
-      void reload()
-    }, WORKING_POLL_MS)
-    return () => clearInterval(timer)
+    let timer: ReturnType<typeof setTimeout>
+    let stopped = false
+    // One at a time: a slow list must not be thrown away by the next question.
+    const next = () => {
+      timer = setTimeout(() => {
+        tries += 1
+        void reload().finally(() => { if (!stopped && tries < WORKING_POLL_MAX) next() })
+      }, WORKING_POLL_MS)
+    }
+    next()
+    return () => { stopped = true; clearTimeout(timer) }
   }, [working, reload])
 }
 
@@ -204,7 +222,7 @@ export function HeldCards({
   onWaitingCount?: (count: number) => void
 }) {
   const { cards, problem, reload } = useCardList(clientId, refreshKey)
-  const { decisions, send } = useCardDecisions(clientId, reload)
+  const { decisions, send } = useCardDecisions(clientId, cards, reload)
   const [filter, setFilter] = useState<CardStatus>('waiting')
   const filteredFor = useRef(0)
   const scrolledFor = useRef(0)

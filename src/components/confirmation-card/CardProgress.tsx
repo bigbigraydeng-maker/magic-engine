@@ -10,7 +10,7 @@ export type PendingAction = 'confirm' | 'decline' | 'check'
 const SLOW_SECONDS = 40
 
 function progressText(action: PendingAction, seconds: number): string {
-  if (action === 'check') return '没收到回音，正在查有没有改成。请别重复点。'
+  if (action === 'check') return '还没收到结果，正在查。请别重复点。'
   if (action === 'decline') return '正在记下「不做」。'
   if (seconds >= SLOW_SECONDS) return '比平时久，还在等结果。请别关页面，也别重复点。'
   return '正在处理，一般要 20 秒左右。请别关页面，也别重复点。'

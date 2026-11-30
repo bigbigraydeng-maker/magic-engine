@@ -26,6 +26,9 @@ export interface BudgetOutcomeCard {
 const WORKING_LINE =
   '正在改，还没拿到 Meta 的结果。超过 2 分钟还是这样，请到 Meta 后台看实际数字。'
 
+const HOLDING_LINE =
+  '点过确认了，还没看到改动。超过 2 分钟还是这样，请到 Meta 后台看实际数字。'
+
 const UNREADABLE_LINE = '点过确认了，改没改成暂时读不到。请刷新再看，别重复操作。'
 
 const MONEY_ACTION = 'ads.money_card'
@@ -65,7 +68,8 @@ export function outcomeFromPayload(payload: unknown): BudgetCardOutcome | 'holdi
     const afterCents = payload.afterCents
     const readbackCents = payload.readbackCents
     if (
-      payload.wroteMeta === true &&
+      // A replayed write (same key, already done) reports no new write but a matched read-back.
+      (payload.wroteMeta === true || payload.readbackMatched === true) &&
       isSafeInt(beforeCents) &&
       isSafeInt(afterCents) &&
       isSafeInt(readbackCents) &&
@@ -146,7 +150,7 @@ export async function budgetOutcomes(
     const outcome = outcomeFromPayload(payload)
     if (outcome === null) continue
     if (outcome === 'holding') {
-      out.set(cardRunId, { state: 'working', line: WORKING_LINE })
+      out.set(cardRunId, { state: 'working', line: HOLDING_LINE })
       continue
     }
     out.set(cardRunId, outcome)
