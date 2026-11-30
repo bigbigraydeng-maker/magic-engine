@@ -177,6 +177,7 @@ export async function sendCatalogueEmail(args: SendCatalogueArgs, deps: Catalogu
     body: rendered.body,
     expectedRecipient: args.expectedRecipient,
     template: { key: ready.catalogue.templateKey, version: rendered.templateVersion, catalogVersion: null, picks: [], inputs: {}, callBasis: 'none' },
+    aiDrafted: false,
   })
   if ('crashed' in sent) return { ok: false, status: 503, reason: 'internal_error', message: sent.message, mayHaveSent: sent.mayHaveSent }
   if (!sent.ok) return { ok: false, status: sent.status, reason: sent.reason, message: sent.error, mayHaveSent: sent.reason === 'send_unknown' }

@@ -7,10 +7,12 @@
  * （被拦的、出错的），同一请求同一结果回执表只留一行。
  */
 
-import { emptyMeta, type TemplateRequest } from './send-gates'
+import { findBookedElsewhere, type MatchReason } from './booked-elsewhere'
+import { GATE_MESSAGES, emptyMeta, type TemplateRequest } from './send-gates'
 import { recordSendAttemptProd } from './send-record-prod'
 import { SendStartedError, sendMailNew, type SendMailNewResult } from '@/lib/microsoft/mail-send-new'
 import { createMailNewDeps } from '@/lib/microsoft/mail-send-new-prod'
+import { supabaseAdmin } from '@/lib/supabase'
 
 export const CRASH_MESSAGE = '系统出错了，这封邮件有没有发出去还不确定。请先到时间线确认，别重复发送。'
 export const NOT_SENT_MESSAGE = '系统出错了，这封邮件没有发出。请稍后再试。'
@@ -25,6 +27,8 @@ export interface SendTemplateEmailArgs {
   body: unknown
   expectedRecipient: unknown
   template: TemplateRequest | null
+  /** The text was drafted by AI. Template and AI letters are checked for a booking under another record. */
+  aiDrafted: boolean
 }
 
 /** sendMailNew threw: the answer for the staff member, and whether a mail may have gone out. */
@@ -50,8 +54,30 @@ export function crashResult(err: unknown, template: TemplateRequest | null): Sen
   return { ok: false, status: 503, reason: 'internal_error', error: NOT_SENT_MESSAGE, meta }
 }
 
+const WHY: Record<MatchReason, string> = { email: '邮箱相同', phone: '电话相同', name: '姓相同、名字相近' }
+
+/** Outreach to a guest who seems booked under another record: refused, with the record to look at. Null = go on. */
+async function bookedElsewhereRefusal(args: SendTemplateEmailArgs): Promise<SendMailNewResult | null> {
+  if (args.template === null && !args.aiDrafted) return null
+  const meta = { ...emptyMeta(), templateKey: args.template?.key ?? null, templateVersion: args.template?.version ?? null }
+  try {
+    const hit = await findBookedElsewhere(supabaseAdmin, args.clientId, args.contactId)
+    if (hit === null) return null
+    const error = `${GATE_MESSAGES.booked_elsewhere}另一条记录：${hit.name ?? '（没名字）'}（${WHY[hit.reason]}）。请先核对；是同一个人就合并记录，不是的话请找 Magic Lab 团队。`
+    return { ok: false, status: 409, reason: 'booked_elsewhere', error, meta: { ...meta, blockDetail: `contact=${hit.contactId};by=${hit.reason}` } }
+  } catch (err) {
+    console.error('[send-template-email] 查别的记录订团失败:', err instanceof Error ? err.message : err)
+    return { ok: false, status: 503, reason: 'booked_unverifiable', error: GATE_MESSAGES.booked_unverifiable, meta: { ...meta, blockDetail: 'unverifiable' } }
+  }
+}
+
 export async function sendTemplateEmail(args: SendTemplateEmailArgs): Promise<SendMailNewResult | SendCrash> {
   const record = { clientId: args.clientId, contactId: args.contactId, requestId: args.requestId, actorEmail: args.actorEmail }
+  const refused = await bookedElsewhereRefusal(args)
+  if (refused !== null) {
+    await recordSendAttemptProd({ ...record, result: refused })
+    return refused
+  }
   let result: SendMailNewResult
   try {
     result = await sendMailNew(

@@ -81,7 +81,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
 
   const result = await sendTemplateEmail({
     clientId: params.id, contactId, actorEmail, requestId, subject, body,
-    expectedRecipient: payload?.expectedRecipient, template: null,
+    expectedRecipient: payload?.expectedRecipient, template: null, aiDrafted: true,
   })
   if ('crashed' in result) return NextResponse.json({ error: result.message, reason: 'internal_error' }, { status: 503 })
   if (!result.ok) return NextResponse.json({ error: result.error, reason: result.reason }, { status: result.status })
