@@ -4,9 +4,10 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { formatDepartureDisplay } from '@/lib/tour-catalog/dates'
 import type { PublishedTourFact } from '@/lib/tour-catalog/publish-contract'
 import type { CommentCategory } from '../comment-classifier'
-import { routeComment, type CommentIntent } from '../comment-routing'
+import { asksAboutSingleTravel, asksInWords, routeComment, type CommentIntent } from '../comment-routing'
 import { composeReply, talksMoney } from '../comment-tour-draft'
 import {
   answerDm,
@@ -76,6 +77,8 @@ function plan(message: string, category: CommentCategory, over: Partial<PlanInpu
       ...decision,
     },
     intent,
+    asksInWords: asksInWords(message, category),
+    asksSingle: asksAboutSingleTravel(message),
     ctx: CTX,
     isReply: false,
     hasTourCatalog: true,
@@ -180,7 +183,7 @@ describe('never answered by the machine: wording', () => {
       expect(handoffReason('complaint', 0.9, intent, false)).toBe('complaint')
       const result = planAutoAnswer({
         decision: { category: 'complaint', confidence: 0.9, publicReply: 'sorry-template', needsHuman: true, ownBookingIssue: false },
-        intent, ctx: CTX, isReply: false, hasTourCatalog: true, tour: tour(), draft: DRAFT,
+        intent, asksInWords: false, asksSingle: false, ctx: CTX, isReply: false, hasTourCatalog: true, tour: tour(), draft: DRAFT,
         allowDm: true, allowPublicPraise: true, allowPublicQuestion: true,
       })
       expect(result).toMatchObject({ rule: 'handoff', dm: null, publicAfterDm: null, publicNoDm: null })
@@ -261,6 +264,73 @@ describe('price questions', () => {
     expect(result.dm).toContain('Single supplement: NZD $400.')
   })
 
+  it.each([
+    'Is it possible to travel alone?',
+    'Can a single traveller join?',
+    'Do you take solo travellers',
+    'Any single rooms?',
+  ])('"%s" has no price word: it is sent the price with the single supplement, and stays with a person', (message) => {
+    expect(routeComment({ category: 'question', comment_text: message }).intent).toBe('unknown')
+    const result = plan(message, 'question', { tour: tour() })
+    expect(result.rule).toBe('price_from_catalog')
+    expect(result.dm).toContain('Single supplement: NZD $400.')
+    // The machine cannot tell whether that was the whole question: no "with the details", and a person still looks.
+    expect(result).toMatchObject({ publicAfterDm: SENT_PLAIN, publicNoDm: NO_DM, needsHumanAfterDm: true, needsHumanNoDm: true })
+  })
+
+  it.each([
+    'I will travel alone — do you include airport transfers?',
+    'Can I travel alone at 85 with a walker?',
+    'Travelling alone, will someone meet my mum at the airport?',
+  ])('a single-travel question that also asks something else (%j) is never marked as answered', (message) => {
+    const result = plan(message, 'question', { tour: tour() })
+    expect(result).toMatchObject({ needsHumanAfterDm: true, needsHumanNoDm: true, publicAfterDm: SENT_PLAIN })
+  })
+
+  it('when the catalog draft answers such a question, the catalog answer is what goes out', () => {
+    const result = plan('I will travel alone, is there a guide?', 'question', { tour: tour(), draft: DRAFT })
+    expect(result).toMatchObject({ rule: 'answer_from_catalog', publicAfterDm: DRAFT.reply })
+    expect(result.dm).not.toContain('Single supplement')
+  })
+
+  it('a single-travel question that keyword routing files under another topic is left as an ordinary question', () => {
+    const message = 'I am a solo traveller, do I need a visa?'
+    expect(routeComment({ category: 'question', comment_text: message }).intent).toBe('faq_visa')
+    expect(plan(message, 'question', { tour: tour() })).toMatchObject({ rule: 'question_generic', dm: GENERIC_DM, needsHumanAfterDm: true })
+  })
+
+  it.each([
+    'How much for someone travelling alone?',
+    'Price for solo?',
+    'How much if I go on my own?',
+    'Cost for a single person please',
+  ])('a price question about travelling alone (%j) gets no figure unless a single supplement is published', (message) => {
+    expect(plan(message, 'question', { tour: tour({ singleSupplement: null }) })).toMatchObject({
+      rule: 'price_generic', dm: GENERIC_DM, needsHumanAfterDm: true, needsHumanNoDm: true,
+    })
+    const withSupplement = plan(message, 'question', { tour: tour() })
+    expect(withSupplement).toMatchObject({ rule: 'price_from_catalog', publicAfterDm: SENT_LINE, needsHumanAfterDm: false })
+    expect(withSupplement.dm).toContain('Single supplement: NZD $400.')
+  })
+
+  it('a single-travel question is NOT answered with the tour price when no single supplement is published', () => {
+    const noSupplement = tour({ singleSupplement: null })
+    // No price word: it is an ordinary question again, and stays with a person.
+    const plainAsk = plan('Can I travel alone on this tour?', 'question', { tour: noSupplement })
+    expect(plainAsk).toMatchObject({ rule: 'question_generic', dm: GENERIC_DM, publicAfterDm: SENT_PLAIN, needsHumanAfterDm: true, needsHumanNoDm: true })
+    // With a price word: still no figure, because the figure would not be what this person pays.
+    const priced = plan('How much for a single traveller?', 'question', { tour: noSupplement })
+    expect(priced).toMatchObject({ rule: 'price_generic', dm: GENERIC_DM, publicAfterDm: SENT_PLAIN, needsHumanAfterDm: true, needsHumanNoDm: true })
+    for (const result of [plainAsk, priced]) expect(result.dm).not.toMatch(/\d/)
+    // The same tour still answers an ordinary price question.
+    expect(plan('How much?', 'question', { tour: noSupplement }).rule).toBe('price_from_catalog')
+  })
+
+  it('single-travel wording outside a question changes nothing', () => {
+    expect(plan('As a solo traveller I felt so welcome', 'praise', { tour: tour() })).toMatchObject({ rule: 'keep_public', publicAfterDm: 'thanks-template' })
+    expect(plan('solo traveller here', 'other', { tour: tour() }).rule).toBe('dm_only')
+  })
+
   it('leaves the supplement out when the catalog has none', () => {
     const result = plan('How much?', 'question', { tour: tour({ singleSupplement: null }) })
     expect(result.dm).toBe(
@@ -276,12 +346,10 @@ describe('price questions', () => {
     expect(leftover).toBe('Hi, thanks for asking about . Price: . Single supplement: . If you have any other questions, just reply here.')
   })
 
-  const override = [{ departOn: '2027-04-10', displayDate: '10 April 2027', status: 'open' as const, priceTextOverride: 'NZD $2,300 per person' }]
   it.each([
     ['the post names no single tour', { tour: null }],
     ['the tour has no published price', { tour: tour({ displayPriceText: null }) }],
     ['the published price is blank', { tour: tour({ displayPriceText: '  ' }) }],
-    ['a departure is priced differently from the tour', { tour: tour({ departures: override }) }],
     ['the published price carries a link', { tour: tour({ displayPriceText: 'see www.example.test' }) }],
     ['the published price carries a bare domain', { tour: tour({ displayPriceText: 'NZD $2,000, book at example.co.nz' }) }],
     ['the published price has a line break in it', { tour: tour({ displayPriceText: 'NZD $2,000 per person\nCall now for a secret deal' }) }],
@@ -323,6 +391,11 @@ describe('price questions', () => {
     expect(ungroundedDigits('Price: NZD $２，０００.', tour())).toEqual([])
   })
 
+  it('a tour that is not priced by departure does not excuse a number just because a departure date has it', () => {
+    // tour() departs on 25 March 2027; its price message lists no dates.
+    expect(ungroundedDigits('Price: NZD $2,000. Only 25 seats left for 2027.', tour())).toEqual(['25', '2027'])
+  })
+
   it('a price question inside praise is still a price question', () => {
     const result = plan('Looks amazing! How much per person?', 'praise', { tour: tour() })
     expect(result.rule).toBe('price_from_catalog')
@@ -333,6 +406,228 @@ describe('price questions', () => {
     const result = plan('How much?', 'question', { tour: tour(), ctx: { ...CTX, authorFirstName: 'Price' } })
     expect(result.publicAfterDm).toBe('Thanks for asking — we have sent you a private message with the details.')
     expect(result.publicNoDm).toBe('Thanks for asking. Please send us a message and we will be glad to help.')
+  })
+})
+
+describe('a tour whose departures are priced differently', () => {
+  const dep = (departOn: string, displayDate: string, priceTextOverride: string | null) =>
+    ({ departOn, displayDate, status: 'open' as const, priceTextOverride })
+  /** The first departure is sold at the tour's price, the next two at their own. */
+  const mixed = () => tour({
+    departures: [
+      dep('2027-03-25', '25 March 2027', null),
+      dep('2027-05-25', '25 May 2027', 'NZD $2,200'),
+      dep('2027-11-05', '5 November 2027', 'NZD $2,200'),
+    ],
+  })
+
+  it('says each price next to the departure dates it applies to, in the private message only', () => {
+    const result = plan('How much is this tour?', 'question', { tour: mixed() })
+    expect(result.rule).toBe('price_from_catalog')
+    expect(result.dm).toBe(
+      'Hi Sam, thanks for asking about Land Classic — Harbour Loop. The price depends on the departure date. '
+      + 'Departing 25 March 2027: NZD $2,000 per person. Departing 25 May 2027, 5 November 2027: NZD $2,200. '
+      + 'Single supplement: NZD $400. If you have any other questions, just reply here.',
+    )
+    expect(result.publicAfterDm).toBe(SENT_LINE)
+    expect(result.publicNoDm).toBe(NO_DM)
+    for (const text of [result.publicAfterDm, result.publicNoDm]) {
+      expect(talksMoney(text ?? '')).toBe(false)
+      expect(text).not.toMatch(/\d/)
+    }
+    expect(result).toMatchObject({ needsHumanAfterDm: false, needsHumanNoDm: true, tourName: 'Land Classic — Harbour Loop' })
+  })
+
+  it('a single-room question gets the same list and the published supplement', () => {
+    const result = plan('What about single travellers, how much extra does it cost', 'question', { tour: mixed() })
+    expect(result.rule).toBe('price_from_catalog')
+    expect(result.dm).toContain('Departing 25 May 2027, 5 November 2027: NZD $2,200. Single supplement: NZD $400.')
+  })
+
+  it('never quotes the tour-level price for a date that has its own price', () => {
+    // Every bookable departure has its own price: the "From" figure on the tour is not said at all.
+    const t = tour({
+      displayPriceText: 'From NZD $3,000',
+      departures: [
+        dep('2027-03-18', '18 March 2027', 'NZD $3,000'),
+        dep('2027-06-10', '10 June 2027', 'NZD $3,300'),
+        dep('2027-08-21', '21 August 2027', 'NZD $3,300'),
+      ],
+    })
+    const dm = priceDmFor(t, null)
+    expect(dm).toBe(
+      'Hi, thanks for asking about Land Classic — Harbour Loop. The price depends on the departure date. '
+      + 'Departing 18 March 2027: NZD $3,000. Departing 10 June 2027, 21 August 2027: NZD $3,300. '
+      + 'Single supplement: NZD $400. If you have any other questions, just reply here.',
+    )
+    expect(dm).not.toContain('From')
+  })
+
+  it('when every bookable departure shares one price, that price is said once, without dates', () => {
+    const t = tour({
+      displayPriceText: 'From NZD $3,000',
+      departures: [dep('2027-06-10', '10 June 2027', 'NZD $3,300'), dep('2027-08-21', '21 August 2027', 'NZD $3,300.')],
+    })
+    expect(priceDmFor(t, null)).toBe(
+      'Hi, thanks for asking about Land Classic — Harbour Loop. Price: NZD $3,300. Single supplement: NZD $400. If you have any other questions, just reply here.',
+    )
+  })
+
+  it('every word of the message is a fixed lead-in or a published string', () => {
+    const t = mixed()
+    const publishedStrings = [
+      t.name, t.displayPriceText ?? '', t.singleSupplement ?? '',
+      ...t.departures.flatMap((d) => [d.displayDate, d.priceTextOverride ?? '']),
+    ].filter((part) => part.length > 0).sort((a, b) => b.length - a.length)
+    const leftover = publishedStrings.reduce((text, part) => text.split(part).join(''), composePriceDm(t, null))
+    expect(leftover).toBe(
+      'Hi, thanks for asking about . The price depends on the departure date. Departing : . Departing , : . Single supplement: . If you have any other questions, just reply here.',
+    )
+  })
+
+  it.each([
+    ['a departure price carries a link', 'see www.example.test'],
+    ['a departure price carries a bare domain', 'NZD $2,200, book at example.co.nz'],
+    ['a departure price has a line break in it', 'NZD $2,200\nCall now for a secret deal'],
+    ['a departure price carries a phone number', 'NZD $2,200, ring 09 123 4567'],
+    ['a departure price carries an @', 'ask sales@example.test'],
+  ])('falls back to the generic message when %s', (_why, bad) => {
+    const t = tour({ departures: [dep('2027-03-25', '25 March 2027', null), dep('2027-05-25', '25 May 2027', bad)] })
+    expect(priceDmFor(t, 'Sam')).toBeNull()
+    expect(plan('How much is it?', 'question', { tour: t })).toMatchObject({ rule: 'price_generic', dm: GENERIC_DM, publicAfterDm: SENT_PLAIN })
+  })
+
+  it.each(['', '25/05/2027', '25 May 2027 (only 2 seats left)', 'Call 09 123 4567'])(
+    'falls back to the generic message when a departure date reads %j instead of a plain date',
+    (displayDate) => {
+      const t = tour({ departures: [dep('2027-03-25', '25 March 2027', null), dep('2027-05-25', displayDate, 'NZD $2,200')] })
+      expect(priceDmFor(t, 'Sam')).toBeNull()
+    },
+  )
+
+  it('a number that is neither a published price nor a published date still forces the generic message', () => {
+    const t = mixed()
+    const withStrayNumber = () => `${composePriceDm(t, null)} Only 3 seats left.`
+    expect(ungroundedDigits(composePriceDm(t, null), t)).toEqual([])
+    expect(ungroundedDigits(withStrayNumber(), t)).toEqual(['3'])
+    expect(priceDmFor(t, null, withStrayNumber)).toBeNull()
+  })
+
+  it.each(['Sold out', 'Price on request', 'TBC'])('a departure "price" with no figure in it (%j) is never listed', (note) => {
+    const t = tour({ departures: [dep('2027-03-25', '25 March 2027', null), dep('2027-05-25', '25 May 2027', note)] })
+    expect(priceDmFor(t, 'Sam')).toBeNull()
+    expect(plan('How much is it?', 'question', { tour: t })).toMatchObject({ rule: 'price_generic', dm: GENERIC_DM, needsHumanAfterDm: true })
+  })
+
+  it('a tour price with no figure in it is not put next to a date either', () => {
+    const t = tour({ displayPriceText: 'Price on application', departures: [dep('2027-03-25', '25 March 2027', null), dep('2027-05-25', '25 May 2027', 'NZD $2,200')] })
+    expect(priceDmFor(t, 'Sam')).toBeNull()
+  })
+
+  it('a line or paragraph separator in a price field counts as a line break', () => {
+    for (const sep of ['\u2028', '\u2029']) {
+      const t = tour({ departures: [dep('2027-03-25', '25 March 2027', null), dep('2027-05-25', '25 May 2027', `NZD $2,200${sep}Call now`)] })
+      expect(priceDmFor(t, 'Sam')).toBeNull()
+      expect(priceDmFor(tour({ displayPriceText: `NZD $2,000${sep}Call now` }), 'Sam')).toBeNull()
+    }
+  })
+
+  it('accepts every date the catalog itself formats', () => {
+    // If the catalog's display format ever changes, this fails instead of every by-departure price silently going generic.
+    for (let month = 1; month <= 12; month++) {
+      const first = `2027-${String(month).padStart(2, '0')}-05`
+      const second = `2027-${String(month).padStart(2, '0')}-28`
+      const t = tour({ departures: [dep(first, formatDepartureDisplay(first), null), dep(second, formatDepartureDisplay(second), 'NZD $2,200')] })
+      expect(priceDmFor(t, null)).toContain(`Departing ${formatDepartureDisplay(second)}: NZD $2,200.`)
+    }
+  })
+
+  it('a list too long to be one of our short messages falls back to the generic message', () => {
+    const many = Array.from({ length: 120 }, (_, i) => {
+      const day = String((i % 28) + 1)
+      return dep(`2027-01-${day.padStart(2, '0')}`, `${day} January 2027`, `NZD $${3000 + i}`)
+    })
+    expect(priceDmFor(tour({ departures: many }), null)).toBeNull()
+  })
+})
+
+describe('a price word in a comment that asks nothing', () => {
+  const REMARK = 'The last time I went it cost me a fortune for the flight but everything else was paid for'
+
+  it('is not a price question: no "Thanks for asking", no price, the generic private message only', () => {
+    expect(routeComment({ category: 'other', comment_text: REMARK }).intent).toBe('price')
+    expect(asksInWords(REMARK)).toBe(false)
+    const result = plan(REMARK, 'other', { tour: tour() })
+    expect(result).toMatchObject({ rule: 'dm_only', dm: GENERIC_DM, publicAfterDm: null, publicNoDm: null, tourName: null })
+    // It may be a price enquiry in words we do not know, so it stays with a person.
+    expect(result).toMatchObject({ needsHumanAfterDm: true, needsHumanNoDm: true })
+  })
+
+  const FIXED_THANKS = 'Sam, thank you so much — that genuinely means a lot to our team. 🙏'
+
+  it('inside praise it gets the fixed thank-you, never the model-written one, and no price', () => {
+    const result = plan('Great value, not expensive at all', 'praise', { tour: tour() })
+    expect(result).toMatchObject({ rule: 'keep_public', dm: GENERIC_DM, publicAfterDm: FIXED_THANKS, publicNoDm: FIXED_THANKS })
+  })
+
+  it.each([
+    'Thank you, Sam! So glad you found it cheap and wonderful 🙏',
+    'Thank you! We work hard to keep our prices fair.',
+  ])('a model-written thank-you that says the money word back (%j) is not posted', (draft) => {
+    expect(talksMoney(draft)).toBe(true)
+    const result = plan('Such a cheap and wonderful trip, loved every minute', 'praise', { tour: tour() }, { publicReply: draft })
+    expect(result.rule).toBe('keep_public')
+    for (const text of [result.publicAfterDm, result.publicNoDm]) {
+      expect(text).toBe(FIXED_THANKS)
+      expect(talksMoney(text ?? '')).toBe(false)
+    }
+  })
+
+  it('the fixed thank-you drops a first name that reads as money talk', () => {
+    const result = plan('So cheap and wonderful', 'praise', { ctx: { ...CTX, authorFirstName: 'Price' } })
+    expect(result.publicAfterDm).toBe('Thank you so much — that genuinely means a lot to our team. 🙏')
+  })
+
+  it('praise with no money word in it keeps the thank-you it always got', () => {
+    expect(plan('What a wonderful day out', 'praise').publicAfterDm).toBe('thanks-template')
+  })
+
+  it.each([
+    'Please keep posting these, the price is so fair',
+    'Fantastic tour, worth the price. Please thank Lily our guide!',
+    'Great price',
+    'Great price, more tours like this please',
+  ])('"please" or a price noun inside praise (%j) is not a request', (message) => {
+    const result = plan(message, 'praise', { tour: tour() })
+    expect(result).toMatchObject({ rule: 'keep_public', dm: GENERIC_DM, publicAfterDm: FIXED_THANKS })
+  })
+
+  it('nobody is thanked "for asking" unless the classifier or the wording says they asked', () => {
+    for (const category of ['praise', 'other'] as const) {
+      const result = plan(REMARK, category, { tour: tour() })
+      for (const text of [result.dm, result.publicAfterDm, result.publicNoDm]) expect(text ?? '').not.toMatch(/thanks for asking/i)
+    }
+  })
+
+  it.each([
+    ['the classifier calls it a question', 'Single cost', 'question' as const],
+    ['it carries a question mark', 'Looks lovely. Price?', 'other' as const],
+    ['it says "how much"', 'Single how much', 'other' as const],
+    ['it says "please"', 'Cost please', 'other' as const],
+    ['it opens with "please send"', 'Please send the price', 'other' as const],
+    ['it is nothing but a price noun', 'Price', 'other' as const],
+    ['it is a price noun and filler words', 'price for 2 adults', 'other' as const],
+    ['it is a price noun and "pls"', 'Price pls', 'other' as const],
+  ])('is still a price question when %s', (_why, message, category) => {
+    expect(plan(message, category, { tour: tour() }).rule).toBe('price_from_catalog')
+  })
+
+  it('under another comment nothing is sent, and it still stays with a person', () => {
+    expect(plan(REMARK, 'other', { tour: tour(), isReply: true })).toMatchObject({
+      rule: 'no_action', dm: null, publicAfterDm: null, publicNoDm: null, needsHumanAfterDm: true, needsHumanNoDm: true,
+    })
+    // A reply with no price word in it is not kept for anyone.
+    expect(plan('wow', 'other', { isReply: true })).toMatchObject({ rule: 'no_action', needsHumanAfterDm: false, needsHumanNoDm: false })
   })
 })
 
