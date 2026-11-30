@@ -11,9 +11,14 @@
  * Otherwise it falls back to a rotating safe template. So the worst case from
  * an adversarial commenter is a claim-free thank-you.
  *
- * DM-first: for questions/complaints the engine sends the DM first, then picks
- * the public reply — publicReplyAfterDm when the DM landed (so it can say
- * "we've messaged you"), publicReply otherwise (no false "we messaged you").
+ * What the engine does with a decision depends on the client's auto-answer
+ * mode (see comment-autoreply-engine.ts and comment-auto-answer.ts):
+ *   - off: only `publicReply` is ever posted, and no private message is sent.
+ *     `privateReply` and `publicReplyAfterDm` are kept on the decision but
+ *     unused; the private-reply call that once used them never delivered one.
+ *   - dry run / live: the category, confidence and `ownBookingIssue` choose a
+ *     rule; the wording comes from comment-auto-answer.ts, not from here
+ *     (praise keeps the thank-you built here).
  */
 
 import { getAnthropicClient, MODEL_HAIKU } from '@/lib/anthropic/client'
@@ -49,6 +54,14 @@ export interface CommentDecision {
   guardrailFlags: string[]
   /** 'catalog_draft' = a catalog-grounded draft stored for a person to send; never auto-sent. */
   replySource: 'llm' | 'fallback' | 'none' | 'catalog_draft'
+  /**
+   * The writer is talking about THEIR OWN booking, payment, charge,
+   * cancellation, refund or date change, or is unhappy with something that
+   * happened to them. null / absent = the classifier did not say.
+   * Read only by the auto-answer modes (true or unknown = leave to a person);
+   * with auto-answer off it is ignored.
+   */
+  ownBookingIssue?: boolean | null
 }
 
 interface LlmClassification {
@@ -56,6 +69,8 @@ interface LlmClassification {
   confidence: number
   purchase_intent: boolean
   praise_reply: string | null
+  /** null / absent when the model left it out or did not answer with a boolean. */
+  own_booking_issue?: boolean | null
 }
 
 const SYSTEM_PROMPT = `You are a social media community manager for a travel/tourism brand in Australia/New Zealand with an older, sincere audience.
@@ -77,8 +92,10 @@ Rules for the praise reply (praise_reply) — CRITICAL:
 
 Also set purchase_intent=true if the commenter signals they want to travel/book/go (so we can DM them).
 
+Also set own_booking_issue=true when the writer is talking about THEIR OWN existing booking, payment, charge, cancellation, refund or date change, or is unhappy with something that happened to them. Set it to false for a general question from someone who has not booked (for example "how much is it?" or "can bookings be changed?" asked in general).
+
 Respond with ONLY a JSON object:
-{"category":"...","confidence":0.0-1.0,"purchase_intent":true|false,"praise_reply":"..."|null}`
+{"category":"...","confidence":0.0-1.0,"purchase_intent":true|false,"own_booking_issue":true|false,"praise_reply":"..."|null}`
 
 function buildUserPrompt(commentText: string): string {
   return `Comment: """${commentText.slice(0, 800)}"""\n\nReturn the JSON object.`
@@ -99,6 +116,7 @@ function parseClassification(raw: string): LlmClassification | null {
       confidence: typeof obj.confidence === 'number' ? obj.confidence : 0.5,
       purchase_intent: obj.purchase_intent === true,
       praise_reply: typeof obj.praise_reply === 'string' ? obj.praise_reply : null,
+      own_booking_issue: typeof obj.own_booking_issue === 'boolean' ? obj.own_booking_issue : null,
     }
   } catch {
     return null
@@ -147,29 +165,39 @@ export async function classifyComment(
 
 /** Map an LLM classification to a guardrailed reply decision. Pure + testable. */
 export function decideByCategory(llm: LlmClassification, ctx: ReplyContext, seed = 0): CommentDecision {
+  const ownBookingIssue = typeof llm.own_booking_issue === 'boolean' ? llm.own_booking_issue : null
+  return { ...replyFor(llm, ctx, seed), ownBookingIssue }
+}
+
+/** The thank-you for genuine praise: the model's draft if it is safe and confident, else a template. */
+function praiseReply(llm: LlmClassification, ctx: ReplyContext, seed: number): CommentDecision {
+  const draft = llm.praise_reply?.trim()
+  const flags = draft ? detectUnverifiableClaims(draft) : []
+  // Use the LLM draft only if it's confident AND clears the strict praise gate.
+  const clean = !!draft
+    && llm.confidence >= PRAISE_CONFIDENCE_THRESHOLD
+    && isPraiseReplySafe(draft)
+  return {
+    category: 'praise',
+    confidence: llm.confidence,
+    publicReply: clean ? draft! : safePraiseReply(ctx, seed),
+    publicReplyAfterDm: null,
+    // Purchase intent in a praise comment: no automatic "an advisor will contact
+    // you" DM (nobody would be assigned to follow up). Keep the thank-you and
+    // put the comment in the human queue so a person makes the promise.
+    privateReply: null,
+    shouldHide: false,
+    needsHuman: !!llm.purchase_intent,
+    guardrailFlags: flags,
+    replySource: clean ? 'llm' : 'fallback',
+  }
+}
+
+/** The category's reply templates. Unchanged by the auto-answer modes. */
+function replyFor(llm: LlmClassification, ctx: ReplyContext, seed: number): CommentDecision {
   switch (llm.category) {
-    case 'praise': {
-      const draft = llm.praise_reply?.trim()
-      const flags = draft ? detectUnverifiableClaims(draft) : []
-      // Use the LLM draft only if it's confident AND clears the strict praise gate.
-      const clean = !!draft
-        && llm.confidence >= PRAISE_CONFIDENCE_THRESHOLD
-        && isPraiseReplySafe(draft)
-      return {
-        category: 'praise',
-        confidence: llm.confidence,
-        publicReply: clean ? draft! : safePraiseReply(ctx, seed),
-        publicReplyAfterDm: null,
-        // Purchase intent in a praise comment: no automatic "an advisor will contact
-        // you" DM (nobody would be assigned to follow up). Keep the thank-you and
-        // put the comment in the human queue so a person makes the promise.
-        privateReply: null,
-        shouldHide: false,
-        needsHuman: !!llm.purchase_intent,
-        guardrailFlags: flags,
-        replySource: clean ? 'llm' : 'fallback',
-      }
-    }
+    case 'praise':
+      return praiseReply(llm, ctx, seed)
     case 'question':
       return {
         category: 'question', confidence: llm.confidence,

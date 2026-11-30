@@ -139,12 +139,36 @@ function durationAgrees(haystack: string, tour: PublishedTourFact): boolean {
 // Step 2: facts the model may use
 // ---------------------------------------------------------------------------
 
-const MONEY_SHAPE = /[$€£¥%]|\b(?:NZD|AUD|USD|CNY|RMB|NZ|AU)\s*\d|\b(?:NZD|AUD|USD|CNY|RMB)\b/i
-/** Price talk without a currency sign: "2,699 per person", "supplement 800", "half price", "two thousand". */
-const PRICE_WORDS = /\b(?:dollars?|bucks|cents?|price[sd]?|pricing|cost(?:s|ing)?|fares?\s+from|per\s+person|pp|p\.p\.|supplements?|surcharges?|discount(?:s|ed)?|deposit|payment|cheap(?:er|est)?|expensive|half\s+price|free\s+of\s+charge|refund(?:s|able)?|\d\s*k)\b/i
+/**
+ * A currency sign or code, in either order around a number ("NZD 900", "900 NZ"),
+ * or a Chinese money / offer word (元 / 费 / 价 / 折 / 特惠 / 早鸟; 折 covers 打折).
+ */
+const MONEY_SHAPE = /[$€£¥%元费价折]|特惠|早鸟|\b(?:NZD|AUD|USD|CNY|RMB|NZ|AU)\s*\d|\d\s*(?:NZD?|AUD?)\b|\b(?:NZD|AUD|USD|CNY|RMB)\b/i
+/**
+ * Price talk without a currency sign: "2,699 per person", "supplement 800",
+ * "half price", "twin share".
+ * Wide on price words, but not on words that are ordinary inclusion facts
+ * ("fees", "tips", "extra"): a line wrongly taken for money is left out of a
+ * reply, while money that slips through is said in public under the client's
+ * name. Spelled-out amounts are matched by SPELLED_AMOUNT below.
+ */
+const PRICE_WORDS = /\b(?:dollars?|bucks|cents?|euros?|pounds?|yuan|price[sd]?|pricing|cost(?:s|ing)?|fares?\s+from|per\s+person|pp|p\.p\.|twin\s+share|supplements?|surcharges?|discount(?:s|ed)?|deposit|payment|cheap(?:er|est)?|expensive|half\s+price|free\s+of\s+charge|refund(?:s|able)?|\d\s*k)\b/i
 
-function talksMoney(text: string): boolean {
-  return MONEY_SHAPE.test(text) || PRICE_WORDS.test(text)
+/**
+ * An amount written out: "two thousand", "a hundred", "three grand", "15 hundred".
+ * The bare words are NOT money talk: "Grand Canyon", "Thousand Buddha Caves" and
+ * "thousand-year-old" are itinerary facts customers ask about. Words such as
+ * "fees", "tips" or "extra" are not here either ("Entrance fees" is the most
+ * common inclusion line): an amount needs a number, and any Included / Not
+ * included / Highlight line with a digit is kept out of public replies by
+ * privateOnlyLine in comment-auto-answer.ts.
+ */
+const SPELLED_AMOUNT = /\b(?:(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|couple\s+of|few|several|\d[\d.,]*)\s+(?:hundred|thousand|grand)|a\s+(?:hundred|thousand)(?![-\s]year))\b/i
+
+/** Full-width signs and digits ("￥2999", "＄2999") are folded to their plain form first. */
+export function talksMoney(text: string): boolean {
+  const plain = text.normalize('NFKC')
+  return MONEY_SHAPE.test(plain) || PRICE_WORDS.test(plain) || SPELLED_AMOUNT.test(plain)
 }
 
 /**
@@ -216,18 +240,18 @@ const FACT_GROUPS: ReadonlyArray<{ prefix: string; lead: string }> = [
   { prefix: 'Highlight: ', lead: 'Highlights include: ' },
 ]
 
-function safeFirstName(name: string | undefined): string | null {
+export function safeFirstName(name: string | undefined): string | null {
   if (!name) return null
   const clean = name.trim()
   return /^[\p{L}][\p{L}'-]{0,29}$/u.test(clean) ? clean : null
 }
 
 /**
- * The reply, built only from the picked fact lines, word for word. Lines are
- * grouped under a fixed lead ("Included in this tour: …") so the label a fact
- * carries in the catalog can never be flipped.
+ * The answer sentences alone (no greeting): the picked fact lines, word for
+ * word, grouped under a fixed lead. Shared by the public reply and the private
+ * message so both say exactly the same thing.
  */
-export function composeReply(pickedLines: readonly string[], authorFirstName: string | undefined): string {
+export function answerSentences(pickedLines: readonly string[]): string[] {
   const sentences: string[] = []
   for (const group of FACT_GROUPS) {
     const values = pickedLines
@@ -236,6 +260,16 @@ export function composeReply(pickedLines: readonly string[], authorFirstName: st
       .filter((v) => v.length > 0)
     if (values.length > 0) sentences.push(`${group.lead}${values.join('; ')}.`)
   }
+  return sentences
+}
+
+/**
+ * The reply, built only from the picked fact lines, word for word. Lines are
+ * grouped under a fixed lead ("Included in this tour: …") so the label a fact
+ * carries in the catalog can never be flipped.
+ */
+export function composeReply(pickedLines: readonly string[], authorFirstName: string | undefined): string {
+  const sentences = answerSentences(pickedLines)
   if (sentences.length === 0) return ''
   const name = safeFirstName(authorFirstName)
   return `${name ? `Hi ${name}, thanks for asking. ` : 'Thanks for asking. '}${sentences.join(' ')}`
