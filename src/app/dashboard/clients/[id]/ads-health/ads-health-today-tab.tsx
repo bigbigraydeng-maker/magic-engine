@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import type { AdsPlaybook } from '@/lib/ads-strategy/playbooks'
 import type { AdsScorecard } from '@/lib/ads-strategy/portfolio/scorecard'
@@ -8,7 +8,7 @@ import type { ClientGrowthView } from '@/lib/ads-strategy/agents/growth-client-v
 import { CORE_METRIC_NOUN } from '@/lib/ads-strategy/rules/core-metric'
 import { summarizeResultsByType, type ResultSummary } from '@/lib/ads-strategy/portfolio/result-summary'
 import type { LiveTodayView } from '@/lib/ads-strategy/heartbeat/live-view'
-import { HeldCards } from '@/components/confirmation-card/HeldCards'
+import { HeldCards, type CardFocus } from '@/components/confirmation-card/HeldCards'
 import { AdsExecutionReviewPanel } from '../_components/AdsExecutionReviewPanel'
 import { MeButton, MePill, MeStatCard, MeTable } from '@/components/ui/me-primitives'
 import AdsNextStepCard from './ads-next-step-card'
@@ -91,24 +91,6 @@ function useTodaySpend(clientId: string) {
   return { spendToday, capMajor, currency }
 }
 
-function useConfirmCardCount(clientId: string, refreshKey: number) {
-  const [count, setCount] = useState(0)
-  useEffect(() => {
-    let alive = true
-    void fetch(`/api/clients/${encodeURIComponent(clientId)}/confirmation-cards`, { cache: 'no-store' })
-      .then(r => (r.ok ? r.json() : null))
-      .then(body => {
-        if (!alive) return
-        const cards = body && typeof body === 'object' && Array.isArray((body as { cards?: unknown }).cards)
-          ? (body as { cards: unknown[] }).cards.length : 0
-        setCount(cards)
-      })
-      .catch(() => { if (alive) setCount(0) })
-    return () => { alive = false }
-  }, [clientId, refreshKey])
-  return count
-}
-
 function statusCopy(rows: readonly { verdict: Verdict }[]) {
   const live = rows.filter(c => c.verdict !== 'paused')
   const alert = live.filter(c => c.verdict === 'alert').length
@@ -169,7 +151,13 @@ export function AdsHealthTodayTab(props: TodayTabProps) {
   } = props
   const week = weekTotals(campaigns)
   const today = useTodaySpend(clientId)
-  const confirmCardCount = useConfirmCardCount(clientId, refreshKey)
+  // 只数还等人点的卡；点完的、过期的不算。数字由下面那份卡列表报上来，点完就跟着变。
+  const [confirmCardCount, setConfirmCardCount] = useState(0)
+  const [cardFocus, setCardFocus] = useState<CardFocus | null>(null)
+  const goConfirm = useCallback((runId: string | null) => {
+    setCardFocus(prev => ({ runId, nonce: (prev?.nonce ?? 0) + 1 }))
+    document.getElementById('confirmation-cards')?.scrollIntoView?.({ behavior: 'smooth' })
+  }, [])
   const status = statusCopy(liveCampaigns)
   const pace = growth?.goal_pace ?? null
   const typed: ResultSummary | null = scorecard && !('error' in scorecard) ? summarizeResultsByType(scorecard.units) : null
@@ -236,7 +224,7 @@ export function AdsHealthTodayTab(props: TodayTabProps) {
           <Link href={`/dashboard/clients/${clientId}/confirmation-cards`} className="text-sm text-me-ochre hover:text-me-charcoal">去确认卡页面看全部 →</Link>
         </div>
         <p className="mt-1 text-xs text-me-charcoal/55">在你点确认之前，预算和投放都不会改。</p>
-        <HeldCards clientId={clientId} refreshKey={refreshKey} hideWhenEmpty />
+        <HeldCards clientId={clientId} refreshKey={refreshKey + (cardFocus?.nonce ?? 0)} hideWhenEmpty focus={cardFocus} onWaitingCount={setConfirmCardCount} />
       </section>
 
       <section className="mb-6">
@@ -315,7 +303,7 @@ export function AdsHealthTodayTab(props: TodayTabProps) {
           <Accordion title="广告成绩单（内部看）" defaultOpen>
             {growth && !('viewer' in growth) ? (
               <>
-                <ScorecardSection scorecard={growth.payload?.scorecard} clientId={clientId} />
+                <ScorecardSection scorecard={growth.payload?.scorecard} clientId={clientId} onGoConfirm={goConfirm} />
                 {growth.payload?.scorecard && !('error' in growth.payload.scorecard) && (
                   <QualifiedPanel block={growth.payload.scorecard.qualified} />
                 )}

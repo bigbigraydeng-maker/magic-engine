@@ -1,181 +1,58 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   GO_LIVE_CONFIRM_HREF,
   GO_LIVE_CONFIRM_LABEL,
   pausedDraftClickUrl,
 } from '@/lib/ads-strategy/paused-draft-copy'
-import type { AddCreativeCardDetail } from '@/lib/ads-creative-card/display'
-import type { VideoUploadCardDetail } from '@/lib/ads-strategy/video-upload-card'
 import type { CardStatus } from '@/lib/confirmation-card/view'
 import { ConfirmationCard } from './ConfirmationCard'
-import { STATUS_CHIP_LABEL, addCreativeChipClass, isMutedStatus, visibleStatusChip } from './card-display'
+import { FILTER_LABEL, addCreativeChipClass, budgetOutcomeClass, isMutedStatus, visibleStatusChip } from './card-display'
+import { readList, type CardPayload } from './card-payload'
+import { readMessage, useCardDecisions, type CardDecision } from './use-card-decisions'
 
-export interface CardPayload {
-  readonly runId: string
-  readonly expectedDecisionId: string
-  readonly fingerprint: string
-  readonly what: string
-  readonly account: string
-  readonly amount: string
-  readonly date: string
-  readonly scope: string
-  readonly expiresLabel: string
-  readonly statusLine: string
-  readonly status: CardStatus
-  readonly confirmEnabled: boolean
-  readonly declineEnabled: boolean
-  readonly blockedReason: string | null
-  readonly addCreativeDetail?: AddCreativeCardDetail | null
-  readonly addCreativeStatusChip?: string | null
-  readonly videoUploadDetail?: VideoUploadCardDetail | null
+export { toCardPayload, type CardPayload } from './card-payload'
+
+/** Ask the list to bring the person to one card. A new nonce means a new request. */
+export interface CardFocus {
+  readonly runId: string | null
+  readonly nonce: number
 }
 
-function text(value: unknown): string | null {
-  return typeof value === 'string' && value.trim() ? value : null
+const LIST_UNREADABLE = '确认卡读不出来。请刷新页面。'
+const WORKING_POLL_MS = 3_000
+const WORKING_POLL_MAX = 20
+
+function cardElementId(runId: string): string {
+  return `confirmation-card-${runId}`
 }
 
-function readVideoUploadDetail(value: unknown): VideoUploadCardDetail | null {
-  if (!value || typeof value !== 'object') return null
-  const row = value as Record<string, unknown>
-  if (typeof row.videoUrl !== 'string' || !row.videoUrl.startsWith('https://')) return null
-  return { videoUrl: row.videoUrl, title: text(row.title) }
+const NOTE_CLASS: Record<'error' | 'unsure', string> = {
+  error: 'bg-red-50 text-red-800',
+  unsure: 'bg-amber-100 text-amber-900',
 }
 
-function readAddCreativeDetail(value: unknown): AddCreativeCardDetail | null {
-  if (!value || typeof value !== 'object') return null
-  const row = value as Record<string, unknown>
-  const adName = text(row.adName)
-  const headline = text(row.headline)
-  const primaryText = text(row.primaryText)
-  const ctaLabel = text(row.ctaLabel)
-  const adSetLabel = text(row.adSetLabel)
-  const newAdStatusLabel = text(row.newAdStatusLabel)
-  const confirmSentence = text(row.confirmSentence)
-  const imageFilename = text(row.imageFilename)
-  if (!adName || !headline || !primaryText || !ctaLabel || !adSetLabel || !newAdStatusLabel || !confirmSentence || !imageFilename) {
-    return null
-  }
-  const imageUrl = typeof row.imageUrl === 'string' && row.imageUrl.startsWith('https://') ? row.imageUrl : null
-  return {
-    imageUrl,
-    imageFilename,
-    adName,
-    headline,
-    primaryText,
-    ctaLabel,
-    adSetLabel,
-    newAdStatusLabel,
-    confirmSentence,
-  }
-}
-
-function readStatus(value: unknown): CardStatus {
-  if (value === 'waiting' || value === 'confirmed' || value === 'declined' || value === 'expired' || value === 'voided') {
-    return value
-  }
-  return 'waiting'
-}
-
-export function toCardPayload(value: unknown): CardPayload | null {
-  if (!value || typeof value !== 'object') return null
-  const row = value as Record<string, unknown>
-  const what = text(row.what)
-  const account = text(row.account)
-  const amount = text(row.amount)
-  const date = text(row.date)
-  const scope = text(row.scope)
-  const expiresLabel = text(row.expiresLabel)
-  const statusLine = text(row.statusLine)
-  const runId = text(row.runId)
-  const expectedDecisionId = text(row.expectedDecisionId)
-  const fingerprint = text(row.fingerprint)
-  if (!what || !account || !amount || !date || !scope || !expiresLabel || !statusLine) return null
-  if (!runId || !expectedDecisionId || !fingerprint) return null
-  if (typeof row.confirmEnabled !== 'boolean' || typeof row.declineEnabled !== 'boolean') return null
-  if (row.blockedReason !== null && typeof row.blockedReason !== 'string') return null
-  return {
-    runId,
-    expectedDecisionId,
-    fingerprint,
-    what,
-    account,
-    amount,
-    date,
-    scope,
-    expiresLabel,
-    statusLine,
-    status: readStatus(row.status),
-    confirmEnabled: row.confirmEnabled,
-    declineEnabled: row.declineEnabled,
-    blockedReason: row.blockedReason,
-    addCreativeDetail: readAddCreativeDetail(row.addCreativeDetail),
-    addCreativeStatusChip: text(row.addCreativeStatusChip),
-    videoUploadDetail: readVideoUploadDetail(row.videoUploadDetail),
-  }
-}
-
-function readList(value: unknown): CardPayload[] {
-  if (!value || typeof value !== 'object' || !('cards' in value)) return []
-  const cards = (value as { cards: unknown }).cards
-  if (!Array.isArray(cards)) return []
-  return cards.map(toCardPayload).filter((card): card is CardPayload => card !== null)
-}
-
-async function readMessage(res: Response): Promise<string> {
-  const body: unknown = await res.json().catch(() => null)
-  if (body && typeof body === 'object' && 'error' in body) {
-    const message = (body as { error: unknown }).error
-    if (typeof message === 'string' && message.trim()) return message
-  }
-  return '没有点成。请刷新后再看。'
-}
-
-async function postDecision(
-  clientId: string,
-  view: CardPayload,
-  resolution: 'confirm' | 'decline',
-): Promise<CardPayload | string> {
-  const res = await fetch(pausedDraftClickUrl(clientId, view.runId, view.what), {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      resolution,
-      expectedDecisionId: view.expectedDecisionId,
-      fingerprint: view.fingerprint,
-    }),
-  })
-  if (!res.ok) return readMessage(res)
-  return toCardPayload(await res.json().catch(() => null)) ?? view
-}
-
-function CardRow({ clientId, card }: { clientId: string; card: CardPayload }) {
-  const [view, setView] = useState(card)
-  const [note, setNote] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
-  const clickUrl = pausedDraftClickUrl(clientId, view.runId, view.what)
-  const goLive = clickUrl === GO_LIVE_CONFIRM_HREF
-
-  async function send(resolution: 'confirm' | 'decline') {
-    if (goLive) return
-    setBusy(true)
-    setNote(null)
-    const result = await postDecision(clientId, view, resolution)
-    if (typeof result === 'string') setNote(result)
-    else {
-      setView({
-        ...result,
-        addCreativeDetail: result.addCreativeDetail ?? view.addCreativeDetail,
-        addCreativeStatusChip: result.addCreativeStatusChip ?? view.addCreativeStatusChip,
-        videoUploadDetail: result.videoUploadDetail ?? view.videoUploadDetail,
-      })
-    }
-    setBusy(false)
-  }
+function CardRow({
+  clientId,
+  card,
+  decision,
+  highlight,
+  onSend,
+}: {
+  clientId: string
+  card: CardPayload
+  decision: CardDecision | undefined
+  highlight: boolean
+  onSend: (card: CardPayload, resolution: 'confirm' | 'decline') => void
+}) {
+  // What the list says wins once it carries a result; until then, what the click returned.
+  const view = card.budgetOutcome ? card : decision?.answered ?? card
+  const goLive = pausedDraftClickUrl(clientId, view.runId, view.what) === GO_LIVE_CONFIRM_HREF
+  const note = decision?.note ?? null
 
   return (
-    <div className="mt-4">
+    <div className="mt-4 scroll-mt-24" id={cardElementId(card.runId)}>
       <ConfirmationCard
         what={view.what}
         account={view.account}
@@ -188,17 +65,23 @@ function CardRow({ clientId, card }: { clientId: string; card: CardPayload }) {
         confirmEnabled={goLive ? false : view.confirmEnabled}
         declineEnabled={goLive ? false : view.declineEnabled}
         blockedReason={view.blockedReason}
-        busy={busy}
+        pending={decision?.pending ?? null}
+        budgetOutcome={view.budgetOutcome}
+        highlight={highlight}
         muted={isMutedStatus(view.status)}
         goLiveHref={goLive ? GO_LIVE_CONFIRM_HREF : undefined}
         goLiveLabel={goLive ? GO_LIVE_CONFIRM_LABEL : undefined}
         addCreativeDetail={view.addCreativeDetail}
         addCreativeStatusChip={view.addCreativeStatusChip}
         videoUploadDetail={view.videoUploadDetail}
-        onConfirm={() => { void send('confirm') }}
-        onDecline={() => { void send('decline') }}
+        onConfirm={() => { if (!goLive) onSend(view, 'confirm') }}
+        onDecline={() => { if (!goLive) onSend(view, 'decline') }}
       />
-      {note ? <p className="mt-2 text-base text-red-700">{note}</p> : null}
+      {note ? (
+        <p role={note.tone === 'error' ? 'alert' : 'status'} className={`mt-2 rounded-xl px-4 py-3 text-base ${NOTE_CLASS[note.tone]}`}>
+          {note.text}
+        </p>
+      ) : null}
     </div>
   )
 }
@@ -232,7 +115,9 @@ function StatusChip({
 
 function RecentRow({ card }: { card: CardPayload }) {
   const chip = visibleStatusChip(card)
-  const chipClass = card.addCreativeStatusChip
+  const chipClass = card.budgetOutcome
+    ? budgetOutcomeClass(card.budgetOutcome.state)
+    : card.addCreativeStatusChip
     ? addCreativeChipClass(card.addCreativeStatusChip)
     : card.status === 'confirmed'
       ? 'bg-sky-100 text-sky-900'
@@ -251,36 +136,79 @@ function RecentRow({ card }: { card: CardPayload }) {
 
 const FILTER_STATUSES: CardStatus[] = ['waiting', 'confirmed', 'declined', 'expired', 'voided']
 
+function useCardList(clientId: string, refreshKey: number) {
+  const [cards, setCards] = useState<CardPayload[] | null>(null)
+  const [problem, setProblem] = useState<string | null>(null)
+  const seq = useRef(0)
+  const alive = useRef(true)
+
+  useEffect(() => {
+    alive.current = true
+    return () => { alive.current = false }
+  }, [])
+
+  useEffect(() => { setCards(null) }, [clientId])
+
+  const reload = useCallback(async (): Promise<CardPayload[] | null> => {
+    const mine = ++seq.current
+    const answer = await fetchCards(clientId)
+    if (!alive.current || mine !== seq.current) return answer.cards
+    setProblem(answer.problem)
+    if (answer.cards) setCards(answer.cards)
+    return answer.cards
+  }, [clientId])
+
+  useEffect(() => { void reload() }, [reload, refreshKey])
+
+  return { cards, problem, reload }
+}
+
+async function fetchCards(clientId: string): Promise<{ cards: CardPayload[] | null; problem: string | null }> {
+  try {
+    const res = await fetch(`/api/clients/${encodeURIComponent(clientId)}/confirmation-cards`, { cache: 'no-store' })
+    if (!res.ok) return { cards: null, problem: await readMessage(res, LIST_UNREADABLE) }
+    const cards = readList(await res.json().catch(() => null))
+    return { cards, problem: cards ? null : LIST_UNREADABLE }
+  } catch {
+    return { cards: null, problem: LIST_UNREADABLE }
+  }
+}
+
+/** A card opened mid-write (say, after a page refresh) keeps asking until the result is in. */
+function useWorkingPoll(cards: CardPayload[] | null, reload: () => Promise<CardPayload[] | null>) {
+  const working = cards?.some((c) => c.budgetOutcome?.state === 'working') ?? false
+  useEffect(() => {
+    if (!working) return
+    let tries = 0
+    const timer = setInterval(() => {
+      tries += 1
+      if (tries >= WORKING_POLL_MAX) clearInterval(timer)
+      void reload()
+    }, WORKING_POLL_MS)
+    return () => clearInterval(timer)
+  }, [working, reload])
+}
+
 export function HeldCards({
   clientId,
   refreshKey = 0,
   hideWhenEmpty = false,
+  focus = null,
+  onWaitingCount,
 }: {
   clientId: string
   refreshKey?: number
   hideWhenEmpty?: boolean
+  focus?: CardFocus | null
+  onWaitingCount?: (count: number) => void
 }) {
-  const [cards, setCards] = useState<CardPayload[] | null>(null)
-  const [problem, setProblem] = useState<string | null>(null)
+  const { cards, problem, reload } = useCardList(clientId, refreshKey)
+  const { decisions, send } = useCardDecisions(clientId, reload)
   const [filter, setFilter] = useState<CardStatus>('waiting')
+  const filteredFor = useRef(0)
+  const scrolledFor = useRef(0)
 
-  useEffect(() => {
-    let alive = true
-    void (async () => {
-      const res = await fetch(`/api/clients/${encodeURIComponent(clientId)}/confirmation-cards`, {
-        cache: 'no-store',
-      })
-      if (!alive) return
-      if (!res.ok) {
-        setProblem(await readMessage(res))
-        setCards([])
-        return
-      }
-      setProblem(null)
-      setCards(readList(await res.json().catch(() => null)))
-    })()
-    return () => { alive = false }
-  }, [clientId, refreshKey])
+  useWorkingPoll(cards, reload)
 
   const counts = useMemo(() => {
     const tally: Record<CardStatus, number> = {
@@ -298,20 +226,56 @@ export function HeldCards({
 
   const primaryCards = useMemo(() => {
     if (!cards) return []
-    return cards.filter((c) => c.status === filter)
-  }, [cards, filter])
+    // A card clicked on this page stays where it is, so its result is seen where it was clicked.
+    return cards.filter((c) => c.status === filter || (filter === 'waiting' && decisions[c.runId]))
+  }, [cards, filter, decisions])
 
   const deadCards = useMemo(() => {
     if (!cards || filter !== 'waiting') return []
-    return cards.filter((c) => c.status === 'expired' || c.status === 'voided')
-  }, [cards, filter])
+    return cards.filter((c) => (c.status === 'expired' || c.status === 'voided') && !decisions[c.runId])
+  }, [cards, filter, decisions])
 
   const recentCards = useMemo(() => {
     if (!cards) return []
-    return cards.filter((c) => c.status === 'confirmed' || c.status === 'declined').slice(0, 8)
-  }, [cards])
+    return cards
+      .filter((c) => c.status === 'confirmed' || c.status === 'declined')
+      .filter((c) => filter !== 'waiting' || !decisions[c.runId])
+      .slice(0, 8)
+  }, [cards, filter, decisions])
 
-  if (problem) return <p className="mt-6 text-base text-red-700">{problem}</p>
+  useEffect(() => {
+    if (cards) onWaitingCount?.(counts.waiting)
+  }, [cards, counts.waiting, onWaitingCount])
+
+  useEffect(() => {
+    if (!focus?.runId || !cards || filteredFor.current === focus.nonce) return
+    const target = cards.find((c) => c.runId === focus.runId)
+    if (!target) return
+    filteredFor.current = focus.nonce
+    setFilter(target.status === 'confirmed' || target.status === 'declined' ? target.status : 'waiting')
+  }, [cards, focus])
+
+  // Runs after the card is really on the page, whichever filter it needed.
+  const focusId = focus?.runId ?? null
+  const focusShown = focusId !== null && [...primaryCards, ...deadCards].some((c) => c.runId === focusId)
+  useEffect(() => {
+    if (!focusShown || !focusId || !focus || scrolledFor.current === focus.nonce) return
+    scrolledFor.current = focus.nonce
+    document.getElementById(cardElementId(focusId))?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+  }, [focusShown, focusId, focus])
+
+  const renderRow = (card: CardPayload) => (
+    <CardRow
+      key={card.runId}
+      clientId={clientId}
+      card={card}
+      decision={decisions[card.runId]}
+      highlight={card.runId === focusId && card.status === 'waiting'}
+      onSend={send}
+    />
+  )
+
+  if (problem && !cards) return <p className="mt-6 text-base text-red-700">{problem}</p>
   if (!cards || cards.length === 0) {
     if (hideWhenEmpty) return null
     if (!cards) return <p className="mt-6 text-base text-me-charcoal/70">正在读取确认卡。</p>
@@ -320,6 +284,7 @@ export function HeldCards({
 
   return (
     <div className="mt-6">
+      {problem ? <p className="mb-3 text-base text-red-700">{problem}</p> : null}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-me-charcoal/70">
           待确认 {counts.waiting} 张 · 已处理 {processedCount} 张
@@ -330,7 +295,7 @@ export function HeldCards({
         {FILTER_STATUSES.map((status) => (
           <StatusChip
             key={status}
-            label={STATUS_CHIP_LABEL[status]}
+            label={FILTER_LABEL[status]}
             count={counts[status]}
             active={filter === status}
             onClick={() => setFilter(status)}
@@ -342,14 +307,14 @@ export function HeldCards({
         {primaryCards.length === 0 ? (
           <p className="text-sm text-me-charcoal/60">这一类现在没有卡。</p>
         ) : (
-          primaryCards.map((card) => <CardRow key={card.runId} clientId={clientId} card={card} />)
+          primaryCards.map(renderRow)
         )}
       </div>
 
       {deadCards.length > 0 ? (
         <section className="mt-10">
           <h2 className="text-sm font-bold text-me-charcoal/70">过期和作废的卡</h2>
-          {deadCards.map((card) => <CardRow key={card.runId} clientId={clientId} card={card} />)}
+          {deadCards.map(renderRow)}
         </section>
       ) : null}
 

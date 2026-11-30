@@ -1,3 +1,4 @@
+import type { BudgetCardOutcome, BudgetOutcomeState } from '@/lib/action-submission/budget-outcome'
 import type { CardStatus } from '@/lib/confirmation-card/view'
 
 export const STATUS_CHIP_LABEL: Record<CardStatus, string> = {
@@ -45,9 +46,27 @@ export function addCreativeChipClass(chip: string): string {
   return 'bg-sky-100 text-sky-900'
 }
 
+/** Filter buttons count cards; whether each one is done is written on the card itself. */
+export const FILTER_LABEL: Record<CardStatus, string> = { ...STATUS_CHIP_LABEL, confirmed: '已确认' }
+
+export const BUDGET_OUTCOME_CHIP: Record<BudgetOutcomeState, string> = {
+  done: '已改好',
+  failed: '没有确认改成',
+  working: '正在改',
+  unknown: '还不能确定',
+}
+
+export function budgetOutcomeClass(state: BudgetOutcomeState): string {
+  if (state === 'done') return 'bg-emerald-100 text-emerald-900'
+  if (state === 'failed') return 'bg-red-100 text-red-900'
+  return 'bg-amber-100 text-amber-900'
+}
+
 export function visibleStatusChip(card: {
   status: CardStatus
   addCreativeStatusChip?: string | null
+  budgetOutcome?: BudgetCardOutcome | null
 }): string {
+  if (card.budgetOutcome) return BUDGET_OUTCOME_CHIP[card.budgetOutcome.state]
   return card.addCreativeStatusChip?.trim() || STATUS_CHIP_LABEL[card.status]
 }

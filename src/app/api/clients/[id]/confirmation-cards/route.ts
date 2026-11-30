@@ -12,6 +12,7 @@ import {
 import { parseIssueBody, publicError } from '@/lib/confirmation-card/http'
 import { addCreativeListExtrasByRunId } from '@/lib/ads-creative-card/hold-display'
 import { pausedDraftResultLines } from '@/lib/ads-strategy/paused-draft-submit'
+import { budgetOutcomes, type BudgetCardOutcome } from '@/lib/action-submission/budget-outcome'
 import { videoUploadDetailsByRunId, type VideoUploadCardDetail } from '@/lib/ads-strategy/video-upload-card'
 import type { AddCreativeCardDetail } from '@/lib/ads-creative-card/display'
 import type { ConfirmationCardView } from '@/lib/confirmation-card'
@@ -20,6 +21,7 @@ type ShownCard = ConfirmationCardView & {
   addCreativeDetail?: AddCreativeCardDetail
   addCreativeStatusChip?: string
   videoUploadDetail?: VideoUploadCardDetail
+  budgetOutcome?: BudgetCardOutcome
 }
 
 function clickerOf(req: Request, email: string, role: 'admin' | 'client-viewer', allowedClientId: string | null, clientId: string) {
@@ -46,10 +48,11 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   try {
     const kernel = createKernel(supabaseAdmin)
     const cards = await listConfirmationCards(kernel, params.id, clicker)
-    const [draftLines, creativeExtras, videoDetails] = await Promise.all([
+    const [draftLines, creativeExtras, videoDetails, outcomes] = await Promise.all([
       pausedDraftResultLines(kernel.supabase, params.id),
       addCreativeListExtrasByRunId(kernel.supabase, params.id),
       videoUploadDetailsByRunId(kernel.supabase, params.id),
+      budgetOutcomes(kernel.supabase, params.id, cards),
     ])
     const shown = cards.map((card) => {
       const extra = creativeExtras.get(card.runId)
@@ -67,6 +70,8 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
           }
         }
       }
+      const outcome = outcomes.get(card.runId)
+      if (outcome) merged = { ...merged, budgetOutcome: outcome, statusLine: outcome.line }
       return merged
     })
     return NextResponse.json({ cards: shown })
