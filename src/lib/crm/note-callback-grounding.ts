@@ -171,9 +171,25 @@ export interface CallbackGroundingContext {
   timeZone: string
 }
 
+const CALL_AFTER_HOLIDAY =
+  /\b(?:call|phone|ring|contact|follow(?:\s*up)?|back)\b[^.;\n]{0,30}\bafter\s+(?:christmas|xmas|new\s*year)|(?:圣诞节?|元旦|过年)(?:之)?后[^。\n]{0,8}(?:联系|回电|打)/i
+
+/**
+ * 原话说「圣诞 / 新年后再打」，排出来的回电却在这之前：这个时间不可信
+ * （CTS 2026-11-23 Wayne：「明天住院，圣诞后再打」被排成第二天）。
+ */
+export function callbackBeforeStatedHoliday(note: string, callbackIso: string, notedAt: Date, timeZone: string): boolean {
+  if (!CALL_AFTER_HOLIDAY.test(note)) return false
+  const at = new Date(callbackIso)
+  if (Number.isNaN(at.getTime()) || Number.isNaN(notedAt.getTime())) return false
+  const noted = localCalendarDate(notedAt, timeZone)
+  const cb = localCalendarDate(at, timeZone)
+  return dayNumber(cb) <= dayNumber({ y: noted.y, m: 12, d: 25 })
+}
+
 /** AI 读出的回电时刻是否站得住；站不住就置空，只有一个说法对不上时改成原话那一天。 */
 export function groundCallbackAt(note: string, aiCallback: string | null, ctx: CallbackGroundingContext): string | null {
-  if (!aiCallback) return null
+  if (!aiCallback || callbackBeforeStatedHoliday(note, aiCallback, ctx.now, ctx.timeZone)) return null
   const ai = new Date(aiCallback)
   if (Number.isNaN(ai.getTime())) return null
   const today = localCalendarDate(ctx.now, ctx.timeZone)
