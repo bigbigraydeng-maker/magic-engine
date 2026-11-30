@@ -48,7 +48,7 @@ export function AdsEarlyWarningPanel({ clientId }: { clientId: string }) {
       const json = (await res.json()) as { config?: { adsEarlyWarning?: Settings }; error?: string }
       if (!res.ok) throw new Error(json.error ?? '加载失败')
       const settings = json.config?.adsEarlyWarning
-      if (!settings) throw new Error('加载失败')
+      if (!settings) throw new Error('这一项只有 ME 的人能看和改')
       setDraft(toDraft(settings))
     } catch (e) {
       setErr(e instanceof Error ? e.message : '加载失败')

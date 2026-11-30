@@ -37,7 +37,8 @@ async function listFdePortalRecipients(sb: SupabaseClient, clientId: string): Pr
     .select('id, email, access_type')
     .eq('client_id', clientId)
     .in('access_type', ['fde', 'both'])
-  if (error) return []
+  // An unread list is not an empty list: fail the round so it shows, instead of 'nobody to tell'.
+  if (error) throw new Error(error.message)
   const out: FdePortalRecipient[] = []
   const seen = new Set<string>()
   for (const row of (data ?? []) as Array<{ id?: string; email?: string | null }>) {

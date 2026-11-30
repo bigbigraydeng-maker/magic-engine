@@ -45,8 +45,8 @@ export interface LeadsConfig {
   ownPhoneNumbers: string[]
   /** 网站表单每来一条新客资，best-effort 邮件通知的收件人清单。 */
   notifyEmails: string[]
-  /** 广告当天变差的提醒。 */
-  adsEarlyWarning: EarlyWarningSettings
+  /** 广告当天变差的提醒。只有 ME 内部的人看得到、改得了：收提醒的是 ME，客户不该能关掉它。 */
+  adsEarlyWarning?: EarlyWarningSettings
   /**
    * Meta 广告线索往哪个 Mailchimp 名单里送。空 = 不送（出口关闭）。
    *
@@ -57,7 +57,7 @@ export interface LeadsConfig {
   mailchimpAudienceId?: string
 }
 
-function readConfig(raw: unknown): LeadsConfig {
+function readConfig(raw: unknown, internal: boolean): LeadsConfig {
   const o = (raw ?? {}) as Record<string, unknown>
   const rules = readDomainRules(o)
   const notifyEmails = Array.isArray(o.notify_emails)
@@ -70,7 +70,7 @@ function readConfig(raw: unknown): LeadsConfig {
     tradeDomains: rules.trade,
     ownPhoneNumbers: readOwnPhoneNumbers(o),
     notifyEmails,
-    adsEarlyWarning: readEarlyWarningSettings(o),
+    ...(internal && { adsEarlyWarning: readEarlyWarningSettings(o) }),
   }
 }
 
@@ -101,7 +101,7 @@ export async function GET(
   }
 
   return NextResponse.json({
-    config: { ...readConfig(data.leads_config), mailchimpAudienceId: audience.audienceId },
+    config: { ...readConfig(data.leads_config, access.role === 'admin'), mailchimpAudienceId: audience.audienceId },
   })
 }
 
@@ -199,6 +199,9 @@ export async function PATCH(
   }
 
   if (body.adsEarlyWarning !== undefined) {
+    if (access.role !== 'admin') {
+      return NextResponse.json({ error: '这一项只有 ME 的人能改' }, { status: 403 })
+    }
     const parsed = earlyWarningSettingsPatch(body.adsEarlyWarning)
     if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
     Object.assign(patch, parsed.patch)
@@ -269,7 +272,7 @@ export async function PATCH(
         return NextResponse.json({ error: `保存成功但回读失败: ${readErr.message}` }, { status: 500 })
       }
       return NextResponse.json({
-        config: { ...readConfig(row?.leads_config), mailchimpAudienceId: audienceWritten },
+        config: { ...readConfig(row?.leads_config, access.role === 'admin'), mailchimpAudienceId: audienceWritten },
         rejected: [],
       })
     }
@@ -306,7 +309,7 @@ export async function PATCH(
   }
 
   return NextResponse.json({
-    config: { ...readConfig(next), ...(audienceWritten !== undefined && { mailchimpAudienceId: audienceWritten }) },
+    config: { ...readConfig(next, access.role === 'admin'), ...(audienceWritten !== undefined && { mailchimpAudienceId: audienceWritten }) },
     // 能存的都存了，认不出来的单独说 —— 不因为几条填错就整次拒绝，
     // 那会让人把已经填对的十条一起丢掉。
     rejected: Array.from(new Set(rejected)),

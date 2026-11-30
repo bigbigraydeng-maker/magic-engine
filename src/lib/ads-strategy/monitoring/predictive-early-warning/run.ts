@@ -65,11 +65,16 @@ export async function runPredictiveEarlyWarning(
     clients: 0, alerts: 0, undelivered: 0, clientErrors: 0, quiet: 0, state: {},
   }
   const groups = new Map<string, IntradayAdsetSnap[]>()
-  for (const s of snaps) groups.set(s.clientId, [...(groups.get(s.clientId) ?? []), s])
+  // Accounts in other timezones can be on another date; each date is judged on its own.
+  for (const s of snaps) {
+    const key = `${s.clientId}|${s.accountDay}`
+    groups.set(key, [...(groups.get(key) ?? []), s])
+  }
 
   // Unreadable state fails the whole cron run on purpose: that shows up in cron health, a silent skip would not.
   const state = await loadEarlyWarningState(sb)
-  for (const [clientId, clientSnaps] of groups) {
+  for (const clientSnaps of groups.values()) {
+    const { clientId } = clientSnaps[0]
     try {
       await runClient(sb, now, clientId, clientSnaps, channels, state, receipt)
     } catch (err) {
@@ -104,6 +109,7 @@ async function runClient(
   // No timezone = we cannot tell day from night; do not send, and say so in the receipt.
   if (minute === null) throw new Error('timezone unknown')
   const hour = Math.floor(minute / 60)
+  delete state[clientId]?.[accountDay]?.lines[ROUND_FAILED]
   if (hour < SEND_FROM_HOUR || hour >= SEND_UNTIL_HOUR) {
     receipt.quiet += 1
     return
@@ -125,7 +131,6 @@ async function runClient(
   await checkYesterday(round)
   await checkUnderDelivery(round)
   await checkCap(round)
-  delete day.lines[ROUND_FAILED]
 }
 
 function dayOf(state: EarlyWarningState, clientId: string, accountDay: string): DayState {
@@ -194,7 +199,7 @@ async function checkUnderDelivery(r: ClientRound): Promise<void> {
   let usualMajor = 0
   for (const a of r.pacing?.accounts ?? []) {
     if (a.accountDay !== r.accountDay || !accountIds.has(a.adAccountId)) continue
-    if (a.spendMajor === null || a.priorMedianMajor === null) return
+    if (a.spendMajor === null || a.priorMedianMajor === null || (a.currency ?? r.currency) !== r.currency) return
     spendMajor += a.spendMajor
     usualMajor += a.priorMedianMajor
   }
@@ -224,7 +229,8 @@ async function checkCap(r: ClientRound): Promise<void> {
 /** Remembers the alert only when someone got it, so an undelivered one is tried again next round. */
 async function send(r: ClientRound, key: string, cost: number, facts: EarlyWarningEmailFacts): Promise<void> {
   r.day.lines[key] = headline(facts)
-  const { delivered } = await deliverEarlyWarning(r.sb, r.channels, r.recipients, facts)
+  const { delivered, telegram } = await deliverEarlyWarning(r.sb, r.channels, r.recipients, facts)
+  if (telegram !== 'sent' && telegram !== 'skipped') r.day.lines[key] += '（Telegram 没全发出去）'
   if (!delivered) {
     r.receipt.undelivered += 1
     return
@@ -264,7 +270,7 @@ async function loadTargetMajor(r: ClientRound): Promise<number | null> {
     r.sb.from('ad_strategy_configs').select('target_cost_per_primary').eq('client_id', r.clientId).maybeSingle(),
     r.sb.from('marketing_plans').select('plan_data').eq('client_id', r.clientId).eq('status', 'approved'),
   ])
-  if (strategy.error || plans.error) return null
+  if (strategy.error || plans.error) throw new Error((strategy.error ?? plans.error)?.message)
   return resolveTargetCplMajor({
     strategyMajor: (strategy.data as { target_cost_per_primary?: unknown } | null)?.target_cost_per_primary,
     leadsConfig: r.leadsConfig,
