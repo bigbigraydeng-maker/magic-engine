@@ -6,6 +6,15 @@
 ## 索引（每张卡的裁决一眼看）
 | 卡 | 状态 | 裁决摘要 |
 |---|---|---|
+| [2026-12-01 Derek Videll：留资广告先开量再加门槛](2026-12-01-meta-ads-lead-campaign-setup-derek-videll.md) | candidate | **待验证（优先）**：更高意向表单加短信验证码（要开须另建对照）；忽略：手工复制代替原生 A/B（AT§4）、测试默认系列预算（S-12）、25 美元/天（E-06）；吸收（已有一致）：少问、不问预算（C-13）、关创意增强（C-18） |
+| [2026-12-01 Chase Chappell：按购买动机做素材，没曝光不等于输](2026-12-01-meta-ads-andromeda2-delivery-vs-performance-chase-chappell.md) | candidate | 吸收（已有一致）：没投出去标未测完（AT§3）；部分吸收：从评价和销售记录挖购买动机（待验证）；忽略：按花费挑赢家（AT§4）；复活系列并入保底曝光；PM 拍板项：外部创作者 |
+| [2026-12-01 Ben Heath：「只找新客户」开关，先拆报表再决定](2026-12-01-meta-ads-customer-lifecycle-strategy-ben-heath.md) | candidate | **待验证（优先）**：购买受众回看期是否变 730 天（关系 S-06）、留资组有没有这个开关；手工排除打乱投放只有口述，S-04 不改；分层看花费并入已有卡 |
+| [2026-12-01 Ben Heath 转述 Hormozi：优化合格线索](2026-12-01-meta-ads-qualified-lead-event-hormozi-ben-heath.md) | candidate | **待验证（优先）**：网站表单按是否合格分感谢页和事件；预算题条件结束与 C-13 有张力（PM）；忽略：每组几十条（AT§2）；部分吸收：合格事件回传（通用手册 §四十八已有） |
+| [2026-12-01 刀姐：测素材看信号不看日历](2026-12-01-meta-ads-when-to-test-creative-daojie.md) | candidate | 吸收（已有一致）：疲劳才补素材（C-01）；待验证：不按固定节奏（不改 C-07）；认知阶段、同行落地页研究并入已有卡 |
+| [2026-12-01 鎧開：再营销受众与保留天数](2026-12-01-meta-ads-retargeting-custom-audience-retention-kai.md) | candidate | **待验证（优先）**：投私信广告时排除已发过消息的人（改排除找 PM）；吸收（已有一致）：意向分层与保留期（S-05/S-06）；新旧分组、关扩展并入已有卡 |
+| [2026-12-01 TikTok Matt Shiver：合格才触发像素](2026-12-01-tiktok-meta-ads-pixel-conditioning-matt-shiver.md) | candidate | 待验证（并入同月合格线索卡）；资格题与 C-13 有张力（PM）；忽略：兴趣定向已无用（无出处） |
+| [2026-12-01 TikTok Celine：广告账户体检提醒](2026-12-01-tiktok-paid-ads-account-hygiene-celine.md) | candidate | **待验证（优先）**：谷歌搜索只读体检；吸收（已有一致）：不摊薄、频次疲劳、版位细分（C-08/C-03/S-09）；忽略：系列预算做测试（S-12） |
+| [2026-12-01 TikTok GivWeb：先拿线索，别做长漏斗](2026-12-01-tiktok-lead-gen-ads-lead-first-givweb.md) | candidate | 吸收（已有一致）：少问（C-13）；部分吸收：别只做视频；待验证：短视频版位线索质量（并入已有卡）；忽略：无出处的平台断言 |
 | [2026-11-04 Facebook老曹：复制几个近似广告组、预算差一点同时测素材](2026-11-04-ads-meta-creative-testing-laocao.md) | candidate | **待验证（PM 拍板，要花钱）**：拆成几个近似广告组整体是否更便宜（Meta 原生 A/B，14 天，上限 NZD 840）；忽略：不用 A/B 测试、拿近似组比素材（AT §4 B 档）；部分吸收：问候语放广告编号只作兜底（ME 已读 referral）；吸收（已有一致）：精准度+成本+曝光、赢家当模板 |
 | [2026-11-01 Mark Builds Brands：新概念比变体更重要、一概念一组](2026-11-01-meta-ads-concept-per-adset-cbo-mark-builds-brands.md) | candidate | 待验证：新概念优先于变体、关掉自动增强（并入已有交接卡，第三位独立作者）；忽略：CBO 做测试（与 S-12、AT§4 原文冲突）、10 美元/条与 50 美元/天（无出处，E-06） |
 | [2026-11-01 Sam Piliero：新人/互动/老客户三条线 + 每批一个新组](2026-11-01-meta-ads-prospect-scale-retarget-packs-sam-piliero.md) | candidate | **待验证（优先）**：再营销组有没有开着「扩展到更广受众」（新开交接卡，交 119）；待验证：三层花费拆分、广告组花费下限（并入已有交接卡）；吸收（已有一致）：拉新排除已转化、新批次另开新组；忽略：80/20、放量系列、兴趣定向（网店规模打法） |
@@ -30,7 +39,7 @@
 | [2026-10-18 TikTok Dante Brunelli：投放三段流程与认知阶段](2026-10-18-meta-ads-andromeda-pipeline-awareness-dante-brunelli.md) | candidate | **待验证（优先）**：太像的素材被当成一条（并入 Post-Andromeda 卡，CTS 已排 10/19–10/20 核）；待验证：落地页一致、教育类广告、隐藏率；忽略：至少 25 条素材 |
 
 
-每月汇总：[2026-11](monthly/2026-11.md) · [2026-10](monthly/2026-10.md)。
+每月汇总：[2026-12](monthly/2026-12.md) · [2026-11](monthly/2026-11.md) · [2026-10](monthly/2026-10.md)。
 
 新增卡必须在此表加一行，写明裁决。没有裁决的卡不算完成。
 
@@ -66,6 +75,16 @@
 | [2026-10-19 Kallaway（TikTok）：子题材 × 格式排一个月](2026-10-19-social-six-by-five-content-grid-kallaway.md) | candidate | 待验证：排产多记一个「子题材」维度（97 号试排一周，流程类不开卡）；ME 早已在做：内容按维度组合排产（SO-06）；忽略：一天一条排满 30 天（发布量属 PM）；查不了：作者说的「二十种形式」清单在「评论换资料」门后，没去索取 |
 | [2026-10-19 Levi Powe（TikTok）：先降低做一条的麻烦，不是先谈发几条](2026-10-19-social-lower-friction-fixed-framing-levi-powe.md) | candidate | 待验证：把 ME 从排产到发出的四段耗时量出来，看卡在哪段（97 号，流程计时）；部分吸收：制作参数固定可以，但不得据此连续两天同版式同首帧；忽略：能发多少发多少（SO-10、§7.2 R7） |
 | [2026-10-19 TikTok「起号」高播放内容是互动链式操纵](2026-10-19-social-engagement-bait-chain-not-applicable.md) | candidate | 全部忽略（留档防重复评估）：互点互关互评、叫别人照做（撞 SO-11/SO-05）；**本月实测结论：播放量高不等于来源可信，不能单独当筛源门槛（SO-01）** |
+| [2026-12-01 Pat Flynn 访 Brock Johnson：Instagram 零起号](2026-12-01-social-ig-zero-follower-brock-pat-flynn.md) | candidate | 待验证：短视频优先、按陌生人写稿；PM 拍板项：加发布量、评论关键词发私信；忽略：借别人爆款片段当开场、关注自动私信 |
+| [2026-12-01 heyDominik：主页与置顶三条](2026-12-01-social-ig-profile-pins-heydominik.md) | candidate | **待验证（优先）**：置顶三条顺序（交 97）；PM 拍板项：置顶接自动私信；查不了：自述转化翻倍 |
+| [2026-12-01 Alex Hormozi：先删步骤再自动化，内容讲真话](2026-12-01-social-content-process-truth-hormozi.md) | candidate | 待验证：带真实证明的教学内容；ME 早已在做：不虚构（SO-04）；忽略：借此删审核步骤（SO-06） |
+| [2026-12-01 Kallaway：开头一题一问、三种钩子对齐](2026-12-01-social-hook-alignment-kallaway.md) | candidate | **待验证（优先）**：开头一个主题一个问题（交 106）；忽略：生成画面冒充真实、借名人影视片段 |
+| [2026-12-01 Greyson：YouTube 平台变化](2026-12-01-social-youtube-reshuffle-greyson.md) | candidate | **待验证（优先）**：只听不看能否听懂（并入 106 静音自检卡顺带做）；待验证：2027 变现门槛、整句标题；PM 拍板项：带货标记 |
+| [2026-12-01 Greyson：Shorts 上传设置](2026-12-01-social-youtube-shorts-upload-greyson.md) | candidate | 待验证：相关视频链接、续看 75% 线；ME 早已在做：合成内容申报（SO-04）；PM 拍板项：第三方插件 |
+| [2026-12-01 izzydavey99：受众、节奏与社区互动](2026-12-01-social-tiktok-audience-community-izzydavey.md) | candidate | 忽略：画面外藏关键词（SO-06，是否违反平台规则未核实）；PM 拍板项：固定发布节奏；待验证：真人出面 |
+| [2026-12-01 kennovate：新号起步](2026-12-01-social-tiktok-new-account-start-kennovate.md) | candidate | **待验证（优先）**：开场不自报身份（交 106）；去重：不靠亲友（第二位作者）；忽略：30 天过 10 万 |
+| [2026-12-01 Instagram：原创规则扩到图片和轮播](2026-12-01-social-instagram-originality-photos-carousels.md) | candidate | **待验证（优先）**：查在管账号的推荐资格状态（交 97）；待验证：小改动不算原创 |
+| [2026-12-01 Facebook：原创内容新口径](2026-12-01-social-facebook-original-content-2026.md) | candidate | **待验证（优先）**：授权图库拼片是否算非原创（交 106、97 协同）；PM 拍板项：冒充举报工具 |
 
 外部来源与 ME 数据尚未完成验证，文章来源那 9 张卡的机器状态统一为 `learning`。视频来源的 4 张（本页上面 4 行）另有两类：补对摘要后确认 ME 早已在做的标 `already_in_me` 并挂了 SO 编号；已开交接卡派出去的标 `verifying`。本轮仍不标 `adopted` / `verified`。
 
