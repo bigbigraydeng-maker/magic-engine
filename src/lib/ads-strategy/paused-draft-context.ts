@@ -6,6 +6,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { readClientDailyTotalCap } from '@/lib/approval-source/plan-cap'
 import type { AccountCapFacts, LiveSpendByAccount } from '@/lib/marketing-plan/promo/budget-caps'
+import { applyOwnWrites, OWN_WRITE_ACTIONS, type OwnWriteRun } from './own-write-overlay'
 import type { PausedDraftReview } from './paused-draft-facts'
 import {
   spendFromSnapshots,
@@ -153,14 +154,34 @@ async function readDeliveringSpend(
 ): Promise<SpendRead> {
   const now = Date.now()
   const since = new Date(now - LOOKBACK_MS).toISOString()
-  const [rows, captures, foreign] = await Promise.all([
+  const [rows, captures, foreign, runs] = await Promise.all([
     readSpendRows(sb, clientId, adAccountId, since),
     readCaptureRows(sb, clientId, adAccountId, since),
     otherSpellingHasRows(sb, clientId, adAccountId, since),
+    readOwnWrites(sb, clientId, since),
   ])
-  if (!rows || !captures || foreign !== false) return unreadSpend()
+  if (!rows || !captures || !runs || foreign !== false) return unreadSpend()
   if (rows.length > 0 && !spendRowsAreFresh(rows, now)) return unreadSpend()
-  return spendFromSnapshots(rows, captures, now)
+  const current = applyOwnWrites(rows, captures, runs, adAccountId)
+  return current ? spendFromSnapshots(current, captures, now) : unreadSpend()
+}
+
+/** Writes ME finished and read back. A rolled-back run is not `succeeded`, so it never counts. */
+async function readOwnWrites(sb: SupabaseClient, clientId: string, since: string): Promise<OwnWriteRun[] | null> {
+  return readPaged(async (from, to) => {
+    const { data, error } = await sb
+      .from('action_runs')
+      .select('action_key, input, finished_at')
+      .eq('client_id', clientId)
+      .in('action_key', [...OWN_WRITE_ACTIONS])
+      .eq('status', 'succeeded')
+      .gte('finished_at', since)
+      .order('finished_at', { ascending: false })
+      .order('id', { ascending: true })
+      .range(from, to)
+    if (error) return null
+    return (data ?? []) as OwnWriteRun[]
+  }, PAGE)
 }
 
 function unreadSpend(): SpendRead {

@@ -701,6 +701,7 @@ function spendBase(adAccountId: string) {
     ad_strategy_configs: [{ client_id: CLIENT_A, daily_budget_cap_cents: 20000 }],
     marketing_plans: approvedPlan(20000),
     clients: [{ id: CLIENT_A, name: '客户甲' }],
+    action_runs: [],
   }
 }
 
@@ -739,6 +740,7 @@ describe('paused draft helpers', () => {
         captured_at: '2026-10-27T00:00:00.000Z',
       }],
       clients: [{ id: CLIENT_A, name: '客户甲' }],
+      action_runs: [],
       ad_snapshot_captures: [],
     })
     const loaded = await loadPausedDraftContext(sb, CLIENT_A, 'act_test')
@@ -798,6 +800,7 @@ describe('paused draft helpers', () => {
         },
       ],
       clients: [{ id: CLIENT_A, name: '客户甲' }],
+      action_runs: [],
       ad_snapshot_captures: freshCaptures(now),
     })
     const loaded = await loadPausedDraftContext(sb, CLIENT_A, 'act_test')
@@ -843,6 +846,7 @@ describe('paused draft helpers', () => {
         snap('act_b', 'adset', 'set-b', 8000),
       ],
       clients: [{ id: CLIENT_A, name: '客户甲' }],
+      action_runs: [],
       ad_snapshot_captures: [...captures('act_a'), ...captures('act_b')],
     })
     const loaded = await loadPausedDraftContext(sb, CLIENT_A, 'act_a')
@@ -894,6 +898,35 @@ describe('paused draft helpers', () => {
     })
     const mismatched = await loadPausedDraftContext(mismatch, CLIENT_A, 'act_10001')
     expect(mismatched.review.liveDeliveringCents).toBeNull()
+  })
+
+  it('counts a budget ME changed after the last capture, and blocks when those runs cannot be read', async () => {
+    const capturedAt = new Date(Date.now() - 3_600_000).toISOString()
+    const finishedAt = new Date(Date.now() - 1_800_000).toISOString()
+    const unit = (level: string, entityId: string, minor: number | null) => ({
+      client_id: CLIENT_A, ad_account_id: 'act_10001', level, entity_id: entityId, campaign_id: 'camp-1',
+      budget_level: 'abo', objective: 'OUTCOME_LEADS', effective_status: 'ACTIVE', daily_budget_minor: minor,
+      currency: 'NZD', capture_reason: 'daily', captured_at: capturedAt,
+    })
+    const action = (status: string, after: number, over: Record<string, unknown> = {}) => ({
+      client_id: CLIENT_A, action_key: 'ads.cut_unit_budget', status, finished_at: finishedAt,
+      input: { ad_account_id: 'act_10001', adset_id: 'set-1', after_cents: after }, ...over,
+    })
+    const tables = (runs: Record<string, unknown>[]) => ({
+      ...spendBase('act_10001'),
+      ad_entity_snapshots: [unit('campaign', 'camp-1', null), unit('adset', 'set-1', 20000)],
+      ad_snapshot_captures: freshCaptures(capturedAt).map((row) => ({ ...row, ad_account_id: 'act_10001' })),
+      action_runs: runs,
+    })
+    const read = async (runs: Record<string, unknown>[]) =>
+      (await loadPausedDraftContext(createFakeSupabase(tables(runs)), CLIENT_A, 'act_10001')).review.liveDeliveringCents
+    expect(await read([action('succeeded', 16000)])).toBe(16000)
+    // Rolled back, not finished, another client, another action: none of them change the total.
+    expect(await read([
+      action('rolled_back', 100), action('running', 200), action('succeeded', 300, { client_id: 'someone-else' }),
+      action('succeeded', 400, { action_key: 'ads.pause_unit' }),
+    ])).toBe(20000)
+    expect(await read([action('succeeded', 16000, { input: {} })])).toBeNull()
   })
 
   it('does not treat a missing ad set capture as zero, and reads past the first snapshot page', async () => {

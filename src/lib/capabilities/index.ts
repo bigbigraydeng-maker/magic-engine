@@ -20,7 +20,6 @@ import { createAdsAutoPauseCapability } from './ads-auto-pause'
 import { createPauseUnitCapability } from './ads/pause-unit'
 import { createPauseCampaignCapability } from './ads/pause-campaign'
 import { createCutUnitBudgetCapability } from './ads/cut-unit-budget'
-import { withSnapshotRefresh } from './ads/snapshot-refresh'
 import { createCutCampaignBudgetCapability } from './ads/cut-campaign-budget'
 import { createScaleUnitBudgetCapability } from './ads/scale-unit-budget'
 import {
@@ -49,11 +48,11 @@ export function createCapabilities(
     'ads.auto_pause_on_d3': createAdsAutoPauseCapability(),
     // 广告支柱受限自治六件（spec 2026-09-24 §3 G4/G5）。
     // pause / cut / scale 三件已真实实现；剩余三件跨多对象暂 stub 转人工。
-    'ads.pause_unit':             withSnapshotRefresh(createPauseUnitCapability(sb)),
-    'ads.pause_campaign':         withSnapshotRefresh(createPauseCampaignCapability(sb)),
-    'ads.cut_unit_budget':        withSnapshotRefresh(createCutUnitBudgetCapability(sb)),
-    'ads.cut_campaign_budget':    withSnapshotRefresh(createCutCampaignBudgetCapability(sb)),
-    'ads.scale_unit_budget':      withSnapshotRefresh(createScaleUnitBudgetCapability(sb)),
+    'ads.pause_unit':             createPauseUnitCapability(sb),
+    'ads.pause_campaign':         createPauseCampaignCapability(sb),
+    'ads.cut_unit_budget':        createCutUnitBudgetCapability(sb),
+    'ads.cut_campaign_budget':    createCutCampaignBudgetCapability(sb),
+    'ads.scale_unit_budget':      createScaleUnitBudgetCapability(sb),
     'ads.budget_move_plan':       createBudgetMovePlanCapability(sb),
     'ads.add_retargeting_adset':  createAddRetargetingAdsetCapability(sb),
     'ads.swap_creative':          createSwapCreativeCapability(sb),
