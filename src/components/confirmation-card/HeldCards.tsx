@@ -49,7 +49,8 @@ function CardRow({
   // What the list says wins once it carries a result; until then, what the click returned.
   const view = card.budgetOutcome ? card : decision?.answered ?? card
   const goLive = pausedDraftClickUrl(clientId, view.runId, view.what) === GO_LIVE_CONFIRM_HREF
-  const note = decision?.note ?? null
+  // A recorded result replaces whatever the click said; the two must never disagree on screen.
+  const note = card.budgetOutcome ? null : decision?.note ?? null
 
   return (
     <div className="mt-4 scroll-mt-24" id={cardElementId(card.runId)}>

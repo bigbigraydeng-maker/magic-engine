@@ -9,7 +9,7 @@ import { HeldCards } from '../HeldCards'
 const CLIENT = 'client-1'
 const RUN = '40000000-0000-4000-8000-000000001111'
 const WHAT = '把广告组 测试组 的日预算从 200.00 调到 160.00（-20%）'
-const DONE = { state: 'done', line: '已改好：每天从 200.00 改到 160.00，Meta 读回 160.00。' }
+const DONE = { state: 'done', line: '每天从 200.00 改到 160.00，Meta 读回 160.00。' }
 
 function card(over: Record<string, unknown> = {}) {
   return {
@@ -131,10 +131,10 @@ describe('点「确认」之后页面要有反应', () => {
   it('服务端没写成：写出没改成和原因，不显示已改好', async () => {
     const s = server([card()], { body: { ...settled({ statusLine: '这次没有改。' }), wroteMeta: false } })
     await open()
-    s.list = [settled({ budgetOutcome: { state: 'failed', line: '没有确认改成：这次没有改。' } })]
+    s.list = [settled({ budgetOutcome: { state: 'failed', line: '原因：这次没有改。' } })]
     fireEvent.click(confirmButton())
     await tick()
-    expect(screen.getByRole('alert')).toHaveTextContent('没有确认改成：这次没有改。')
+    expect(screen.getByRole('alert')).toHaveTextContent('没有确认改成原因：这次没有改。')
     expect(screen.queryByText('已改好')).not.toBeInTheDocument()
   })
 
@@ -145,6 +145,40 @@ describe('点「确认」之后页面要有反应', () => {
     fireEvent.click(confirmButton())
     await tick()
     expect(screen.getByText('已改好')).toBeInTheDocument()
+  })
+
+  it('没写成、重读列表也失败：写没改成，绝不写已改好', async () => {
+    const s = server([card()], { body: { ...settled({ statusLine: '这次没有改。' }), wroteMeta: false } })
+    await open()
+    s.listFails = true
+    fireEvent.click(confirmButton())
+    await tick()
+    expect(screen.getByRole('alert')).toHaveTextContent('没有确认改成原因：这次没有改。')
+    expect(screen.queryByText('已改好')).not.toBeInTheDocument()
+  })
+
+  it('先报「写到一半」、后来查到改好了：红字不留在绿色结果下面', async () => {
+    const s = server([card()], { status: 409, body: { error: '上次写到一半，没有再写一次。' } })
+    await open()
+    s.list = [settled({ budgetOutcome: { state: 'working', line: '正在改' } })]
+    fireEvent.click(confirmButton())
+    await tick()
+    s.list = [settled({ budgetOutcome: DONE })]
+    await tick(3_000)
+    expect(screen.getByText('已改好')).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('上次写到一半')
+  })
+
+  it('重新点一次：上一次的红字先清掉，处理中不同时摆两个结论', async () => {
+    const s = server([card()], { status: 409, body: { error: '预算快照过期，没有改。' }, afterMs: 1_000 })
+    await open()
+    fireEvent.click(confirmButton())
+    await tick(1_000)
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+    fireEvent.click(confirmButton())
+    await tick()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(s.posts).toBe(2)
   })
 
   it('被拒绝（409）：写出原因，按钮恢复可点', async () => {

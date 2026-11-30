@@ -73,7 +73,7 @@ export function outcomeFromPayload(payload: unknown): BudgetCardOutcome | 'holdi
     ) {
       return {
         state: 'done',
-        line: `已改好：每天从 ${money(beforeCents)} 改到 ${money(afterCents)}，Meta 读回 ${money(readbackCents)}。`,
+        line: `每天从 ${money(beforeCents)} 改到 ${money(afterCents)}，Meta 读回 ${money(readbackCents)}。`,
       }
     }
     return { state: 'unknown', line: text || UNREADABLE_LINE }
@@ -84,7 +84,7 @@ export function outcomeFromPayload(payload: unknown): BudgetCardOutcome | 'holdi
   }
 
   if (status === 'failed') {
-    return { state: 'failed', line: `没有确认改成：${text || '没有拿到原因。'}` }
+    return { state: 'failed', line: `原因：${text || '没有拿到原因。'}` }
   }
 
   return null

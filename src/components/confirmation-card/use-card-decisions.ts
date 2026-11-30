@@ -55,8 +55,8 @@ function withWriteResult(card: CardPayload, before: CardPayload, body: unknown, 
   return {
     ...merged,
     budgetOutcome: wrote
-      ? { state: 'done', line: `已改好：${card.amount}。` }
-      : { state: 'failed', line: `没有确认改成：${card.statusLine}` },
+      ? { state: 'done', line: `${card.amount}。` }
+      : { state: 'failed', line: `原因：${card.statusLine}` },
   }
 }
 

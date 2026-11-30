@@ -122,7 +122,7 @@ export function ConfirmationCard(props: ConfirmationCardProps) {
             <DetailRow label="金额：" value={props.amount} />
             <DetailRow label="日期：" value={props.date} />
             <DetailRow label="范围：" value={props.scope} />
-            {props.status === 'expired' || props.status === 'voided' ? (
+            {props.budgetOutcome ? null : props.status === 'expired' || props.status === 'voided' ? (
               <DetailRow label="结果：" value={props.statusLine} />
             ) : (
               <DetailRow label="状态：" value={props.statusLine} />
