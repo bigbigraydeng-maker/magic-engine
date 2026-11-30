@@ -30,6 +30,30 @@ import { isTooLateToApprove } from './event-window'
 import { advanceContactStage } from '@/lib/crm/advance-contact-stage'
 import { extractPaymentFromEmail, type PaymentExtraction } from './payment-email-extract'
 import { sendApprovedOutcome, type SendDeps } from './writeback-service'
+import {
+  CANCEL_WORDS,
+  alreadyProcessed,
+  chunk,
+  hasExistingPurchase,
+  hasRecentRejection,
+  listCandidates,
+  loadContactFacts,
+  threadMentionsCancel,
+  type Candidate,
+  type Channel,
+  type ContactFacts,
+} from './payment-email-detect-reads'
+import {
+  MAX_STAGE_ITEMS,
+  STAGE_ADVANCE_FROM,
+  isRetryableFetch,
+  paymentLikeFirst,
+  readStageLaneEnabled,
+  runStageLane,
+  type StageLaneItem,
+} from './payment-stage-lane'
+
+export { REJECTION_COOLDOWN_DAYS } from './payment-email-detect-reads'
 
 export const MAX_AUTO_SENDS_PER_RUN = 10
 /** 定金通常几百到几千；比这大的一律转人工（魏征 2026-10-04 复审：3 万太松）。 */
@@ -37,16 +61,13 @@ export const MAX_AUTO_AMOUNT_MINOR = 10_000_00
 export const MAX_FETCH_PER_RUN = 100
 /** 整段识别的时间预算；到点就停并标 truncated（单步网关 ~125 秒硬上限，PITFALLS F8）。 */
 export const DETECT_DEADLINE_MS = 90_000
-/** 人工拒绝过的成交，这么多天内同一联系人再识别出确认信一律转人工，不再自动发。 */
-export const REJECTION_COOLDOWN_DAYS = 30
-/** 同时在途的读邮件请求数；单步目标 ≤ 60 秒（网关 ~125 秒硬上限，PITFALLS F8）。 */
-export const FETCH_CONCURRENCY = 5
+/** 同时在途的读邮件请求数。微软对单个邮箱最多 4 个并发，超了回 429（2026-12-01 查到每次 10–19 封读不出）；留 1 个余量。 */
+export const FETCH_CONCURRENCY = 3
+export const FETCH_RETRY_DELAY_MS = 1_500
 export const DEFAULT_LOOKBACK_DAYS = 8
 export const AUTO_REVIEWER_IDENTITY = 'auto:payment-email-evidence'
 export const DETECTOR_ACTOR = 'payment-email-detect'
 
-const CANCEL_WORDS = /\b(refund(?:ed|s)?|cancel(?:l?ed|l?ing|lation)?)\b|取消|退款|退订|退钱|不去了|改期|不想去/i
-const ID_CHUNK = 100
 
 export type NeedsHumanReason =
   | `amount_${'missing' | 'ambiguous' | 'no_currency' | 'unsupported_currency'}`
@@ -86,6 +107,13 @@ export interface PaymentDetectSummary {
   truncated: boolean
   byChannel: Record<'email' | 'messenger' | 'whatsapp', { scanned: number; confirmed: number }>
   needsHuman: Array<{ messageId: string; reason: NeedsHumanReason }>
+  /** 读不出全文的状态码分布（'none' = 没连上）。 */
+  fetchErrorStatuses: Record<string, number>
+  /** 阶段通道是否真的会改阶段（客户没开 = 只记「本来会改谁」）。 */
+  stageLaneEnabled: boolean
+  /** 阶段通道逐条结果，只带编号；最多 MAX_STAGE_ITEMS 条，多的只计数。 */
+  stageItems: StageLaneItem[]
+  stageItemsDropped: number
 }
 
 export interface PaymentDetectDeps {
@@ -97,6 +125,8 @@ export interface PaymentDetectDeps {
   mailboxAddress: string | null
   now?: Date
   dryRun?: boolean
+  /** 重试前等待；测试里传空函数。 */
+  sleep?: (ms: number) => Promise<void>
 }
 
 interface DetectConfig {
@@ -104,26 +134,8 @@ interface DetectConfig {
   defaultCurrency: string | null
   lookbackDays: number
   ownDomains: string[]
-}
-
-type Channel = 'email' | 'messenger' | 'whatsapp'
-
-interface Candidate {
-  messageId: string
-  sentAt: string
-  conversationId: string
-  contactId: string
-  channel: Channel
-  body: string | null
-  participantPsid: string | null
-}
-
-interface ContactFacts {
-  displayName: string | null
-  doNotContact: boolean
-  emails: string[]
-  phone: string | null
-  metaLeadId: string | null
+  stageLaneEnabled: boolean
+  leadsConfig: unknown
 }
 
 export function emptySummary(dryRun: boolean): PaymentDetectSummary {
@@ -152,6 +164,10 @@ export function emptySummary(dryRun: boolean): PaymentDetectSummary {
       whatsapp: { scanned: 0, confirmed: 0 },
     },
     needsHuman: [],
+    fetchErrorStatuses: {},
+    stageLaneEnabled: false,
+    stageItems: [],
+    stageItemsDropped: 0,
   }
 }
 
@@ -178,169 +194,13 @@ export function readDetectConfig(
         : null,
     lookbackDays: Math.min(Math.max(days, 1), 14),
     ownDomains: ownDomainsOf(mailboxAddress, clientDomain, extra),
+    stageLaneEnabled: readStageLaneEnabled(leadsConfig),
+    leadsConfig,
   }
 }
 
 function sha256Of(evidence: string): string {
   return createHash('sha256').update(evidence.replace(/\s+/g, ' ').trim().toLowerCase()).digest('hex')
-}
-
-function chunk<T>(list: T[], size: number): T[][] {
-  const out: T[][] = []
-  for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size))
-  return out
-}
-
-// ── 读候选 ──────────────────────────────────────────────────────────────────
-
-interface ConvMeta {
-  contactId: string
-  channel: Channel
-  participantPsid: string | null
-}
-
-async function listCandidates(supabase: SupabaseClient, clientId: string, since: Date): Promise<Candidate[]> {
-  const { data: convs, error } = await supabase
-    .from('conversations')
-    .select('id, contact_id, channel, participant_psid')
-    .eq('client_id', clientId)
-    .in('channel', ['email', 'messenger', 'whatsapp'])
-    .not('contact_id', 'is', null)
-    .gte('last_message_at', since.toISOString())
-  if (error) throw new Error(`读取会话失败：${error.message}`)
-  const metaByConv = new Map(
-    (convs ?? []).map((c) => [
-      c.id as string,
-      {
-        contactId: c.contact_id as string,
-        channel: c.channel as Channel,
-        participantPsid: (c.participant_psid as string | null) ?? null,
-      } satisfies ConvMeta,
-    ]),
-  )
-
-  const out: Candidate[] = []
-  for (const ids of chunk([...metaByConv.keys()], ID_CHUNK)) {
-    const { data: msgs, error: mErr } = await supabase
-      .from('conversation_messages')
-      .select('conversation_id, message_id, sent_at, body')
-      .in('conversation_id', ids)
-      .eq('direction', 'outbound')
-      .gte('sent_at', since.toISOString())
-      .order('sent_at', { ascending: false })
-      .limit(1000)
-    if (mErr) throw new Error(`读取已发消息失败：${mErr.message}`)
-    for (const m of msgs ?? []) {
-      const meta = metaByConv.get(m.conversation_id as string) as ConvMeta
-      out.push({
-        messageId: m.message_id as string,
-        sentAt: m.sent_at as string,
-        conversationId: m.conversation_id as string,
-        contactId: meta.contactId,
-        channel: meta.channel,
-        body: (m.body as string | null) ?? null,
-        participantPsid: meta.participantPsid,
-      })
-    }
-  }
-  // 新到旧：就算超过单次上限，被丢下的也是最旧的（它们离 7 天窗口最近、最不值得发）。
-  return out.sort((a, b) => (a.sentAt < b.sentAt ? 1 : -1))
-}
-
-async function alreadyProcessed(supabase: SupabaseClient, clientId: string, ids: string[]): Promise<Set<string>> {
-  const done = new Set<string>()
-  for (const part of chunk(ids, ID_CHUNK)) {
-    const { data, error } = await supabase
-      .from('me_sale_outcomes')
-      .select('source_ref')
-      .eq('client_id', clientId)
-      .in('source_kind', ['inbox_extract', 'messenger_conversation'])
-      .in('source_ref', part)
-    if (error) throw new Error(`查询已处理邮件失败：${error.message}`)
-    for (const r of data ?? []) done.add(r.source_ref as string)
-  }
-  return done
-}
-
-async function loadContactFacts(supabase: SupabaseClient, clientId: string, contactId: string): Promise<ContactFacts> {
-  const [contact, idents, leadTp] = await Promise.all([
-    supabase.from('contacts').select('display_name, do_not_contact').eq('id', contactId).eq('client_id', clientId).maybeSingle(),
-    supabase.from('contact_identities').select('kind, value').eq('contact_id', contactId).eq('client_id', clientId),
-    supabase
-      .from('contact_touchpoints')
-      .select('source_ref')
-      .eq('contact_id', contactId)
-      .eq('client_id', clientId)
-      .eq('source', 'meta_lead_form')
-      .order('occurred_at', { ascending: false })
-      .limit(5),
-  ])
-  if (contact.error || idents.error || leadTp.error) {
-    throw new Error(`读取联系人信息失败：${(contact.error ?? idents.error ?? leadTp.error)?.message}`)
-  }
-  const rows = (idents.data ?? []) as Array<{ kind: string; value: string }>
-  const lead = ((leadTp.data ?? []) as Array<{ source_ref: string | null }>)
-    .map((r) => r.source_ref ?? '')
-    .find((v) => /^\d{15,17}$/.test(v))
-  return {
-    displayName: (contact.data?.display_name as string | null) ?? null,
-    doNotContact: contact.data?.do_not_contact === true,
-    emails: rows.filter((r) => r.kind === 'email').map((r) => r.value.trim().toLowerCase()),
-    phone: rows.find((r) => r.kind === 'phone')?.value ?? null,
-    metaLeadId: lead ?? null,
-  }
-}
-
-async function threadMentionsCancel(supabase: SupabaseClient, conversationId: string): Promise<boolean> {
-  const { data, error } = await supabase
-    .from('conversation_messages')
-    .select('body')
-    .eq('conversation_id', conversationId)
-    .limit(200)
-  if (error) throw new Error(`读取线程失败：${error.message}`)
-  return (data ?? []).some((m) => CANCEL_WORDS.test((m.body as string | null) ?? ''))
-}
-
-async function hasExistingPurchase(
-  supabase: SupabaseClient,
-  clientId: string,
-  contactId: string,
-  metaLeadId: string | null,
-): Promise<boolean> {
-  const base = () =>
-    supabase
-      .from('me_sale_outcomes')
-      .select('id', { count: 'exact', head: true })
-      .eq('client_id', clientId)
-      .eq('outcome_kind', 'purchase')
-      .neq('review_status', 'rejected')
-      .is('redacted_at', null)
-  const byContact = await base().eq('contact_id', contactId)
-  if (byContact.error) throw new Error(`查重失败：${byContact.error.message}`)
-  if ((byContact.count ?? 0) > 0) return true
-  if (!metaLeadId) return false
-  const byLead = await base().eq('meta_lead_id', metaLeadId)
-  if (byLead.error) throw new Error(`查重失败：${byLead.error.message}`)
-  return (byLead.count ?? 0) > 0
-}
-
-async function hasRecentRejection(
-  supabase: SupabaseClient,
-  clientId: string,
-  contactId: string,
-  now: Date,
-): Promise<boolean> {
-  const since = new Date(now.getTime() - REJECTION_COOLDOWN_DAYS * 86_400_000).toISOString()
-  const { count, error } = await supabase
-    .from('me_sale_outcomes')
-    .select('id', { count: 'exact', head: true })
-    .eq('client_id', clientId)
-    .eq('contact_id', contactId)
-    .eq('outcome_kind', 'purchase')
-    .eq('review_status', 'rejected')
-    .gte('created_at', since)
-  if (error) throw new Error(`查询被拒记录失败：${error.message}`)
-  return (count ?? 0) > 0
 }
 
 // ── 写库 ────────────────────────────────────────────────────────────────────
@@ -441,10 +301,17 @@ export function decideLane(c: EvalContext): Verdict {
   return emailExact && clean && kindOk ? { lane: 'auto' } : { lane: 'human' }
 }
 
+const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
 /** 取一封候选消息的全文：email 走 Graph，messenger/whatsapp 直接用库里存的 body。 */
-function fetchCandidateText(cand: Candidate, deps: PaymentDetectDeps): Promise<MessageTextResult> {
-  if (cand.channel === 'email') return deps.fetchText(cand.messageId)
-  return Promise.resolve({
+async function fetchCandidateText(cand: Candidate, deps: PaymentDetectDeps): Promise<MessageTextResult> {
+  if (cand.channel === 'email') {
+    const first = await deps.fetchText(cand.messageId)
+    if (first.ok || !isRetryableFetch(first.status)) return first
+    await (deps.sleep ?? defaultSleep)(FETCH_RETRY_DELAY_MS)
+    return deps.fetchText(cand.messageId)
+  }
+  return {
     ok: true,
     message: {
       subject: null,
@@ -452,7 +319,7 @@ function fetchCandidateText(cand: Candidate, deps: PaymentDetectDeps): Promise<M
       firstRecipient: null,
       recipientCount: 1,
     },
-  })
+  }
 }
 
 export async function runPaymentEmailDetection(
@@ -475,13 +342,14 @@ export async function runPaymentEmailDetection(
   const done = await alreadyProcessed(supabase, clientId, all.map((c) => c.messageId))
   const todo = all.filter((c) => !done.has(c.messageId))
   summary.ran = true
+  summary.stageLaneEnabled = cfg.stageLaneEnabled
   summary.scanned = todo.length
   summary.truncated = todo.length > MAX_FETCH_PER_RUN
   if (todo.length === 0) return { ...summary, reason: 'no_candidates' }
 
   let sends = 0
   const t0 = Date.now()
-  const batch = todo.slice(0, MAX_FETCH_PER_RUN)
+  const batch = paymentLikeFirst(todo).slice(0, MAX_FETCH_PER_RUN)
   for (const group of chunk(batch, FETCH_CONCURRENCY)) {
     if (Date.now() - t0 > DETECT_DEADLINE_MS) {
       summary.truncated = true
@@ -504,6 +372,8 @@ async function processOne(cand: Candidate, text: MessageTextResult, ctx: RunCtx,
   summary.byChannel[cand.channel].scanned++
   if (!text.ok) {
     summary.fetchErrors++
+    const key = text.status === undefined ? 'none' : String(text.status)
+    summary.fetchErrorStatuses[key] = (summary.fetchErrorStatuses[key] ?? 0) + 1
     summary.needsHuman.push({ messageId: cand.messageId, reason: 'mail_text_unreadable' })
     return false
   }
@@ -521,6 +391,13 @@ async function processOne(cand: Candidate, text: MessageTextResult, ctx: RunCtx,
     summary.balanceIgnored++
     return false
   }
+  const mail = {
+    recipient: text.message.firstRecipient?.address ?? null,
+    recipientCount: text.message.recipientCount,
+    // 本封邮件自己的全文也查取消/退款字样（线程里存的只是 255 字摘要，会漏）。
+    bodyCancel: CANCEL_WORDS.test(text.message.body),
+  }
+  if (cand.channel === 'email') await recordStageLane(cand, ex, mail, ctx)
   if (ex.kind === 'unknown') {
     summary.unknownKind++
     return false
@@ -529,18 +406,7 @@ async function processOne(cand: Candidate, text: MessageTextResult, ctx: RunCtx,
     summary.expired++
     return false
   }
-  return handleConfirmed(
-    cand,
-    ex,
-    {
-      recipient: text.message.firstRecipient?.address ?? null,
-      recipientCount: text.message.recipientCount,
-      // 本封邮件自己的全文也查取消/退款字样（线程里存的只是 255 字摘要，会漏）。
-      bodyCancel: CANCEL_WORDS.test(text.message.body),
-    },
-    ctx,
-    sends < MAX_AUTO_SENDS_PER_RUN,
-  )
+  return handleConfirmed(cand, ex, mail, ctx, sends < MAX_AUTO_SENDS_PER_RUN)
 }
 
 type Confirmed = Extract<PaymentExtraction, { status: 'confirmed' }>
@@ -551,6 +417,48 @@ interface RunCtx {
   deps: PaymentDetectDeps
   summary: PaymentDetectSummary
   now: Date
+}
+
+/** 阶段通道：只改客人阶段或列出来给人看，不写成交、不外发；它自己出错不影响成交识别。 */
+async function recordStageLane(
+  cand: Candidate,
+  ex: Confirmed,
+  mail: { recipient: string | null; bodyCancel: boolean },
+  ctx: RunCtx,
+): Promise<void> {
+  try {
+    const facts = await loadContactFacts(ctx.deps.supabase, ctx.clientId, cand.contactId)
+    const threadCancel = await threadMentionsCancel(ctx.deps.supabase, cand.conversationId)
+    const item = await runStageLane({
+      supabase: ctx.deps.supabase,
+      clientId: ctx.clientId,
+      leadsConfig: ctx.cfg.leadsConfig,
+      ownDomains: ctx.cfg.ownDomains,
+      enabled: ctx.cfg.stageLaneEnabled,
+      dryRun: ctx.summary.dryRun,
+      now: ctx.now,
+      cand,
+      extraction: ex,
+      facts,
+      recipient: mail.recipient,
+      cancelWords: mail.bodyCancel || threadCancel,
+    })
+    if (item) pushStageItem(ctx.summary, item)
+  } catch (e) {
+    console.error('[payment-email-detect] stage lane failed', cand.contactId, e instanceof Error ? e.name : 'unknown')
+    pushStageItem(ctx.summary, {
+      messageId: cand.messageId,
+      contactId: cand.contactId,
+      sentAt: cand.sentAt,
+      outcome: 'failed',
+      reason: 'write_failed',
+    })
+  }
+}
+
+function pushStageItem(summary: PaymentDetectSummary, item: StageLaneItem): void {
+  if (summary.stageItems.length < MAX_STAGE_ITEMS) summary.stageItems.push(item)
+  else summary.stageItemsDropped++
 }
 
 /** 处理一封已确认、类型明确的付款邮件。返回是否占用了一个自动发送名额。 */
@@ -710,13 +618,6 @@ async function writeAndMaybeSend(
   if (ex.kind !== 'deposit' && ex.kind !== 'full') return false
   return approveAndSend(created.id, cand.contactId, ex.kind, ctx, preApproved)
 }
-
-/**
- * Stages from which an automatic advance is allowed. The stage change is a deliberate
- * PM-approved exception to the "看账不看话" rule in stage-from-conversation.ts because the
- * evidence is the company's own confirmation message.
- */
-const STAGE_ADVANCE_FROM = new Set(['new', 'contacted', 'quoted'])
 
 /**
  * 自动车道记完成交后，把联系人 CRM 阶段往前推一档（定金→deposit_paid，全款→paid_full）。

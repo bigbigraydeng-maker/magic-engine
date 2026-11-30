@@ -82,7 +82,8 @@ const RECEIVED_PATTERNS: readonly RegExp[] = [
   // 真实往来里最常见的口语写法（2026-10-04 对 info@ 已发邮件抽样）：
   // 「Deposit received with thanks」「The payment was received with thanks」「deposit payment received well」。
   // 只收「received with thanks / received well」这两个收尾，不放宽成裸 `deposit received`。
-  /\b(?:your |the )?(?:payment|deposit)(?:\s+payment)?\s+(?:is\s+|was\s+)?(?:well\s+)?received\s+(?:with\s+thanks|well)(?=\s*(?:$|[.!?,;\n]|and\b))[^.!?\n]*/i,
+  // 2026-12-01：真实句子「Your deposit of $2000 received with thanks」金额夹在中间。
+  /\b(?:your |the )?(?:payment|deposit)(?:\s+payment)?(?:\s+of\s+(?:(?:NZD|AUD|USD)\s*)?(?:(?:NZ|AU|US)?\$\s*)?[\d,]+(?:\.\d{1,2})?(?:\s*(?:NZD|AUD|USD))?|\s+(?:(?:NZD|AUD|USD)\s*)?(?:NZ|AU|US)?\$\s*[\d,]+(?:\.\d{1,2})?)?\s+(?:is\s+|was\s+)?(?:well\s+)?received\s+(?:with\s+thanks|well)(?=\s*(?:$|[.!?,;\n]|and\b))[^.!?\n]*/i,
   /\bwe(?:'ve| have)\s+received\s+(?:your|the)\s+(?:\w+\s+){0,2}?(?:payment|deposit|balance|funds)\b[^.!?\n]*/i,
   /\breceived\s+(?:your|the)\s+(?:\w+\s+){0,2}?(?:payment|deposit|balance|funds)\b[^.!?\n]*/i,
   /\b(?:thank\s+you|thanks|many\s+thanks)\s+(?:so\s+much\s+|very\s+much\s+|again\s+)?for\s+(?:your|the)\s+(?:\w+\s+){0,2}?(?:payment|deposit)\b[^.!?\n]*/i,
