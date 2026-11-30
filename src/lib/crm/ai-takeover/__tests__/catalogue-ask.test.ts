@@ -74,6 +74,7 @@ function deps(over: Partial<PickupListDeps> = {}, composed: string[] = []): Pick
     loadNames: async (ids) => new Map(ids.map((id) => [id, `Guest ${id}`])),
     sentToday: async () => 0,
     hasCatalogue: async () => new Set<string>(),
+    weekly: async () => null,
     compose: async (id): Promise<ComposePreview> => {
       composed.push(id)
       return { canCompose: true, recipient: `${id}@x.co`, mailbox: 'info@client.co', sentToContactLast7Days: 0 }

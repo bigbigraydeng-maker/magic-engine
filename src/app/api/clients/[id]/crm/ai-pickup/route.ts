@@ -14,6 +14,7 @@ import { loadPickupList } from '@/lib/crm/ai-takeover/pickup-list'
 import { pickupSwitches } from '@/lib/crm/ai-takeover/pickup-run'
 import { cataloguesSentToday } from '@/lib/crm/ai-takeover/sent-today'
 import { loadCatalogue } from '@/lib/crm/ai-takeover/view'
+import { createWeeklyMailCheck } from '@/lib/crm/ai-takeover/weekly-mail'
 import { guestsWithCatalogue } from '@/lib/crm/catalogue-line/prod'
 import { CATALOGUE_ONCE_DAYS } from '@/lib/crm/catalogue-line/send-catalogue'
 
@@ -37,6 +38,7 @@ export async function GET(_req: Request, { params }: { params: { id: string } })
     const [catalogue, timeZone] = await Promise.all([loadCatalogue(params.id), loadClientTimeZone(supabaseAdmin, params.id)])
     const { dailyMax } = pickupSwitches(process.env)
     const mailDeps = createMailNewDeps(params.id)
+    const weekly = await createWeeklyMailCheck(supabaseAdmin, params.id, timeZone)
     const rows = await loadPickupList(supabaseAdmin, params.id, {
       timeZone,
       loadNames,
@@ -46,6 +48,7 @@ export async function GET(_req: Request, { params }: { params: { id: string } })
         sinceIso: new Date(Date.now() - CATALOGUE_ONCE_DAYS * 86_400_000).toISOString(),
       }),
       compose: (contactId) => previewCompose({ clientId: params.id, contactId }, mailDeps),
+      weekly,
     }, { dailyMax })
     return NextResponse.json({ catalogue, dailyMax, rows })
   } catch (err) {

@@ -702,6 +702,45 @@ export const TOURISM_PLAYBOOK: IndustryPlaybook = {
   clickWindowMs: 60 * 86_400_000,
 }
 
+/** 员工笔记紧跟着一通没打通的电话（这么多时间之内）= 在记那通没打通的电话，不算已经联系上。 */
+const NOTE_AFTER_FAILED_CALL_MS = 10 * 60_000
+
+/**
+ * 现在还欠着的那个回电约定；没有就是 null。
+ *
+ *  · 取「最近的一条」而不是最早的 —— 同一个人可能被改约过几次，该按最后一次约定打。
+ *  · 丢掉早于 14 天的 —— 那种约定几乎必然是留言解析漏了年份（CTS 线上出现过「1118 天前」）。
+ *  · 约定时间之后员工已经在电话上联系上他（打通的电话或笔记，不是没打通 / 「没人接」；发邮件不算回了电）= 这个约定做完了
+ *    （CTS 2026-11-30 Tessa：到点后记了「一听是 CTS 就挂」，第二周还显示该回电）。
+ *  · 约定记下之后员工又记了「这次不去」= 约定作废（CTS 2026-11-30 Lisa）。
+ */
+function openDueCallback(tps: TouchpointLike[], nowMs: number): string | null {
+  const failedCalls = tps.filter((t) => t.channel === 'phone' && t.unansweredCall).map((t) => ts(t.occurredAt))
+  const describesFailedCall = (t: TouchpointLike): boolean =>
+    t.source === 'me_manual' && failedCalls.some((c) => c <= ts(t.occurredAt) && ts(t.occurredAt) - c <= NOTE_AFTER_FAILED_CALL_MS)
+  const contactedAt = Math.max(
+    0,
+    ...tps
+      .filter(
+        (t) =>
+          t.channel === 'phone' && t.direction === 'outbound' && !t.engagement && !t.automated && !t.action && !t.unansweredCall &&
+          t.outcome !== 'no_answer' && !describesFailedCall(t),
+      )
+      .map((t) => ts(t.occurredAt)),
+  )
+  const declinedAt = Math.max(0, ...tps.filter((t) => t.outcome === 'not_interested_now').map((t) => ts(t.occurredAt)))
+  return (
+    tps
+      .filter((t) => {
+        if (!t.callbackAt) return false
+        const at = ts(t.callbackAt)
+        return at <= nowMs && nowMs - at <= STALE_CALLBACK_MS && contactedAt < at && declinedAt <= ts(t.occurredAt)
+      })
+      .map((t) => t.callbackAt as string)
+      .sort((a, b) => ts(b) - ts(a))[0] ?? null
+  )
+}
+
 /**
  * 一个人属于哪一段。
  *
@@ -869,6 +908,8 @@ export function segmentContact(
     }
   }
 
+  const dueCallback = openDueCallback(tps, nowMs)
+
   // 2) 客户回了话，还没人接。三个条件缺一不可：
   //    · 我们确实先联系过（lastOutbound > 0）—— 否则从没人碰过的新 lead
   //      会因为 inbound > 0 被判成「客户在等我们」，全部涌进最高优先段
@@ -881,26 +922,15 @@ export function segmentContact(
     if (returning) {
       return { ...make('replied', returningReason(returning, now), 'phone'), priority: 0.5, returning }
     }
+    // 他身上还挂着一个到点没打通的回电约定（约定时间在他这次来消息之后）：说出来，别让约定被盖掉
+    // （CTS 2026-11-30 Beverly：周五晚回拨过一次，周日约好的回电从名单上看不见了）。
+    if (dueCallback && ts(dueCallback) > lastInbound) {
+      return { ...make('replied', '约好的回电还没打通，约好之前客人又来过消息', 'phone', dueCallback), priority: 0.5 }
+    }
     return make('replied', `客户来消息了，已经等了 ${humanGap(nowMs - lastInbound)}`, 'phone')
   }
 
-  // 3) 约好的时间到了
-  //
-  // 两处都要防：
-  //  · 取「最近的一条」而不是最早的 —— 同一个人可能被改约过几次，
-  //    该按最后一次约定打，而不是翻出半年前那次。
-  //  · 丢掉早于 14 天的 —— 那种约定几乎必然是留言解析漏了年份。
-  //    CTS 线上 23 条 callback_at 全部落在 30 天以前，最早 2023-07-07，
-  //    名单上显示成「该回电了 · 1118 天前」。入库侧已经拦了，这里再拦一次，
-  //    让存量坏数据不必等清洗就先不出现在名单上。
-  const dueCallback = tps
-    .map((t) => t.callbackAt)
-    .filter((c): c is string => {
-      if (!c) return false
-      const at = ts(c)
-      return at <= nowMs && nowMs - at <= STALE_CALLBACK_MS
-    })
-    .sort((a, b) => ts(b) - ts(a))[0]
+  // 3) 约好的时间到了（判据见 openDueCallback）
   if (dueCallback) {
     return make('callback_due', '之前约好这个时间回电', 'phone', dueCallback)
   }

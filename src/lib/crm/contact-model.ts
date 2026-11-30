@@ -20,6 +20,7 @@
 import type { ContactLike, TouchpointLike } from './segments'
 import { callStanceFromMetadata, engagementFromMetadata, isUnansweredCall } from './segments'
 import { reclassifyStoredOutcome } from './note-parser'
+import { callbackBeforeStatedHoliday } from './note-callback-grounding'
 import { isDoNotContact } from './dnc'
 import { isAutomatedTouch } from './automated-touch'
 
@@ -60,6 +61,13 @@ function actionOf(metadata: Record<string, unknown> | null): 'snooze' | 'unsnooz
   return null
 }
 
+/** 存量回电时间读的时候再核一次：早于原话说的「圣诞后」的不认（判据见 note-callback-grounding）。 */
+function storedCallbackAt(t: TouchpointRowLike): string | null {
+  const at = (t.metadata?.callback_at as string) ?? null
+  if (!at || !t.raw) return at
+  return callbackBeforeStatedHoliday(t.raw, at, new Date(t.occurred_at), 'Pacific/Auckland') ? null : at
+}
+
 /** 一条触点行 → ContactLike.touchpoints 里的一条（读侧共用）。 */
 export function buildTouchpointLike(t: TouchpointRowLike): TouchpointLike {
   const md = t.metadata ?? null
@@ -71,7 +79,7 @@ export function buildTouchpointLike(t: TouchpointRowLike): TouchpointLike {
     outcome: reclassifyStoredOutcome((md?.outcome as string) ?? null, t.raw) ?? null,
     source: t.source,
     travelWindow: (md?.travel_window as string) ?? null,
-    callbackAt: (md?.callback_at as string) ?? null,
+    callbackAt: storedCallbackAt(t),
     // 邮件打开 / 链接点开 = 行为信号，不是真人消息；分段规则要靠它避开「假装回话了」。
     engagement: engagementFromMetadata(md),
     // 群发 / AI 外呼 / 机器写的自动回复 —— 不算「我们出手」。判据由 automated-touch 统一。

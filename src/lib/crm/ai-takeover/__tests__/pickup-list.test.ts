@@ -11,6 +11,7 @@ function deps(over: Partial<PickupListDeps> = {}, composed: string[] = []): Pick
     loadNames: async (ids) => new Map(ids.map((id) => [id, `Guest ${id}`])),
     sentToday: async () => 0,
     hasCatalogue: async () => new Set<string>(),
+    weekly: async () => null,
     compose: async (id): Promise<ComposePreview> => {
       composed.push(id)
       return { canCompose: true, recipient: `${id}@x.co`, mailbox: 'info@client.co', sentToContactLast7Days: 1 }
@@ -77,6 +78,24 @@ describe('loadPickupList', () => {
     expect(rows.map((r) => [r.contactId, r.status, r.message])).toEqual([
       ['c', 'cannot_send', '这个客人没有可用的邮箱。'],
       ['a', 'ready', null],
+    ])
+  })
+
+  it('a guest at the weekly limit shows the real count and date, and does not use a place', async () => {
+    const rows = await loadPickupList(db(world(), []), CLIENT, deps({
+      weekly: async (id) => (id === 'c' ? { count: 2, max: 2, blockedUntil: '12月3日' } : { count: 0, max: 2, blockedUntil: null }),
+    }), { now: NOW, dailyMax: 1 })
+    expect(rows.map((r) => [r.contactId, r.status, r.sentLast7Days])).toEqual([['c', 'cannot_send', 2], ['a', 'ready', 0]])
+    expect(rows[0].message).toContain('12月3日')
+  })
+
+  it('a pickup guest whose staff note asks for the catalogue goes ahead of the older ones, keeping its rule', async () => {
+    const tables = world()
+    tables.contact_touchpoints.push({ id: 'ask', client_id: CLIENT, contact_id: 'a', channel: 'phone', direction: 'outbound', occurred_at: '2026-11-16T03:00:00.000Z', summary: null, raw: 'please send 2027 catalogue', metadata: { outcome: 'no_answer' }, source: 'me_manual' })
+    const rows = await loadPickupList(db(tables, []), CLIENT, deps(), { now: NOW, dailyMax: 1 })
+    expect(rows.map((r) => [r.contactId, r.rule, r.keepWithStaff, r.status])).toEqual([
+      ['a', 'not_reached', false, 'ready'],
+      ['c', 'never_called', false, 'queued'],
     ])
   })
 })
