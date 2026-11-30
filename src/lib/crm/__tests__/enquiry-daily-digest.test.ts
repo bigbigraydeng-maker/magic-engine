@@ -169,7 +169,7 @@ describe('信的内容', () => {
   })
 
   it('🔴 正文不带客人的邮箱和电话，但有直达后台的链接', () => {
-    const html = buildEnquiryBody({ clientId: CLIENT, clientName: 'CTS Tours NZ', day: 'Tue 24 Nov', timeZone: TZ, digest })
+    const html = buildEnquiryBody({ clientId: CLIENT, clientName: 'CTS Tours NZ', day: 'Tue 24 Nov', timeZone: TZ, digest, today: 'Wed 25 Nov', callbacks: [] })
     expect(html).not.toContain('@example.com')
     expect(html).not.toContain('555 1234')
     expect(html).toContain('/crm/all?contact=p1')
@@ -178,7 +178,7 @@ describe('信的内容', () => {
 
   it('0 个咨询也照说「0」，不装作没这封信', () => {
     const empty = buildEnquiryDigest([], new Map())
-    const html = buildEnquiryBody({ clientId: CLIENT, clientName: 'CTS', day: 'Tue 24 Nov', timeZone: TZ, digest: empty })
+    const html = buildEnquiryBody({ clientId: CLIENT, clientName: 'CTS', day: 'Tue 24 Nov', timeZone: TZ, digest: empty, today: 'Wed 25 Nov', callbacks: [] })
     expect(html).toContain('No new enquiries')
     expect(buildEnquirySubject('CTS', 'Tue 24 Nov', empty)).toContain('0 new enquiries')
   })
@@ -187,7 +187,7 @@ describe('信的内容', () => {
     const send = vi.fn()
     const mailer: DigestMailer = { emails: { send } }
     const r = await sendEnquiryDailyDigest({
-      clientId: CLIENT, clientName: 'CTS', day: 'x', timeZone: TZ, digest,
+      clientId: CLIENT, clientName: 'CTS', day: 'x', timeZone: TZ, digest, today: 'x', callbacks: [],
       recipients: [], apiKey: 'k', mailerFactory: () => mailer,
     })
     expect(r.sent).toBe(false)
