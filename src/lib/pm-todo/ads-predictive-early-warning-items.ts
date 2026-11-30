@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { APP_BASE } from './binding-request-items'
 import type { ManualItem } from './manual-item-types'
-import { readTodoState } from '@/lib/ads-strategy/monitoring/predictive-early-warning/switch'
+import { dayMessages, loadEarlyWarningState } from '@/lib/ads-strategy/monitoring/predictive-early-warning/state'
 import { accountDayKey } from '@/lib/ads-strategy/intraday-spend/sample'
 
 export type AdsPredictiveEarlyWarningItemKind = 'ads_predictive_early_warning_alert'
@@ -15,23 +16,17 @@ export async function pushAdsPredictiveEarlyWarningItems(
 ): Promise<void> {
   const day = accountDayKey(NZ_TZ, now)
   if (!day) return
-  const { data, error } = await supabase.from('clients').select('id, name, leads_config')
-  if (error) return
-  for (const row of data ?? []) {
-    const r = row as { id?: string; name?: string | null; leads_config?: unknown }
-    const clientId = r.id
-    if (typeof clientId !== 'string') continue
-    const todo = readTodoState(r.leads_config, day)
-    if (!todo || todo.items.length === 0) continue
-    const name = r.name || nameOf(clientId)
-    for (const item of todo.items) {
+  const state = await loadEarlyWarningState(supabase).catch(() => null)
+  if (!state) return
+  for (const [clientId, days] of Object.entries(state)) {
+    for (const message of dayMessages(days[day])) {
       bucket.push({
         kind: 'ads_predictive_early_warning_alert',
         client_id: clientId,
-        client_name: name,
-        what: item.what,
-        how: item.how,
-        href: item.href,
+        client_name: nameOf(clientId),
+        what: `「${nameOf(clientId)}」广告预警：${message}`,
+        how: '打开广告健康页看花费与成效；系统不会自动改预算或暂停。',
+        href: `${APP_BASE}/dashboard/clients/${encodeURIComponent(clientId)}/ads-health`,
       })
     }
   }
