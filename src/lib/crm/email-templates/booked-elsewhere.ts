@@ -4,15 +4,19 @@
  * checks only ever looked at the record being written to, and a guest who had paid a deposit got a "pick your dates"
  * letter.
  *
- * Booked = an active booking, or a stage whose marketing action is won / postsale (never a client's stage names).
+ * Booked = an active booking, a stage whose marketing action is won / postsale, or one of the platform's paid stages
+ * (booking-overview-reads PAID_STAGES: a guest marked "deposit paid" often has no order row yet).
  * Same person (leaning to "stop and let a person look"): the same phone number, the same e-mail address, or the same
- * family name with first names that match or shorten one another (Pete / Peter).
+ * family name with first names that match or shorten one another (Pete / Peter). Titles and accents are ignored;
+ * placeholder names ("Facebook User") match nobody.
  * A guest with their own booking is not this check's business: letters to booked guests are normal.
  * Human-written mails (no template, no AI draft) are never checked: staff answer whoever writes to them.
  * A failed read refuses the send.
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { PAID_STAGES } from '@/lib/crm/booking-overview-reads'
+import { normalisePhone } from '@/lib/crm/identity'
 import { fetchAll } from '@/lib/supabase-paginate'
 
 export interface PersonKeys {
@@ -32,18 +36,24 @@ export interface BookedMatch {
 
 const BOOKED_ACTIONS = ['won', 'postsale']
 const MIN_SHORT_NAME = 3
-const PHONE_TAIL = 8
+const TITLES: ReadonlySet<string> = new Set(['mr', 'mrs', 'ms', 'miss', 'mx', 'dr', 'prof', 'sir', 'madam', 'jr', 'sr'])
+const PLACEHOLDERS: ReadonlySet<string> = new Set(['user', 'guest', 'customer', 'unknown', 'test', 'client', 'visitor', 'anonymous', 'whatsapp', 'facebook', 'instagram'])
 
-const phoneKey = (p: string): string => {
-  const d = p.replace(/\D/g, '')
-  return d.length >= PHONE_TAIL ? d.slice(-PHONE_TAIL) : ''
+/** The whole number with its country, so an Australian and a New Zealand mobile with the same digits stay two people. */
+function phoneKey(p: string): string {
+  const n = normalisePhone(p, 'NZ')
+  return n === null || /^\+\d{0,4}0{6,}$/.test(n) ? '' : n
 }
 
 /** [first, family]; null when the record does not carry both (an e-mail address or a single word proves nothing). */
 function nameParts(name: string | null): [string, string] | null {
   if (!name || name.includes('@')) return null
-  const words = name.toLowerCase().replace(/[（(][^）)]*[）)]/g, ' ').replace(/[^\p{L}' -]/gu, ' ').split(/\s+/).filter(Boolean)
-  if (words.length < 2) return null
+  const plain = name.normalize('NFKD').replace(/\p{M}/gu, '').replace(/[’‘`]/g, "'").toLowerCase().replace(/[（(][^）)]*[）)]/g, ' ')
+  // "Jordan, Peter" is Peter Jordan.
+  const comma = plain.split(',')
+  const ordered = comma.length === 2 ? `${comma[1]} ${comma[0]}` : plain
+  const words = ordered.replace(/[^\p{L}' -]/gu, ' ').split(/\s+/).filter((w) => w !== '' && !TITLES.has(w))
+  if (words.length < 2 || words.some((w) => PLACEHOLDERS.has(w))) return null
   return [words[0], words[words.length - 1]]
 }
 
@@ -90,8 +100,8 @@ async function bookedIds(db: SupabaseClient, clientId: string): Promise<string[]
     db.from('crm_bookings').select('contact_id').eq('client_id', clientId).eq('status', 'active').order('id', { ascending: true }).range(from, to))
   const stages = await db.from('client_pipeline_stages').select('stage_key').eq('client_id', clientId).in('marketing_action', BOOKED_ACTIONS)
   if (stages.error) throw new Error(`client_pipeline_stages: ${stages.error.message}`)
-  const keys = ((stages.data ?? []) as Array<{ stage_key: string }>).map((s) => s.stage_key)
-  const staged = keys.length === 0 ? [] : await fetchAll<{ id: string }>((from, to) =>
+  const keys = [...new Set([...PAID_STAGES, ...((stages.data ?? []) as Array<{ stage_key: string }>).map((s) => s.stage_key)])]
+  const staged = await fetchAll<{ id: string }>((from, to) =>
     db.from('contacts').select('id').eq('client_id', clientId).in('stage', keys).order('id', { ascending: true }).range(from, to))
   return [...new Set([...bookings.map((b) => b.contact_id), ...staged.map((s) => s.id)])]
 }

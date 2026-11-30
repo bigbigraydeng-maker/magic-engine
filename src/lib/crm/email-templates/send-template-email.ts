@@ -67,14 +67,26 @@ async function bookedElsewhereRefusal(args: SendTemplateEmailArgs): Promise<Send
     return { ok: false, status: 409, reason: 'booked_elsewhere', error, meta: { ...meta, blockDetail: `contact=${hit.contactId};by=${hit.reason}` } }
   } catch (err) {
     console.error('[send-template-email] 查别的记录订团失败:', err instanceof Error ? err.message : err)
-    return { ok: false, status: 503, reason: 'booked_unverifiable', error: GATE_MESSAGES.booked_unverifiable, meta: { ...meta, blockDetail: 'unverifiable' } }
+    return { ok: false, status: 409, reason: 'booked_unverifiable', error: GATE_MESSAGES.booked_unverifiable, meta: { ...meta, blockDetail: 'unverifiable' } }
+  }
+}
+
+async function sendAlreadySeen(args: SendTemplateEmailArgs): Promise<boolean> {
+  if (typeof args.requestId !== 'string') return false
+  try {
+    return (await createMailNewDeps(args.clientId).store.findPriorSend(args.clientId, args.requestId, args.contactId)) !== null
+  } catch (err) {
+    console.error('[send-template-email] 查之前的发送记录失败:', err instanceof Error ? err.message : err)
+    return false
   }
 }
 
 export async function sendTemplateEmail(args: SendTemplateEmailArgs): Promise<SendMailNewResult | SendCrash> {
   const record = { clientId: args.clientId, contactId: args.contactId, requestId: args.requestId, actorEmail: args.actorEmail }
   const refused = await bookedElsewhereRefusal(args)
-  if (refused !== null) {
+  // A request id the send has already seen belongs to the send: it replays its own answer and never mails twice, so a
+  // retry of a letter that did go out must not be told it did not.
+  if (refused !== null && !(await sendAlreadySeen(args))) {
     await recordSendAttemptProd({ ...record, result: refused })
     return refused
   }

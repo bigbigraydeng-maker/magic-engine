@@ -84,6 +84,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     expectedRecipient: payload?.expectedRecipient, template: null, aiDrafted: true,
   })
   if ('crashed' in result) return NextResponse.json({ error: result.message, reason: 'internal_error' }, { status: 503 })
-  if (!result.ok) return NextResponse.json({ error: result.error, reason: result.reason }, { status: result.status })
+  // `final`: the problem is the guest, not the text, so the page does not offer "fix and send again".
+  if (!result.ok) return NextResponse.json({ error: result.error, reason: result.reason, ...(result.reason === 'booked_elsewhere' ? { final: true } : {}) }, { status: result.status })
   return NextResponse.json({ ok: true, messageId: result.messageId, conversationId: result.conversationId, duplicate: result.duplicate === true })
 }
