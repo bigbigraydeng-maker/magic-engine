@@ -17,10 +17,11 @@ PM 2026-12-01 回「准备」：补齐应用资料、写好审核文字和两段
 
 ## 二、只能 PM 本人做的（按顺序）
 
-1. **加一位后备管理员**（Meta 安全中心也在提醒缺 1 位；设计稿 R7 要求点申报前至少两位）：https://business.facebook.com/latest/settings/people?business_id=1265811139097132 。开发者后台里应用本身有几位管理员没查到。
-2. **点「成为技术提供方」**（撤不回）：https://developers.facebook.com/apps/1867184534115905/use_cases/customize/overview/?business_id=1265811139097132&use_case_enum=WHATSAPP_BUSINESS_MESSAGING → 左边「成为技术提供方」→「继续」。
-3. **录两段视频**（第四节）。
-4. 看完材料回「交」，才提交审核。Meta 官方写平均约 24 小时出结果（实际多久没验证）。
+后备管理员已满足，不用加：2026-12-01 看「人员」页，Jundong 和 PM 都是完全访问权限（设计稿 R7 要求至少两位）。
+
+1. **点「成为技术提供方」**（撤不回）：https://developers.facebook.com/apps/1867184534115905/use_cases/customize/overview/?business_id=1265811139097132&use_case_enum=WHATSAPP_BUSINESS_MESSAGING → 左边「成为技术提供方」→「继续」。
+2. **录两段视频**（第四节）。
+3. 看完材料回「交」，才提交审核。Meta 官方写平均约 24 小时出结果（实际多久没验证）。
 
 ## 三、审核文字（英文，原样粘贴）
 
