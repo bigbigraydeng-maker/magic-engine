@@ -6,8 +6,9 @@ import { join } from 'node:path'
 
 export const CARD_WIDTH = 1080
 export const CARD_HEIGHT = 1920
-// Text shorter than this share of the card height (about 23px of 1920) is unreadable background detail.
-export const READABLE_HEIGHT_RATIO = 0.012
+// Text shorter than this share of the card height (about 15px of 1920) is unreadable. It is ignored as
+// background detail, and it also does not count as showing a declared line.
+export const READABLE_HEIGHT_RATIO = 0.008
 
 export class OpenerCardGateError extends Error {
   constructor(code, message) {
@@ -22,13 +23,25 @@ export function readCardText(path, execFn = execFileSync) {
   return JSON.parse(execFn('swift', [script, path], { encoding: 'utf8', timeout: 120000 }))
 }
 
-// Keep letters, digits and the signs that change a claim's meaning; drop spacing, accents and punctuation.
-export function normalizeCardText(value) {
+// One spelling for dashes, and no spaces around a separator that sits between two figures.
+function foldCardText(value) {
   return String(value)
     .normalize('NFKD')
     .replace(/\p{M}/gu, '')
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}$%€£¥]/gu, '')
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
+    .replace(/(\d)\s*([.,/:+-])\s*(?=\d)/g, '$1$2')
+}
+
+// Keep letters, digits, the signs that change a claim's meaning, and separators in front of a figure
+// ($29.99 and $2,999 are different prices); drop spacing, accents and other punctuation.
+export function normalizeCardText(value) {
+  return foldCardText(value).replace(/(?![.,/:+-]\d)[^\p{L}\p{N}$%€£¥]/gu, '')
+}
+
+// Every figure with its separators, so each one must match as a whole.
+function figuresIn(texts) {
+  return new Set(texts.flatMap((t) => foldCardText(t).match(/\d+(?:[.,/:+-]\d+)*%?/g) ?? []))
 }
 
 // A logo mark is often read as one stray letter in front of the name; single letters carry no claim.
@@ -37,14 +50,19 @@ function readableWords(observed) {
 }
 
 export function compareCardText(lines, observations) {
+  const readable = observations.filter((o) => o.heightRatio >= READABLE_HEIGHT_RATIO)
   const declared = lines.map(normalizeCardText)
   const declaredAll = declared.join('')
-  const seen = observations.map((o) => normalizeCardText(readableWords(o.text).join(' ')))
+  const declaredFigures = figuresIn(lines)
+  const seen = readable.map((o) => normalizeCardText(readableWords(o.text).join(' ')))
   const seenAll = seen.join('')
-  const undeclared = observations
-    .filter((o, i) => o.heightRatio >= READABLE_HEIGHT_RATIO && seen[i] !== '' && !declaredAll.includes(seen[i]))
+  const seenFigures = figuresIn(readable.map((o) => o.text))
+  const undeclared = readable
+    .filter((o, i) => seen[i] !== '' && (!declaredAll.includes(seen[i]) || [...figuresIn([o.text])].some((f) => !declaredFigures.has(f))))
     .map((o) => o.text)
-  const notOnCard = lines.filter((_, i) => declared[i] === '' || !seenAll.includes(declared[i]))
+  const notOnCard = lines.filter(
+    (line, i) => declared[i] === '' || !seenAll.includes(declared[i]) || [...figuresIn([line])].some((f) => !seenFigures.has(f)),
+  )
   return { undeclared, notOnCard }
 }
 

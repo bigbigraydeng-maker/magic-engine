@@ -119,7 +119,11 @@ export function collectFactClaims(brief: unknown): FactClaim[] {
   const props = isRecord(remotion) ? remotion.props : null
   if (!props) return []
   const claims: FactClaim[] = []
-  walkFacts(props, claims, new Set())
+  const seen = new Set<string>()
+  walkFacts(props, claims, seen)
+  // Wording on an opener card carries no source, so it is kept and cannot pass on its own.
+  const opener = isRecord(remotion) ? remotion.opener : null
+  if (isRecord(opener)) addLines(opener, claims, seen)
   return claims
 }
 

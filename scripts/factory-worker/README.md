@@ -85,6 +85,7 @@ the relay can therefore report a missing/unregistered recipe without production 
 - 片头整屏开场卡（可选，任何模板都能用）：`brief.remotion.opener = { "image": "cards/xxx.png", "seconds": 1.5, "lines": ["图上第一行", "图上第二行", ...] }`。
   - `image` 是 1080×1920 的 png/jpg，放在该客户的 `remotion-assets/`；`seconds` 0.5–4；`lines` 按阅读顺序逐行写出图上的全部文字（含 logo 里的字和条件小字）。
   - `lines` 进红线复扫文字和字幕。出片前用 macOS 自带文字识别核对：图上有、`lines` 里没写的字，或写了但图上认不出的字，一律拒单。需要出片机装有 `swift`（Xcode 命令行工具）。
+  - 数字（含小数点、千分位、连字符）必须和图上逐个一致；高度不足约 15 像素的字不算数。素材双签审核把 `lines` 当作没写出处的说法，不能自动放行。
   - 成片时长 = 开场卡 + 模板时长；只出 9:16。
   - 配乐：`musicStartSec` ≥ 开场卡秒数时，开场卡用它前面那段，模板部分听到的和不带卡时一样；否则 list / montage（卡点模板）开场卡静音，其余模板从卡开始播。
 - 批准前要过的自动检查：成片必须有音轨，且工单 `brief.copy.endcard` 要有 cta 和 url（见 `docs/audits/2026-10-05-remotion-r2a-worker-branch.md`）。

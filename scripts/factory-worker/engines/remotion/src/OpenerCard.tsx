@@ -1,5 +1,7 @@
 import React from 'react'
 import { AbsoluteFill, Audio, Img, interpolate, Sequence, staticFile, useCurrentFrame, useVideoConfig } from 'remotion'
+import { templateProps } from './aspect'
+import { computeAtmosphereTiming, parseAtmosphereProps } from './atmosphere'
 import { openerFrames, openerMusicPlan, OPENER_KEY, parseOpener, type Opener } from './opener'
 import { TemplateMusicMuted } from './templateAudio'
 
@@ -9,11 +11,28 @@ export function splitOpener(raw: Record<string, unknown>): { opener: Opener | nu
   return { opener: value === undefined || value === null ? null : parseOpener(value), rest }
 }
 
-const Soundtrack: React.FC<{ file: string; trackStartFrame: number; gain: number }> = ({ file, trackStartFrame, gain }) => {
+const Soundtrack: React.FC<{ file: string; trackStartFrame: number; gain: number; envelope: MusicEnvelope }> = ({ file, trackStartFrame, gain, envelope }) => {
   const frame = useCurrentFrame()
   const { durationInFrames } = useVideoConfig()
-  const volume = interpolate(frame, [0, 6, durationInFrames - 36, durationInFrames - 4], [0, 1, 1, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })
-  return <Audio src={staticFile(file)} startFrom={trackStartFrame} volume={volume * 0.9 * gain} />
+  const volume = interpolate(frame, [0, envelope.fadeInFrames, durationInFrames - envelope.fadeOutFrom, durationInFrames - envelope.fadeOutTo], [0, 1, 1, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })
+  return <Audio src={staticFile(file)} startFrom={trackStartFrame} volume={volume * envelope.level * gain} />
+}
+
+/** A template's own soundtrack level and fades; `fadeOutFrom` / `fadeOutTo` count back from the last frame. */
+interface MusicEnvelope {
+  level: number
+  fadeInFrames: number
+  fadeOutFrom: number
+  fadeOutTo: number
+}
+
+function musicEnvelope(templateId: string, props: Record<string, unknown>): MusicEnvelope {
+  if (templateId === 'montage') return { level: 1, fadeInFrames: 6, fadeOutFrom: 24, fadeOutTo: 2 }
+  if (templateId === 'atmosphere') {
+    const timing = computeAtmosphereTiming(parseAtmosphereProps(templateProps(props)))
+    return { level: 0.9, fadeInFrames: timing.fadeInFrames, fadeOutFrom: timing.fadeOutFrames, fadeOutTo: 0 }
+  }
+  return { level: 0.9, fadeInFrames: 8, fadeOutFrom: 36, fadeOutTo: 4 }
 }
 
 /**
@@ -40,7 +59,7 @@ export function withOpener(templateId: string, Template: React.FC<Record<string,
         </Sequence>
         {musicFile === null ? null : (
           <Sequence from={plan.fromFrame} durationInFrames={durationInFrames - plan.fromFrame}>
-            <Soundtrack file={musicFile} trackStartFrame={plan.trackStartFrame} gain={typeof rest.musicGain === 'number' ? rest.musicGain : 1} />
+            <Soundtrack file={musicFile} trackStartFrame={plan.trackStartFrame} gain={typeof rest.musicGain === 'number' ? rest.musicGain : 1} envelope={musicEnvelope(templateId, rest)} />
           </Sequence>
         )}
       </AbsoluteFill>

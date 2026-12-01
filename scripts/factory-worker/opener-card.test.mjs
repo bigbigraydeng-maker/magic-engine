@@ -35,6 +35,21 @@ describe('compareCardText', () => {
     expect(compareCardText(LINES, READ.slice(0, -1)).notOnCard).toEqual(['Freight only. Extra charges apply.'])
   })
 
+  it.each([
+    ['Tours from $2,999 per person', 'Tours from $29.99 per person'],
+    ['Save 10-20%', 'Save 1020%'],
+    ['From $2.50', 'From $2'],
+    ['Only 299 spots', 'Only 29 spots'],
+  ])('refuses a card whose figure differs: %s / %s', (declared, painted) => {
+    const result = compareCardText([declared], [seen(painted)])
+    expect(result.undeclared.length + result.notOnCard.length).toBeGreaterThan(0)
+  })
+
+  it('does not count a condition too small to read, and reports small undeclared wording that is still readable', () => {
+    expect(compareCardText(LINES, [...READ.slice(0, -1), seen(LINES[3], 0.004)]).notOnCard).toEqual([LINES[3]])
+    expect(compareCardText(LINES, [...READ, seen('X$99 deposit', 0.0115)]).undeclared).toEqual(['X$99 deposit'])
+  })
+
   it('ignores unreadably small background detail', () => {
     expect(compareCardText(LINES, [...READ, seen('NO FISHING', 0.006)]).undeclared).toEqual([])
   })

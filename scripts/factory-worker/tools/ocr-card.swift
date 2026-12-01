@@ -26,7 +26,8 @@ else {
 let request = VNRecognizeTextRequest()
 request.recognitionLevel = .accurate
 request.usesLanguageCorrection = false
-request.recognitionLanguages = ["en-US", "zh-Hans", "zh-Hant"]
+// Every script this Mac can read, so wording in another language cannot slip past unseen.
+request.recognitionLanguages = try request.supportedRecognitionLanguages()
 try VNImageRequestHandler(cgImage: cg).perform([request])
 let found = (request.results ?? []).compactMap { item -> Observation? in
   guard let best = item.topCandidates(1).first else { return nil }
