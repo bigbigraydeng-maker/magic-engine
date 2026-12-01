@@ -4,7 +4,7 @@ title: ME 总后台与客户工作台侧栏 Phase1 菜单重组（不改链接�
 status: done
 owner: agent
 decided_on: 2026-12-01
-source: session:9aa5
+source: pr:4044
 verify_how: 打开 app 总后台与客户工作台：分组与 Ray 2026-12-01 拍板一致；客户侧无全局等你点头的广告；侧栏不显示 OV 前缀；客户顶栏显示客户名
 done_on: 2026-12-01
 done_ref: pr:4044
