@@ -12,3 +12,4 @@ done_ref: doc:docs/ledger/evidence/2026-12-01-reelsmate-waitlist-email-phone-req
 ---
 替掉 2026-12-01-reelsmate-waitlist-page-live 里「只要一个联系方式」那句，那张卡的登记数核对照旧。
 风险：两样都必填可能让登记变少；12-08 看登记数时一起看。
+PM 12-01 回「我自己」：登记进来由 PM 本人联系（不是俊东）。提醒方式仍是 hello@ 邮件，Telegram 提醒待 PM 定。
