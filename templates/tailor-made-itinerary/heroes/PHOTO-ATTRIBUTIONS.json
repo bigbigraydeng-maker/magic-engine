@@ -85,5 +85,61 @@
     "licenseUrl": "https://www.istockphoto.com/legal/license-agreement",
     "source": "https://www.istockphoto.com/photo/gm526567272",
     "note": "Yuanjiajie peaks, Zhangjiajie; downloaded 2026-11-16 batch; resized to 1400px wide. iStock licence: no AI use, do not pass the file to third parties"
+  },
+  "taipei-101": {
+    "author": "Pexels contributor",
+    "license": "Pexels License",
+    "licenseUrl": "https://www.pexels.com/license/",
+    "source": "https://www.pexels.com/photo/981150/",
+    "note": "Taipei 101 skyline; downloaded 2026-12-01; resized to 1400px wide, JPEG q68"
+  },
+  "yehliu": {
+    "author": "Pexels contributor",
+    "license": "Pexels License",
+    "licenseUrl": "https://www.pexels.com/license/",
+    "source": "https://www.pexels.com/photo/37388307/",
+    "note": "Queen's Head rock, Yehliu; downloaded 2026-12-01; resized to 1400px wide, JPEG q68"
+  },
+  "shifen-waterfall": {
+    "author": "Pexels contributor",
+    "license": "Pexels License",
+    "licenseUrl": "https://www.pexels.com/license/",
+    "source": "https://www.pexels.com/photo/21619624/",
+    "note": "Shifen Waterfall; centre-cropped to 4:3; downloaded 2026-12-01; resized to 1400px wide, JPEG q68"
+  },
+  "jiufen": {
+    "author": "Pexels contributor",
+    "license": "Pexels License",
+    "licenseUrl": "https://www.pexels.com/license/",
+    "source": "https://www.pexels.com/photo/29171167/",
+    "note": "Jiufen Old Street at dusk; downloaded 2026-12-01; resized to 1400px wide, JPEG q68"
+  },
+  "longshan-temple": {
+    "author": "Pexels contributor",
+    "license": "Pexels License",
+    "licenseUrl": "https://www.pexels.com/license/",
+    "source": "https://www.pexels.com/photo/16648648/",
+    "note": "Longshan Temple, Taipei; downloaded 2026-12-01; resized to 1400px wide, JPEG q68"
+  },
+  "sun-moon-lake": {
+    "author": "Pexels contributor",
+    "license": "Pexels License",
+    "licenseUrl": "https://www.pexels.com/license/",
+    "source": "https://www.pexels.com/photo/16681077/",
+    "note": "Sun Moon Lake aerial; downloaded 2026-12-01; resized to 1400px wide, JPEG q68"
+  },
+  "taipei-palace-museum": {
+    "author": "Latinboy",
+    "license": "CC BY-SA 3.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/3.0",
+    "source": "https://commons.wikimedia.org/wiki/File:National_Palace_Museum_Front_View.jpg",
+    "note": "downloaded 2026-12-01; kept at 1920px wide (wide panorama), JPEG q68"
+  },
+  "anping-fort": {
+    "author": "CEphoto, Uwe Aranas",
+    "license": "CC BY-SA 3.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/3.0",
+    "source": "https://commons.wikimedia.org/wiki/File:Tainan_Taiwan_Fort-Zeelandia-01.jpg",
+    "note": "downloaded 2026-12-01; resized to 1400px wide, JPEG q68"
   }
 }
