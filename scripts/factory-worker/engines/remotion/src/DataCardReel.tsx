@@ -1,5 +1,5 @@
 import React from 'react'
-import { AbsoluteFill, Audio, cancelRender, continueRender, delayRender, Img, interpolate, Sequence, spring, staticFile, useCurrentFrame, useVideoConfig } from 'remotion'
+import { AbsoluteFill, cancelRender, continueRender, delayRender, Img, interpolate, Sequence, spring, staticFile, useCurrentFrame, useVideoConfig } from 'remotion'
 import { computeDataCardTiming, DISCLAIMER_OPACITY, HOOK_SETTLE_FRAMES, SUBLABEL_OPACITY, parseDataCardProps, type DataCardProps } from './datacard'
 import { FrameOverlay } from './FrameOverlay'
 import { overlayWindows, resolveFramePlan } from './frame'
@@ -7,6 +7,7 @@ import { FPS } from './timing'
 import { fontFamily } from './theme'
 import { templateProps } from './aspect'
 import { useStage } from './stage'
+import { TemplateAudio } from './templateAudio'
 
 const ROW_GAP = 12
 const CARD_PAD = 24
@@ -167,7 +168,7 @@ export const DataCardReel: React.FC<Record<string, unknown>> = (rawProps) => {
       </div>
       </FontGate>
       <FrameOverlay totalFrames={timing.totalFrames} hook={plan.hook} endCard={plan.endCard} brandColor={props.brandColor} />
-      {props.musicFile !== null ? <Audio src={staticFile(props.musicFile)} volume={vol * 0.9 * (props.musicGain ?? 1)} startFrom={Math.round((props.musicStartSec ?? 0) * FPS)} /> : null}
+      {props.musicFile !== null ? <TemplateAudio src={staticFile(props.musicFile)} volume={vol * 0.9 * (props.musicGain ?? 1)} startFrom={Math.round((props.musicStartSec ?? 0) * FPS)} /> : null}
     </AbsoluteFill>
   )
 }

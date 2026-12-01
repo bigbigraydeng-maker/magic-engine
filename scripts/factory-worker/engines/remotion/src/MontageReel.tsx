@@ -1,11 +1,12 @@
 import React from 'react'
-import { AbsoluteFill, Audio, interpolate, OffthreadVideo, Sequence, staticFile, useCurrentFrame, useVideoConfig } from 'remotion'
+import { AbsoluteFill, interpolate, OffthreadVideo, Sequence, staticFile, useCurrentFrame, useVideoConfig } from 'remotion'
 import { Logo } from './components'
 import { FrameOverlay } from './FrameOverlay'
 import { overlayWindows, resolveFramePlan } from './frame'
 import { fontFamily } from './theme'
 import { aspectFromCanvas, portraitCoverBox, templateProps } from './aspect'
 import { useStage } from './stage'
+import { TemplateAudio } from './templateAudio'
 import {
   parseMontageReelProps,
   computeMontageTiming,
@@ -93,7 +94,7 @@ export const MontageReel: React.FC<Record<string, unknown>> = (rawProps) => {
       {logoUntil > timing.logoFrom ? <Sequence from={timing.logoFrom} durationInFrames={logoUntil - timing.logoFrom}><Logo file={props.logoFile} /></Sequence> : null}
       <AbsoluteFill style={{ background: '#000', opacity: 1 - fade }} />
       <FrameOverlay totalFrames={timing.totalFrames} hook={plan.hook} endCard={plan.endCard} brandColor={props.brandColor} />
-      <Audio src={staticFile(props.musicFile)} volume={vol * (props.musicGain ?? 1)} />
+      <TemplateAudio src={staticFile(props.musicFile)} volume={vol * (props.musicGain ?? 1)} />
     </AbsoluteFill>
   )
 }
