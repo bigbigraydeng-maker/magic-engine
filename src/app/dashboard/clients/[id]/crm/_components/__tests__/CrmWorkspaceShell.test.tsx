@@ -89,8 +89,9 @@ afterEach(() => {
 })
 
 describe('CrmWorkspaceShell', () => {
-  it('defaults to collapsed with empty storage', () => {
+  it('defaults to collapsed with empty storage', async () => {
     render(<CrmWorkspaceShell clientId={CLIENT}>body</CrmWorkspaceShell>)
+    await screen.findByRole('button', { name: '菜单' })
     expect(sidebarAttr()).toBe('closed')
     expect(styleText()).toContain('data-me-sidebar')
     expect(screen.getByRole('button', { name: '菜单' }).getAttribute('aria-expanded')).toBe(
@@ -111,6 +112,7 @@ describe('CrmWorkspaceShell', () => {
 
   it('toggles and persists the state', async () => {
     render(<CrmWorkspaceShell clientId={CLIENT}>body</CrmWorkspaceShell>)
+    await screen.findByRole('button', { name: '菜单' })
     fireEvent.click(screen.getByRole('button', { name: '菜单' }))
     await waitFor(() => {
       expect(sidebarAttr()).toBe('open')
@@ -124,8 +126,9 @@ describe('CrmWorkspaceShell', () => {
     expect(localStorage.getItem('me.crm.sidebarCollapsed')).toBe('1')
   })
 
-  it('links back to the ME dashboard with secondary styling', () => {
+  it('links back to the ME dashboard with secondary styling', async () => {
     render(<CrmWorkspaceShell clientId={CLIENT}>body</CrmWorkspaceShell>)
+    await screen.findByText('回 ME 主菜单')
     const link = screen.getByText('回 ME 主菜单').closest('a')
     expect(link?.getAttribute('href')).toBe('/dashboard')
     expect(link?.className ?? '').not.toContain('font-bold')
@@ -296,8 +299,9 @@ describe('CrmWorkspaceShell', () => {
     expect(screen.queryByText('销售进度')).toBeNull()
   })
 
-  it('uses the expected sizes and accessible focus styles', () => {
+  it('uses the expected sizes and accessible focus styles', async () => {
     render(<CrmWorkspaceShell clientId={CLIENT}>body</CrmWorkspaceShell>)
+    await screen.findByText('今天先联系')
     const today = screen.getByText('今天先联系')
     expect(today.className).toContain('text-base')
     expect(today.className).toContain('px-4')

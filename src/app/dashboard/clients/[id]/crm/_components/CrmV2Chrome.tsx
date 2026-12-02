@@ -29,7 +29,7 @@ import { isSamePagePath, type CrmNavGate } from '@/lib/crm/workspace-shell'
  */
 export const CRM_V2_CSS = String.raw`
 [data-crm-v2]{--crm-muted:#6F6A61}
-[data-crm-v2] [data-crm-back],[data-crm-v2] [data-crm-legacy-title],[data-crm-v2] [data-crm-legacy-desc],[data-crm-v2] [data-crm-more]{display:none !important}
+[data-crm-v2] [data-crm-back],[data-crm-v2] [data-crm-legacy-title],[data-crm-v2] [data-crm-legacy-desc],[data-crm-v2] [data-crm-more],[data-crm-v2] [data-crm-waiting-banner]{display:none !important}
 [data-crm-v2] .text-me-charcoal\/30,[data-crm-v2] .text-me-charcoal\/40,[data-crm-v2] .text-me-charcoal\/45,[data-crm-v2] .text-me-charcoal\/50,[data-crm-v2] .text-me-charcoal\/60{color:var(--crm-muted)}
 [data-crm-v2] .text-me-ochre,[data-crm-v2] .hover\:text-me-ochre:hover{color:#1A1A1A}
 `
