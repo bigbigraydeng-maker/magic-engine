@@ -87,6 +87,7 @@ export function AiPickupWaitingBanner({ clientId }: { clientId: string }) {
     <div
       role="status"
       data-testid="ai-pickup-waiting-banner"
+      data-crm-waiting-banner
       className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-me-ochre/15 px-3 py-2 text-sm font-semibold text-me-charcoal"
     >
       <span>

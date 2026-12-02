@@ -32,7 +32,7 @@ import {
   type StorageLike,
 } from '@/lib/crm/workspace-shell'
 import { isCrmV2Enabled } from '@/lib/crm/workspace-shell-v2'
-import { useBookingsAccess, useTemplatesProbe } from './useCrmNavAccess'
+import { crmTemplatesProbeSessionKey, useBookingsAccess, useTemplatesProbe } from './useCrmNavAccess'
 import { CRM_V2_CSS, CrmV2PageTop, CrmV2TopNav } from './CrmV2Chrome'
 import { CrmChromeBoundary } from './CrmChromeBoundary'
 
@@ -61,9 +61,20 @@ const SHELL_CSS =
  * client-side navigation inline scripts do not run, so the layout effect in
  * the component covers that case.
  */
-const INIT_SCRIPT = `try{if(localStorage.getItem(${JSON.stringify(
-  CRM_SIDEBAR_STORAGE_KEY,
-)})==='0'){var s=document.currentScript;if(s&&s.parentElement){s.parentElement.setAttribute('data-crm-sidebar','open')}}}catch(e){}`
+/**
+ * It also reads the last probe answer kept in session storage (any age is good enough for the
+ * first paint; React revalidates right after hydration):
+ *  - last answer "admin": mark the wrapper v2 and keep the big sidebar closed;
+ *  - last answer "not admin": today's behaviour (open if the person chose expanded);
+ *  - no answer yet: keep it closed, so nobody sees the expanded sidebar flash before we know.
+ */
+function initScript(clientId: string): string {
+  return `try{var s=document.currentScript,p=s&&s.parentElement;if(p){var r=null;try{r=JSON.parse(sessionStorage.getItem(${JSON.stringify(
+    crmTemplatesProbeSessionKey(clientId),
+  )})||'null')}catch(e){}if(r&&r.admin===true){p.setAttribute('data-crm-v2','on');p.setAttribute('data-crm-sidebar','closed')}else if(r&&localStorage.getItem(${JSON.stringify(
+    CRM_SIDEBAR_STORAGE_KEY,
+  )})==='0'){p.setAttribute('data-crm-sidebar','open')}}}catch(e){}`
+}
 
 const FOCUS =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-me-charcoal/40'
@@ -77,9 +88,15 @@ const useIsoLayoutEffect = typeof window === 'undefined' ? useEffect : useLayout
 export function CrmWorkspaceShell({
   clientId,
   children,
+  v2Only = false,
 }: {
   clientId: string
   children: React.ReactNode
+  /**
+   * For pages that never had the CRM chrome (e.g. 客户消息): show the v2 chrome to people who get v2,
+   * and render the page bare, exactly as before, for everyone else.
+   */
+  v2Only?: boolean
 }) {
   const [collapsed, setCollapsed] = useState(true)
 
@@ -88,9 +105,11 @@ export function CrmWorkspaceShell({
   }, [])
 
   const bookingsAllowed = useBookingsAccess(clientId)
-  const { show: templatesAllowed, admin: internalAdmin } = useTemplatesProbe(clientId)
+  const { show: templatesAllowed, admin: internalAdmin, known } = useTemplatesProbe(clientId)
   // Stage 1: only Magic Engine internal admins get the v2 chrome. Stage 2 passes a per-client flag here.
   const v2 = isCrmV2Enabled({ internalAdmin })
+
+  if (v2Only && !v2) return <>{children}</>
 
   const onToggle = () => {
     const next = !collapsed
@@ -100,22 +119,24 @@ export function CrmWorkspaceShell({
 
   return (
     <div
-      data-crm-sidebar={collapsed || v2 ? 'closed' : 'open'}
+      data-crm-sidebar={collapsed || v2 || !known ? 'closed' : 'open'}
       data-crm-v2={v2 ? 'on' : undefined}
       suppressHydrationWarning
     >
-      <script dangerouslySetInnerHTML={{ __html: INIT_SCRIPT }} />
-      <style dangerouslySetInnerHTML={{ __html: v2 ? SHELL_CSS + CRM_V2_CSS : SHELL_CSS }} />
+      <script dangerouslySetInnerHTML={{ __html: initScript(clientId) }} />
+      <style dangerouslySetInnerHTML={{ __html: SHELL_CSS + CRM_V2_CSS }} />
       <div
         className={
-          v2
+          v2 || !known
             ? 'z-30 border-b border-[#EAE6DF] bg-white md:sticky md:top-0'
             : 'z-30 border-b border-me-charcoal/10 bg-[#FBF8F3] md:sticky md:top-0'
         }
       >
         <CrmChromeBoundary>
           <Suspense fallback={null}>
-            {v2 ? (
+            {!known ? (
+              <NeutralBar />
+            ) : v2 ? (
               <V2NavBound
                 clientId={clientId}
                 bookingsAllowed={bookingsAllowed}
@@ -146,6 +167,24 @@ export function CrmWorkspaceShell({
       )}
       {children}
     </div>
+  )
+}
+
+/**
+ * What the top bar shows until the first answer arrives: a plain bar the same height as the v2 bar
+ * with only the way back to the ME menu. Neither the old nor the new nav is painted early, so
+ * nothing flips afterwards.
+ */
+function NeutralBar() {
+  return (
+    <nav aria-label="客户跟进导航" className="flex min-h-[56px] items-center bg-white px-6 py-2">
+      <Link
+        href="/dashboard"
+        className={`${FOCUS} rounded-lg px-2 py-2 text-sm text-[#6F6A61] hover:text-[#1A1A1A] hover:underline`}
+      >
+        ME 主菜单
+      </Link>
+    </nav>
   )
 }
 
