@@ -77,7 +77,7 @@ export default function CrmCalendarPage({ params }: { params: { id: string } }) 
   return (
     <div className="mx-auto w-full max-w-5xl px-5 py-6 sm:px-8">
       <div className="mb-4 flex flex-wrap items-center gap-3">
-        <h1 className="text-lg font-semibold text-me-charcoal">到期日历</h1>
+        <h1 data-crm-legacy-title className="text-lg font-semibold text-me-charcoal">到期日历</h1>
         <div className="flex items-center gap-1">
           <button type="button" aria-label="上个月" className="rounded border border-me-charcoal/20 px-2 py-1 text-sm" onClick={() => { setMonth(shiftMonth(month, -1)); setSelected(null) }}>‹</button>
           <span className="min-w-[7rem] text-center text-sm">{yy} 年 {Number(mm)} 月</span>

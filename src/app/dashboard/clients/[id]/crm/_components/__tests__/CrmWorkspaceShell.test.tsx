@@ -219,10 +219,11 @@ describe('CrmWorkspaceShell', () => {
     resetCrmNavProbeCache()
     templatesBody = { featureState: 'x', canEditSettings: true }
     render(<CrmWorkspaceShell clientId={CLIENT}>body</CrmWorkspaceShell>)
+    // A global administrator gets the v2 nav (admin-only stage): 邮件模板 and friends live under 管理 there.
     await waitFor(() => {
-      expect(screen.getByText('邮件模板')).toBeTruthy()
+      expect(screen.getByRole('link', { name: '管理' })).toBeTruthy()
     })
-    expect(screen.getByText('自动发信')).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'AI 写的信' })).toBeTruthy()
   })
 
   it('puts 邮件模板, 自动发信 and 设置 in the right-aligned group', async () => {
