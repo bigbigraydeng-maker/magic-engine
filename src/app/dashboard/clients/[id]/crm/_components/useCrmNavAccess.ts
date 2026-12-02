@@ -18,7 +18,7 @@ import { afterCrmListReady } from '@/lib/crm/list-ready'
 
 const PROBE_TTL_MS = 5 * 60 * 1000
 const bookingsCache = new Map<string, { ok: boolean; at: number }>()
-const templatesCache = new Map<string, { show: boolean; at: number }>()
+const templatesCache = new Map<string, { show: boolean; admin: boolean; at: number }>()
 
 /** Test hook: forget every cached probe answer. */
 export function resetCrmNavProbeCache(): void {
@@ -58,12 +58,22 @@ export function useBookingsAccess(clientId: string): boolean {
   return allowed
 }
 
-export function useTemplatesAccess(clientId: string): boolean {
-  const [show, setShow] = useState(() => fresh(templatesCache.get(clientId))?.show === true)
+export type TemplatesProbe = { show: boolean; admin: boolean }
+
+/**
+ * One request answers two questions: may this person see 邮件模板, and are they a Magic Engine
+ * global admin (the server's `canEditSettings`: global-admin email AND not limited to one client).
+ * `admin` drives UI visibility only (CRM v2 chrome); the APIs keep their own checks.
+ */
+export function useTemplatesProbe(clientId: string): TemplatesProbe {
+  const [probe, setProbe] = useState<TemplatesProbe>(() => {
+    const hit = fresh(templatesCache.get(clientId))
+    return { show: hit?.show === true, admin: hit?.admin === true }
+  })
   useEffect(() => {
     const cached = fresh(templatesCache.get(clientId))
     if (cached !== null) {
-      setShow(cached.show)
+      setProbe({ show: cached.show, admin: cached.admin })
       return
     }
     let cancelled = false
@@ -73,9 +83,10 @@ export function useTemplatesAccess(clientId: string): boolean {
           const res = await fetch(`/api/clients/${clientId}/crm/email-templates`)
           if (!res.ok) return
           const json = (await res.json()) as { featureState?: string; canEditSettings?: boolean }
-          const next = json.featureState === 'ready' || json.canEditSettings === true
-          templatesCache.set(clientId, { show: next, at: Date.now() })
-          if (!cancelled) setShow(next)
+          const admin = json.canEditSettings === true
+          const show = json.featureState === 'ready' || admin
+          templatesCache.set(clientId, { show, admin, at: Date.now() })
+          if (!cancelled) setProbe({ show, admin })
         } catch {
           // Cannot read it: hide, and do not cache.
         }
@@ -86,5 +97,9 @@ export function useTemplatesAccess(clientId: string): boolean {
       cancelWait()
     }
   }, [clientId])
-  return show
+  return probe
+}
+
+export function useTemplatesAccess(clientId: string): boolean {
+  return useTemplatesProbe(clientId).show
 }

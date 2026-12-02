@@ -31,7 +31,9 @@ import {
   type CrmNavItem,
   type StorageLike,
 } from '@/lib/crm/workspace-shell'
-import { useBookingsAccess, useTemplatesAccess } from './useCrmNavAccess'
+import { isCrmV2Enabled } from '@/lib/crm/workspace-shell-v2'
+import { useBookingsAccess, useTemplatesProbe } from './useCrmNavAccess'
+import { CRM_V2_CSS, CrmV2PageTop, CrmV2TopNav } from './CrmV2Chrome'
 
 /**
  * Accessing window.localStorage can itself throw (blocked storage, sandboxed
@@ -85,7 +87,9 @@ export function CrmWorkspaceShell({
   }, [])
 
   const bookingsAllowed = useBookingsAccess(clientId)
-  const templatesAllowed = useTemplatesAccess(clientId)
+  const { show: templatesAllowed, admin: internalAdmin } = useTemplatesProbe(clientId)
+  // Stage 1: only Magic Engine internal admins get the v2 chrome. Stage 2 passes a per-client flag here.
+  const v2 = isCrmV2Enabled({ internalAdmin })
 
   const onToggle = () => {
     const next = !collapsed
@@ -94,23 +98,65 @@ export function CrmWorkspaceShell({
   }
 
   return (
-    <div data-crm-sidebar={collapsed ? 'closed' : 'open'} suppressHydrationWarning>
+    <div
+      data-crm-sidebar={collapsed || v2 ? 'closed' : 'open'}
+      data-crm-v2={v2 ? 'on' : undefined}
+      suppressHydrationWarning
+    >
       <script dangerouslySetInnerHTML={{ __html: INIT_SCRIPT }} />
-      <style dangerouslySetInnerHTML={{ __html: SHELL_CSS }} />
-      <div className="z-30 border-b border-me-charcoal/10 bg-[#FBF8F3] md:sticky md:top-0">
+      <style dangerouslySetInnerHTML={{ __html: v2 ? SHELL_CSS + CRM_V2_CSS : SHELL_CSS }} />
+      <div
+        className={
+          v2
+            ? 'z-30 border-b border-[#EAE6DF] bg-white md:sticky md:top-0'
+            : 'z-30 border-b border-me-charcoal/10 bg-[#FBF8F3] md:sticky md:top-0'
+        }
+      >
         <Suspense fallback={null}>
-          <CrmTopNav
+          {v2 ? (
+            <V2NavBound
+              clientId={clientId}
+              bookingsAllowed={bookingsAllowed}
+              templatesAllowed={templatesAllowed}
+            />
+          ) : (
+            <CrmTopNav
+              clientId={clientId}
+              collapsed={collapsed}
+              onToggle={onToggle}
+              bookingsAllowed={bookingsAllowed}
+              templatesAllowed={templatesAllowed}
+            />
+          )}
+        </Suspense>
+      </div>
+      {v2 && (
+        <Suspense fallback={null}>
+          <V2TopBound
             clientId={clientId}
-            collapsed={collapsed}
-            onToggle={onToggle}
             bookingsAllowed={bookingsAllowed}
             templatesAllowed={templatesAllowed}
           />
         </Suspense>
-      </div>
+      )}
       {children}
     </div>
   )
+}
+
+type V2Bound = { clientId: string; bookingsAllowed: boolean; templatesAllowed: boolean }
+
+/** useSearchParams needs a Suspense boundary, so the v2 pieces read the URL here. */
+function V2NavBound(props: V2Bound) {
+  const pathname = usePathname()
+  const search = useSearchParams().toString()
+  return <CrmV2TopNav {...props} pathname={pathname} search={search} />
+}
+
+function V2TopBound(props: V2Bound) {
+  const pathname = usePathname()
+  const search = useSearchParams().toString()
+  return <CrmV2PageTop {...props} pathname={pathname} search={search} />
 }
 
 function isVisible(

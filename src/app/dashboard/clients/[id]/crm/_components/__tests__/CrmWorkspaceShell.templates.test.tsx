@@ -45,10 +45,12 @@ describe('CrmWorkspaceShell: 邮件模板 link', () => {
     expect(link).toHaveAttribute('href', `/dashboard/clients/${ID}/crm/templates`)
   })
 
-  it('shows for a global administrator even while the feature is off (so they can set it up)', async () => {
+  it('a global administrator (v2 nav) reaches it through 管理 even while the feature is off', async () => {
     stub(async () => json({ featureState: 'unconfigured', canEditSettings: true }))
     render(<CrmWorkspaceShell clientId={ID}>body</CrmWorkspaceShell>)
-    expect(await screen.findByRole('link', { name: /邮件模板/ })).toBeInTheDocument()
+    const manage = await screen.findByRole('link', { name: '管理' })
+    expect(manage).toHaveAttribute('href', `/dashboard/clients/${ID}/crm/manage`)
+    expect(screen.queryByRole('link', { name: /^邮件模板$/ })).toBeNull()
   })
 
   it.each([

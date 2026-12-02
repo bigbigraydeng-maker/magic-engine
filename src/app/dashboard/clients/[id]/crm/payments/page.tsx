@@ -124,13 +124,14 @@ function PageHeader(props: { clientId: string }): JSX.Element {
   return (
     <div>
       <Link
+        data-crm-back
         href={`/dashboard/clients/${props.clientId}`}
         className="text-sm text-me-charcoal/40 hover:text-me-charcoal"
       >
         ← 返回客户
       </Link>
       <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-black text-me-charcoal">付款总览</h1>
+        <h1 data-crm-legacy-title className="text-2xl font-black text-me-charcoal">付款总览</h1>
         <CrmTabs clientId={props.clientId} active="payments" />
       </div>
     </div>

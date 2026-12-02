@@ -40,8 +40,8 @@ export default async function EmailTemplatesPage({ params }: { params: { id: str
   return (
     <Shell>
       <div className="mb-4 flex items-baseline justify-between">
-        <h1 className="text-lg font-semibold text-me-charcoal">邮件模板</h1>
-        <Link href={`/dashboard/clients/${params.id}/crm/all`} className="text-sm underline">
+        <h1 data-crm-legacy-title className="text-lg font-semibold text-me-charcoal">邮件模板</h1>
+        <Link data-crm-back href={`/dashboard/clients/${params.id}/crm/all`} className="text-sm underline">
           回到全部客人
         </Link>
       </div>

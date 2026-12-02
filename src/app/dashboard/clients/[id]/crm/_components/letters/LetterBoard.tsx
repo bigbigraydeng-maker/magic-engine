@@ -183,8 +183,8 @@ export function LetterBoard({ surface, clientId, listUrl, toBoard, title, intro,
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-6">
-      <Link href={back.href} className="text-sm text-me-charcoal/60">← {back.label}</Link>
-      <h1 className="mt-2 text-2xl font-black text-me-charcoal">{title}</h1>
+      <Link data-crm-back href={back.href} className="text-sm text-me-charcoal/60">← {back.label}</Link>
+      <h1 data-crm-legacy-title className="mt-2 text-2xl font-black text-me-charcoal">{title}</h1>
       <p className="mt-1 text-sm text-me-charcoal/70">{intro}</p>
       {loadError && <p className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{loadError} <button className="underline" onClick={() => void load()}>再试一次</button></p>}
       {rows === null && !loadError && <p className="mt-6 text-sm text-me-charcoal/60">正在读名单…</p>}
