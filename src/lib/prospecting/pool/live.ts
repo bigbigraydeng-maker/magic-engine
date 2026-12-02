@@ -69,7 +69,8 @@ export function createLiveDeps(): PoolDeps {
         messages: [{ role: 'user', content: user }],
         model: AI_MODEL,
         singleAttempt: true,
-        maxOutputTokens: 400,
+        // Generous on purpose: if the model spends part of the allowance on reasoning, the JSON must still fit.
+        maxOutputTokens: 1500,
         timeoutMs: 30_000,
       })
       return { text: r.text, inputTokens: r.input_tokens, outputTokens: r.output_tokens }

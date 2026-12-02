@@ -99,7 +99,7 @@ export function resolveRunOptions(eventName: string, data: unknown, env: string 
 export function newReceipt(opts: RunOptions): PoolReceipt {
   return {
     request_id: opts.requestId, dry_run: opts.dryRun, disabled: false, status: 'ok', searches: 0, candidates: 0,
-    checked: 0, qualified: 0, unsure: 0, rejected: 0, unreadable: {}, excluded: {}, ai_calls: 0, ai_failed: 0,
+    checked: 0, qualified: 0, unsure: 0, rejected: 0, unreadable: {}, excluded: {}, ai_calls: 0, ai_failed: 0, ai_parse_errors: 0, site_errors: 0,
     search_errors: 0, spend_usd: 0, stopped_by: null, sample: [],
   }
 }
@@ -284,6 +284,7 @@ export function tally(receipt: PoolReceipt, out: CandidateOutcome): void {
   receipt.spend_usd += out.spendUsd
   if (out.aiCalled) receipt.ai_calls++
   if (out.aiFailed) receipt.ai_failed++
+  if (out.reason === 'ai_parse_error') receipt.ai_parse_errors++
   if (out.state === 'skipped') return
   receipt.checked++
   if (out.state === 'unreadable') bump(receipt.unreadable, String(out.reason))

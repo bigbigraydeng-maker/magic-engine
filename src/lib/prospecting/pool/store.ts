@@ -21,7 +21,7 @@ const PAGE = 1000
 async function allDomains(table: string): Promise<string[]> {
   const out: string[] = []
   for (let from = 0; from < 100_000; from += PAGE) {
-    const { data, error } = await supabaseAdmin.from(table).select('domain').range(from, from + PAGE - 1)
+    const { data, error } = await supabaseAdmin.from(table).select('domain').order('domain', { ascending: true }).range(from, from + PAGE - 1)
     if (error) throw new Error(`${table}.domain read failed: ${error.message}`)
     const rows: Array<{ domain: string | null }> = data ?? []
     for (const r of rows) if (r.domain) out.push(r.domain)
@@ -90,11 +90,18 @@ export function createSupabasePoolStore(poolKey: string): PoolStore {
     },
 
     async spentLast24h() {
-      const { data, error } = await supabaseAdmin
-        .from('prospect_pool_spend').select('est_cost_usd, actual_usd').eq('pool_key', poolKey).gte('started_at', since24h())
-      if (error) throw new Error(`spend read failed: ${error.message}`)
-      const rows: SpendAmounts = data ?? []
-      return rows.reduce((sum, r) => sum + Number(r.actual_usd ?? r.est_cost_usd ?? 0), 0)
+      // Paged (PostgREST returns at most 1000 rows per request): an undercounted day would let the cap overshoot.
+      let total = 0
+      for (let from = 0; from < 100_000; from += PAGE) {
+        const { data, error } = await supabaseAdmin
+          .from('prospect_pool_spend').select('est_cost_usd, actual_usd').eq('pool_key', poolKey).gte('started_at', since24h())
+          .order('started_at', { ascending: true }).order('id', { ascending: true }).range(from, from + PAGE - 1)
+        if (error) throw new Error(`spend read failed: ${error.message}`)
+        const rows: SpendAmounts = data ?? []
+        total += rows.reduce((sum, r) => sum + Number(r.actual_usd ?? r.est_cost_usd ?? 0), 0)
+        if (rows.length < PAGE) break
+      }
+      return total
     },
 
     async dryRunSearchesLast24h() {

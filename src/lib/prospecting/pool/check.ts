@@ -8,7 +8,7 @@
  * No form is submitted, no captcha is touched, no login is attempted.
  */
 
-import { BlockedAddressError, safeFetchText } from '@/lib/net/safe-fetch'
+import { BlockedAddressError, DnsTimeoutError, safeFetchText } from '@/lib/net/safe-fetch'
 import { extractText, extractTitle, looksLikeChallenge } from '@/lib/tools-lab/site-check/homepage'
 import { findAnchors, pickSiteLinks } from './extract'
 import { robotsAllows } from './robots'
@@ -32,7 +32,7 @@ class BudgetExhausted extends Error {}
 
 function classify(err: unknown): UnreadableReason {
   if (err instanceof BlockedAddressError) return 'blocked_address'
-  if (err instanceof BudgetExhausted) return 'timeout'
+  if (err instanceof BudgetExhausted || err instanceof DnsTimeoutError) return 'timeout'
   const name = err instanceof Error ? err.name : ''
   const msg = err instanceof Error ? err.message.toLowerCase() : ''
   if (name === 'TimeoutError' || name === 'AbortError' || msg.includes('timeout') || msg.includes('timed out')) return 'timeout'
@@ -59,17 +59,30 @@ export async function readSite(
   budgetMs: number = SITE_BUDGET_MS,
 ): Promise<SiteReadResult> {
   const deadline = deps.nowMs() + budgetMs
+  // Every request is raced against what is left of the site's budget, so one slow host (or a chain of
+  // slow redirect hops, each with its own timeout inside safeFetchText) can never outlive the step.
   const get = async (url: string, maxBytes: number) => {
     const left = deadline - deps.nowMs()
     if (left < 1000) throw new BudgetExhausted()
-    return deps.fetchText(url, {
-      timeoutMs: Math.min(10_000, left),
-      dnsTimeoutMs: 3000,
-      maxRedirects: 3,
-      maxResponseBytes: maxBytes,
-      userAgent: USER_AGENT,
-      headers: { Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5', 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.7' },
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const expiry = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new BudgetExhausted()), left)
     })
+    try {
+      return await Promise.race([
+        deps.fetchText(url, {
+          timeoutMs: Math.min(8000, left),
+          dnsTimeoutMs: 3000,
+          maxRedirects: 3,
+          maxResponseBytes: maxBytes,
+          userAgent: USER_AGENT,
+          headers: { Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5', 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.7' },
+        }),
+        expiry,
+      ])
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
   }
 
   // 1. robots.txt: the first address that answers sets the site's origin (bare host, www host, plain http).

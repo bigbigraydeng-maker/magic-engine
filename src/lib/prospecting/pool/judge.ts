@@ -20,7 +20,12 @@ export function buildJudgeInput(pages: PageText[]): string {
     const limit = i === 0 ? 2000 : 500
     parts.push(`[${i === 0 ? 'homepage' : 'page'}] ${p.title}\n${p.text.slice(0, limit)}`)
   })
-  const body = parts.join('\n\n').slice(0, MAX_AI_INPUT_CHARS).replace(/<\/?page_text>/gi, '')
+  let body = parts.join('\n\n').slice(0, MAX_AI_INPUT_CHARS)
+  // Strip until stable: nested fragments such as "</page_te</page_text>xt>" must not rebuild a closing tag.
+  for (let prev = ''; prev !== body;) {
+    prev = body
+    body = body.replace(/<\/?page_text\s*>/gi, '')
+  }
   return `<page_text>\n${body}\n</page_text>`
 }
 
@@ -72,11 +77,14 @@ export function validateJudge(raw: unknown, visibleText: string): JudgeOutput {
     quotes: verified.map((q) => maskSensitive(q)),
   }
 
-  if (quoteMismatch) return { ...base, verdict: 'unsure', reason: 'quote_mismatch' }
-  // The model cannot talk its way past the facts it reported itself.
+  // Structural rejections come first: they rest on what the model reported about the company,
+  // and a fabricated quote must never lift a platform or non-target to "unsure".
   if (!base.isOwnSite) return { ...base, verdict: 'rejected', reason: 'not_own_site' }
   if (base.type === 'other') return { ...base, verdict: 'rejected', reason: 'not_target_type' }
   if (base.size === 'large') return { ...base, verdict: 'rejected', reason: 'too_large' }
+  if (quoteMismatch) return { ...base, verdict: 'unsure', reason: 'quote_mismatch' }
   if (base.verdict === 'qualified' && verified.length === 0) return { ...base, verdict: 'unsure', reason: 'quote_mismatch' }
+  // "Qualified" means small or medium; an unknown size is not enough.
+  if (base.verdict === 'qualified' && base.size !== 'small_medium') return { ...base, verdict: 'unsure', reason: 'unclear_business' }
   return base
 }

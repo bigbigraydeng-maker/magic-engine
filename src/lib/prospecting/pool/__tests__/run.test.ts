@@ -263,6 +263,14 @@ describe('reading one site', () => {
     expect(net.requested).not.toContain(`https://${D}/contact`)
   })
 
+  it('one request that never answers is cut off at the site budget (no waiting on slow hops)', async () => {
+    const hang: typeof safeFetchText = () => new Promise(() => {})
+    const started = Date.now()
+    const res = await readSite(D, P, { fetchText: hang, nowMs: () => Date.now() }, 1200)
+    expect(res).toEqual({ ok: false, reason: 'timeout' })
+    expect(Date.now() - started).toBeLessThan(3000)
+  })
+
   it('the real safe-fetch library refuses a loopback host and the reason is "blocked_address" (no network needed)', async () => {
     const res = await readSite('localhost', P, { fetchText: safeFetchText, nowMs: () => Date.now() })
     expect(res).toEqual({ ok: false, reason: 'blocked_address' })

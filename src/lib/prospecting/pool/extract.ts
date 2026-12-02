@@ -119,7 +119,9 @@ export function extractEmails(html: string, text: string, pageUrl: string): Foun
 }
 
 function relatedHost(emailHost: string, siteHost: string): boolean {
-  return emailHost === siteHost || emailHost.endsWith(`.${siteHost}`) || siteHost.endsWith(`.${emailHost}`)
+  // Same host or a subdomain of the site. A PARENT domain (site acme.wixsite.com, mail @wixsite.com)
+  // belongs to a platform, not to the company.
+  return emailHost === siteHost || emailHost.endsWith(`.${siteHost}`)
 }
 
 /**
@@ -154,6 +156,8 @@ export function normalizeWs(s: string): string {
 export function maskSensitive(s: string): string {
   return s
     .slice(0, 400)
+    .replace(/[A-Za-z0-9._%+-]{1,64}＠[A-Za-z0-9.-]{1,255}/g, '[邮箱]')
+    .replace(/[A-Za-z0-9._%+-]{1,64}\s*[[(（]\s*(?:at|AT|@)\s*[\])）]\s*[A-Za-z0-9.-]{1,255}/g, '[邮箱]')
     .replace(EMAIL_RE, '[邮箱]')
-    .replace(/\+?\d[\d\s\-().]{6,}\d/g, '[电话]')
+    .replace(/[+＋]?[\d０-９][\d０-９\s\-－().（）]{6,}[\d０-９]/g, '[电话]')
 }

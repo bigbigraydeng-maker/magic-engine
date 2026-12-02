@@ -189,6 +189,10 @@ export interface PoolReceipt {
   excluded: Record<string, number>
   ai_calls: number
   ai_failed: number
+  /** AI answered but not in the required shape. A high share means the prompt or token limit is wrong. */
+  ai_parse_errors: number
+  /** A site step threw after its retries (counted, the run carries on). */
+  site_errors: number
   search_errors: number
   spend_usd: number
   stopped_by: string | null
