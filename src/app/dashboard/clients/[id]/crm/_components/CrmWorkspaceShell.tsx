@@ -34,6 +34,7 @@ import {
 import { isCrmV2Enabled } from '@/lib/crm/workspace-shell-v2'
 import { useBookingsAccess, useTemplatesProbe } from './useCrmNavAccess'
 import { CRM_V2_CSS, CrmV2PageTop, CrmV2TopNav } from './CrmV2Chrome'
+import { CrmChromeBoundary } from './CrmChromeBoundary'
 
 /**
  * Accessing window.localStorage can itself throw (blocked storage, sandboxed
@@ -112,32 +113,36 @@ export function CrmWorkspaceShell({
             : 'z-30 border-b border-me-charcoal/10 bg-[#FBF8F3] md:sticky md:top-0'
         }
       >
-        <Suspense fallback={null}>
-          {v2 ? (
-            <V2NavBound
-              clientId={clientId}
-              bookingsAllowed={bookingsAllowed}
-              templatesAllowed={templatesAllowed}
-            />
-          ) : (
-            <CrmTopNav
-              clientId={clientId}
-              collapsed={collapsed}
-              onToggle={onToggle}
-              bookingsAllowed={bookingsAllowed}
-              templatesAllowed={templatesAllowed}
-            />
-          )}
-        </Suspense>
+        <CrmChromeBoundary>
+          <Suspense fallback={null}>
+            {v2 ? (
+              <V2NavBound
+                clientId={clientId}
+                bookingsAllowed={bookingsAllowed}
+                templatesAllowed={templatesAllowed}
+              />
+            ) : (
+              <CrmTopNav
+                clientId={clientId}
+                collapsed={collapsed}
+                onToggle={onToggle}
+                bookingsAllowed={bookingsAllowed}
+                templatesAllowed={templatesAllowed}
+              />
+            )}
+          </Suspense>
+        </CrmChromeBoundary>
       </div>
       {v2 && (
-        <Suspense fallback={null}>
-          <V2TopBound
-            clientId={clientId}
-            bookingsAllowed={bookingsAllowed}
-            templatesAllowed={templatesAllowed}
-          />
-        </Suspense>
+        <CrmChromeBoundary>
+          <Suspense fallback={null}>
+            <V2TopBound
+              clientId={clientId}
+              bookingsAllowed={bookingsAllowed}
+              templatesAllowed={templatesAllowed}
+            />
+          </Suspense>
+        </CrmChromeBoundary>
       )}
       {children}
     </div>
