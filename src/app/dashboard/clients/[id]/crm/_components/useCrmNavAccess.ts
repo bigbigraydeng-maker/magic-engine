@@ -18,10 +18,11 @@ import { useEffect, useState } from 'react'
 import { afterCrmListReady } from '@/lib/crm/list-ready'
 
 const PROBE_TTL_MS = 5 * 60 * 1000
+const PROBE_RETRY_MS = [2000, 5000]
 const bookingsCache = new Map<string, { ok: boolean; at: number }>()
 const templatesCache = new Map<string, { show: boolean; admin: boolean; at: number }>()
 const bookingsInflight = new Map<string, Promise<boolean | null>>()
-const templatesInflight = new Map<string, Promise<TemplatesProbe | null>>()
+const templatesInflight = new Map<string, Promise<TemplatesResult>>()
 
 /** Test hook: forget every cached probe answer and in-flight request. */
 export function resetCrmNavProbeCache(): void {
@@ -57,19 +58,26 @@ function fetchBookingsAccess(clientId: string): Promise<boolean | null> {
   })
 }
 
-/** null = not readable (non-2xx or error): hide, and do not cache. */
-function fetchTemplatesProbe(clientId: string): Promise<TemplatesProbe | null> {
-  return shared(templatesInflight, clientId, async () => {
+/**
+ * answer: cached for the TTL. final: 401/403/404, a definitive "no" (no retry, nothing cached).
+ * retry: 5xx or network error (nothing cached; the caller may try again).
+ */
+type TemplatesResult = { kind: 'answer'; probe: TemplatesProbe } | { kind: 'final' } | { kind: 'retry' }
+
+function fetchTemplatesProbe(clientId: string): Promise<TemplatesResult> {
+  return shared(templatesInflight, clientId, async (): Promise<TemplatesResult> => {
     try {
       const res = await fetch(`/api/clients/${clientId}/crm/email-templates`)
-      if (!res.ok) return null
-      const json = (await res.json()) as { featureState?: string; canEditSettings?: boolean }
-      const admin = json.canEditSettings === true
-      const show = json.featureState === 'ready' || admin
-      templatesCache.set(clientId, { show, admin, at: Date.now() })
-      return { show, admin }
+      if (res.ok) {
+        const json = (await res.json()) as { featureState?: string; canEditSettings?: boolean }
+        const admin = json.canEditSettings === true
+        const show = json.featureState === 'ready' || admin
+        templatesCache.set(clientId, { show, admin, at: Date.now() })
+        return { kind: 'answer', probe: { show, admin } }
+      }
+      return res.status < 500 ? { kind: 'final' } : { kind: 'retry' }
     } catch {
-      return null
+      return { kind: 'retry' }
     }
   })
 }
@@ -117,14 +125,23 @@ export function useTemplatesProbe(clientId: string): TemplatesProbe {
       return
     }
     let cancelled = false
-    const cancelWait = afterCrmListReady(() => {
-      void fetchTemplatesProbe(clientId).then((probe) => {
-        if (probe !== null && !cancelled) setProbe(probe)
+    let retryTimer: number | undefined
+    // One failed or slow answer must not leave an admin on the old nav for the whole visit:
+    // retry twice (2s, then 5s later). Answers are only cached when they are real answers.
+    const attempt = (n: number) => {
+      void fetchTemplatesProbe(clientId).then((result) => {
+        if (cancelled) return
+        if (result.kind === 'answer') setProbe(result.probe)
+        if (result.kind === 'retry' && n < PROBE_RETRY_MS.length) {
+          retryTimer = window.setTimeout(() => attempt(n + 1), PROBE_RETRY_MS[n])
+        }
       })
-    })
+    }
+    const cancelWait = afterCrmListReady(() => attempt(0))
     return () => {
       cancelled = true
       cancelWait()
+      window.clearTimeout(retryTimer)
     }
   }, [clientId])
   return probe
