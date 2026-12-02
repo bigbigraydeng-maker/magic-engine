@@ -1,10 +1,11 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import Link from 'next/link'
 import { cx } from '@/components/ui/me-theme'
 import { buildClientFdeSections } from './client-fde-nav'
-import { activeNavKey, allNavItems, type NavItem, type NavSection } from './nav-active'
+import { activeNavKey, type NavItem, type NavSection } from './nav-active'
+import { useOpenSections } from './use-open-sections'
 import { ClientSwitcher } from './client-switcher'
 import type { ViewerFacts } from '@/lib/auth/home-entries'
 import type { ClientListRow } from './use-client-shell-data'
@@ -43,29 +44,6 @@ function ClientNavLink({ item, active }: { item: NavItem; active: boolean }) {
   )
 }
 
-function sectionHasActiveItem(section: NavSection, activeKey: string): boolean {
-  if (!activeKey) return false
-  return allNavItems([section]).some((item) => item.key === activeKey)
-}
-
-function readStoredOpenSections(): Record<string, boolean> {
-  if (typeof window === 'undefined') return {}
-  try {
-    const raw = sessionStorage.getItem(COLLAPSE_STORAGE_KEY)
-    return raw ? (JSON.parse(raw) as Record<string, boolean>) : {}
-  } catch {
-    return {}
-  }
-}
-
-function writeStoredOpenSections(open: Record<string, boolean>) {
-  try {
-    sessionStorage.setItem(COLLAPSE_STORAGE_KEY, JSON.stringify(open))
-  } catch {
-    /* ignore */
-  }
-}
-
 export function ClientWorkbenchSidebar({
   clientId,
   clientName,
@@ -89,53 +67,7 @@ export function ClientWorkbenchSidebar({
   )
   const activeKey = activeNavKey(pathname, sections)
 
-  const sectionKeys = useMemo(
-    () => sections.map((s, i) => s.title?.trim() || `section-${i}`),
-    [sections],
-  )
-
-  const [openSections, setOpenSections] = useState<Record<string, boolean>>(() => {
-    const stored = readStoredOpenSections()
-    const initial: Record<string, boolean> = {}
-    sections.forEach((section, i) => {
-      const key = sectionKeys[i]
-      if (!section.collapsed) {
-        initial[key] = true
-        return
-      }
-      if (stored[key] !== undefined) {
-        initial[key] = stored[key]
-        return
-      }
-      initial[key] = sectionHasActiveItem(section, activeKey)
-    })
-    return initial
-  })
-
-  useEffect(() => {
-    setOpenSections((prev) => {
-      let changed = false
-      const next = { ...prev }
-      sections.forEach((section, i) => {
-        const key = sectionKeys[i]
-        if (section.collapsed && sectionHasActiveItem(section, activeKey)) {
-          if (!next[key]) {
-            next[key] = true
-            changed = true
-          }
-        }
-      })
-      return changed ? next : prev
-    })
-  }, [activeKey, sectionKeys, sections])
-
-  useEffect(() => {
-    writeStoredOpenSections(openSections)
-  }, [openSections])
-
-  const toggleSection = useCallback((key: string) => {
-    setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }))
-  }, [])
+  const { sectionKeys, openSections, toggleSection } = useOpenSections(COLLAPSE_STORAGE_KEY, sections, activeKey)
 
   return (
     <aside data-me-sidebar className="flex h-full w-[248px] shrink-0 flex-col border-r border-black/10 bg-me-ivory">
