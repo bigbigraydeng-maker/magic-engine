@@ -181,6 +181,30 @@ function shiftDateStr(dateStr: string, days: number): string {
   return d.toISOString().slice(0, 10)
 }
 
+/** Last day with spend > 0, or null when the rows never spent. */
+function lastSpendDay(rows: readonly InsightRow[]): string | null {
+  let last: string | null = null
+  for (const r of rows) {
+    if ((r.spend ?? 0) > 0 && (last === null || r.insight_date > last)) last = r.insight_date
+  }
+  return last
+}
+
+/**
+ * Not paused yet, but did not spend on the evaluated day. Rows with spend 0 keep
+ * a campaign out of `paused`, so without this a dead campaign read as healthy
+ * (2026-11-18~24: expired ad set, $0 spend, narrative said 全部健康).
+ */
+function isStalled(rows: readonly InsightRow[], insightDate: string): boolean {
+  const last = lastSpendDay(rows)
+  return last === null || last < insightDate
+}
+
+function stalledHeadline(lastSpend: string | null): string {
+  const when = lastSpend === null ? '一直没花钱' : `${lastSpend} 之后没再花钱`
+  return `${when}（到期、欠费或被停，先查原因）`
+}
+
 /** 冷启动绝对线倍数：跟 D3 同一把尺子（花费与单次成本都 ≥ 2× 客户目标）。 */
 const COLD_START_COST_MULTIPLE = D3_COST_MULTIPLE
 
@@ -255,19 +279,20 @@ function buildCampaignNarrative(
   // frequency_7d is sparse (only the newest day carries it); take the latest
   // non-null — but only from inside the current window, never a stale value.
   const freq7d = [...last7].reverse().find(r => r.frequency_7d != null)?.frequency_7d ?? null
+  const stalled = isStalled(sorted, insightDate)
 
   return {
     campaign_id:   sorted[0].entity_id,
     campaign_name: sorted[sorted.length - 1].entity_name ?? sorted[0].entity_id,
-    verdict:       judged.verdict,
-    headline:      judged.headline,
+    verdict:       stalled ? 'watch' : judged.verdict,
+    headline:      stalled ? stalledHeadline(lastSpendDay(sorted)) : judged.headline,
     metrics:       judged.metrics,
     ctr_series:    last7.map(r => ({ date: r.insight_date, ctr: r.link_ctr !== undefined ? r.link_ctr : r.ctr })),
     latest_spend_7d:   Math.round(latestSpend7d * 100) / 100,
     latest_results_7d: latestResults7d,
     frequency_7d:      freq7d,
-    // 冷启动 alert 没有基线指标可开方，不套疲劳处方
-    prescription: cold ? null : prescribe({ verdict: judged.verdict, metrics: judged.metrics, frequency_7d: freq7d, industry }),
+    // 冷启动 alert 没有基线指标可开方，不套疲劳处方；没在花钱的也不开疲劳处方
+    prescription: cold || stalled ? null : prescribe({ verdict: judged.verdict, metrics: judged.metrics, frequency_7d: freq7d, industry }),
   }
 }
 
@@ -289,6 +314,29 @@ function buildOverallHeadline(verdict: Verdict, campaigns: CampaignNarrative[]):
 }
 
 /**
+ * Every campaign that is not yet `paused` stopped spending before the evaluated
+ * day → the account as a whole is stopped. That is an alert, not "healthy".
+ * Null when at least one live campaign spent, or nothing is live at all.
+ */
+function allLiveStalled(
+  rowsByCampaign: Map<string, InsightRow[]>,
+  campaigns: CampaignNarrative[],
+  insightDate: string,
+): { headline: string } | null {
+  const live = campaigns.filter(c => c.verdict !== 'paused')
+  if (live.length === 0) return null
+  let latest: string | null = null
+  for (const c of live) {
+    const rows = rowsByCampaign.get(c.campaign_id) ?? []
+    if (!isStalled(rows, insightDate)) return null
+    const last = lastSpendDay(rows)
+    if (last !== null && (latest === null || last > latest)) latest = last
+  }
+  const when = latest === null ? '最近一直没花钱' : `最后花钱是 ${latest}`
+  return { headline: `广告全停了：${when}，先查是到期、欠费还是被停` }
+}
+
+/**
  * Assemble the day's narrative payload from already-loaded campaign series.
  * Pure — no I/O — so the payload shape is unit-testable on its own.
  */
@@ -306,10 +354,11 @@ export function buildNarrativePayload(
     .sort((a, b) => VERDICT_RANK[b.verdict] - VERDICT_RANK[a.verdict])
 
   const overall = worstVerdict(campaigns.map(c => c.verdict))
+  const allStopped = allLiveStalled(rowsByCampaign, campaigns, insightDate)
 
   return {
-    overall_verdict: overall,
-    headline: buildOverallHeadline(overall, campaigns),
+    overall_verdict: allStopped ? 'alert' : overall,
+    headline: allStopped ? allStopped.headline : buildOverallHeadline(overall, campaigns),
     campaigns,
     evaluated: campaigns.length,
     generated_for: insightDate,

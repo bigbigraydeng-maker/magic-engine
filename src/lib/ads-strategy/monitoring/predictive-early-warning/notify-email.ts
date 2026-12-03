@@ -28,7 +28,38 @@ export type EarlyWarningEmailFacts = BaseFacts & (
   | { kind: 'spend_over_cap_margin'; capMajor: number; spendMajor: number; forecast: boolean }
   | { kind: 'yesterday_over_target'; metric: CostMetric; spendMajor: number; resultCount: number; targetMajor: number }
   | { kind: 'under_delivery'; spendMajor: number; usualMajor: number }
+  | {
+      kind: 'account_not_active'
+      accountLabel: string
+      /** Meta account_status code; 1 = back to normal (the one recovery line). */
+      status: number
+      /** Account-local "MM-DD HH:mm" of the first snapshot that showed this status, when known. */
+      sinceLabel: string | null
+    }
+  | {
+      kind: 'daily_health_alert'
+      insightDate: string
+      overallHeadline: string
+      campaignName: string | null
+      campaignHeadline: string | null
+      prescriptionTitle: string | null
+    }
 )
+
+/** Meta account_status code -> plain words. Unknown codes are shown as the number, never guessed. */
+export function accountStatusMeaning(status: number): string {
+  switch (status) {
+    case 1: return '正常'
+    case 2: return '已停用'
+    case 3: return '需要付款'
+    case 7: return '风险审核中'
+    case 8: return '待结算'
+    case 9: return '宽限期'
+    case 100: return '关闭中'
+    case 101: return '已关闭'
+    default: return `状态码 ${status}`
+  }
+}
 
 export type EarlyWarningEmailStatus = 'sent' | 'no_recipients' | 'no_api_key' | 'send_failed'
 
@@ -66,6 +97,12 @@ export function headline(facts: EarlyWarningEmailFacts): string {
         : `昨天花了 ${money(facts.spendMajor, facts)}，一个${resultNoun(facts.metric)}都没有`
     case 'under_delivery':
       return '今天的钱花得比平时慢一半以上'
+    case 'account_not_active':
+      return facts.status === 1
+        ? `广告账户「${facts.accountLabel}」恢复了`
+        : `广告账户「${facts.accountLabel}」${accountStatusMeaning(facts.status)}，广告不会再花钱`
+    case 'daily_health_alert':
+      return facts.overallHeadline
   }
 }
 
@@ -84,7 +121,26 @@ function detail(facts: EarlyWarningEmailFacts): string[] {
       return [`昨天花 ${money(facts.spendMajor, facts)}，${facts.resultCount} 个${resultNoun(facts.metric)}；合格线是每个 ${money(facts.targetMajor, facts)}。`]
     case 'under_delivery':
       return [`今天到现在花 ${money(facts.spendMajor, facts)}，平时这个时候大约 ${money(facts.usualMajor, facts)}。先看广告有没有被暂停、付款有没有问题。`]
+    case 'account_not_active':
+      return accountDetail(facts)
+    case 'daily_health_alert':
+      return healthDetail(facts)
   }
+}
+
+function accountDetail(facts: Extract<EarlyWarningEmailFacts, { kind: 'account_not_active' }>): string[] {
+  if (facts.status === 1) return ['Meta 显示账户状态回到正常，广告可以重新花钱了。看一下今天有没有新数据进来。']
+  const since = facts.sinceLabel ? `从 ${facts.sinceLabel}（账户时间）起，` : ''
+  return [`${since}Meta 显示这个账户状态是「${accountStatusMeaning(facts.status)}」（码 ${facts.status}）。先去 Meta 付款设置或账户质量页看原因。`]
+}
+
+function healthDetail(facts: Extract<EarlyWarningEmailFacts, { kind: 'daily_health_alert' }>): string[] {
+  const lines = [`这是 ${facts.insightDate} 那天的广告体检结论。`]
+  if (facts.campaignName) {
+    lines.push(`最要紧的一条：「${facts.campaignName}」${facts.campaignHeadline ? `：${facts.campaignHeadline}` : ''}`)
+  }
+  if (facts.prescriptionTitle) lines.push(`建议：${facts.prescriptionTitle}`)
+  return lines
 }
 
 function money(value: number, facts: { currency: string }): string {
