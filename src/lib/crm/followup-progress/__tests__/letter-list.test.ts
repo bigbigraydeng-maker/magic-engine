@@ -5,6 +5,7 @@ import type { FollowupProgressDetail } from '../load'
 import type { ContactRowLike, TouchpointRowLike } from '@/lib/crm/contact-model'
 import { buildTouchpointLike } from '@/lib/crm/contact-model'
 import type { ComposePreview } from '@/lib/microsoft/mail-send-new'
+import { bookedIdentity, looseName, normPhone, sameAsBookedGuest, type PersonRow } from '../booked-identity'
 
 const NOW = new Date('2026-11-28T02:00:00Z') // 15:00 on 28 Nov in Auckland
 const TZ = 'Pacific/Auckland'
@@ -146,6 +147,7 @@ function world(guests: G[], over: Partial<LetterListDeps> = {}): LetterListDeps 
     loadProgress: async (only) => detail(only),
     loadGuestRows: async (ids) => rows(ids),
     loadSendTimes: async (ids) => new Map(guests.filter((g) => ids.includes(g.id) && g.sends).map((g) => [g.id, g.sends ?? []])),
+    loadBookedIdentity: async () => bookedIdentity([]),
     countSentSince: async () => 0,
     loadNames: async (ids) => new Map(ids.map((id) => [id, `Guest ${id}`])),
     compose: vi.fn(async () => ok()),
@@ -294,5 +296,53 @@ describe('checkLetterRelease — the judgement again, at the moment of release',
   it('a read error stops the release', async () => {
     const deps = world([{ id: 'a' }])
     await expect(checkLetterRelease({ ...deps, loadGuestRows: async () => { throw new Error('rows unreadable') } }, { contactId: 'a', requestId: 'x' }, NOW)).rejects.toThrow('rows unreadable')
+  })
+})
+
+// ── the same person as a guest who already booked ──────────────────────────────────────────────────────────────────
+
+describe('sameAsBookedGuest', () => {
+  const person = (id: string, over: Partial<PersonRow> = {}): PersonRow => ({ id, display_name: null, primary_email: null, primary_phone: null, ...over })
+  const booked = bookedIdentity([person('b1', { display_name: 'Margaret Thompson', primary_email: 'Marg@Example.com', primary_phone: '+64 21 555 1234' })])
+
+  it('matches by email (case and spaces ignored), by the last digits of the phone, by full name and by loose name', () => {
+    expect(sameAsBookedGuest(person('g', { primary_email: ' marg@example.com ' }), booked)).toBe(true)
+    expect(sameAsBookedGuest(person('g', { primary_phone: '021 555 1234' }), booked)).toBe(true)
+    expect(sameAsBookedGuest(person('g', { display_name: 'margaret  THOMPSON' }), booked)).toBe(true)
+    expect(sameAsBookedGuest(person('g', { display_name: 'Marg Thompson' }), booked)).toBe(true)
+  })
+
+  it('the booked record itself is not its own duplicate', () => {
+    expect(sameAsBookedGuest(person('b1', { primary_email: 'marg@example.com' }), booked)).toBe(false)
+  })
+
+  it('a different person, a short name or an empty field never matches', () => {
+    expect(sameAsBookedGuest(person('g', { display_name: 'Peter Smith', primary_email: 'p@example.com', primary_phone: '+64 21 999 0000' }), booked)).toBe(false)
+    expect(sameAsBookedGuest(person('g', { display_name: 'Ann' }), bookedIdentity([person('b2', { display_name: 'Ann' })]))).toBe(false)
+    expect(sameAsBookedGuest(person('g'), bookedIdentity([person('b3')]))).toBe(false)
+    expect(normPhone('123')).toBe('')
+    expect(looseName('Madonna')).toBe('')
+  })
+})
+
+describe('the letter list leaves out the same person as a booked guest', () => {
+  const bookedTwin = async () => bookedIdentity([{ id: 'paid', display_name: 'Someone Else', primary_email: 'dup@example.com', primary_phone: null }])
+
+  it('a quiet guest whose email belongs to a booked guest is counted, never listed or mail-checked', async () => {
+    const compose = vi.fn(async () => ok())
+    const list = await loadLetterList(world([{ id: 'dup' }, { id: 'fine' }], { loadBookedIdentity: bookedTwin, compose }), NOW)
+    expect(list.rows.map((r) => r.contactId)).toEqual(['fine'])
+    expect(list.counts).toMatchObject({ due: 1, same_as_booked: 1 })
+    expect(compose).toHaveBeenCalledTimes(1)
+  })
+
+  it('a booking entered after the page opened stops the release', async () => {
+    const id = (await loadLetterList(world([{ id: 'dup' }]), NOW)).rows[0].requestId
+    const r = await checkLetterRelease(world([{ id: 'dup' }], { loadBookedIdentity: bookedTwin }), { contactId: 'dup', requestId: id }, NOW)
+    expect(r).toMatchObject({ ok: false, reason: 'same_as_booked', message: RELEASE_REFUSAL.same_as_booked })
+  })
+
+  it('no booked list, no letter list: a read error throws', async () => {
+    await expect(loadLetterList(world([{ id: 'a' }], { loadBookedIdentity: async () => { throw new Error('bookings unreadable') } }), NOW)).rejects.toThrow('bookings unreadable')
   })
 })

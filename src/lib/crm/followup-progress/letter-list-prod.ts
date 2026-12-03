@@ -13,6 +13,7 @@ import { loadSiteReading } from '@/lib/crm/email-templates/link-tracking/site-re
 import { loadClientTimeZone } from '@/lib/crm/email-templates/time-zone'
 import { loadContactNames } from '@/lib/crm/enquiry-daily-load'
 import { isMarketingAction, stageSuppressesWorklist } from '@/lib/crm/pipeline'
+import { bookedIdentity, type BookedIdentity, type PersonRow } from './booked-identity'
 import { DEFAULT_GROUP_CONFIG } from './groups'
 import { loadFollowupProgress } from './load'
 import type { GuestRows, LetterListDeps } from './letter-list'
@@ -85,6 +86,32 @@ async function countSentSince(sb: SupabaseClient, clientId: string, sinceIso: st
   return count
 }
 
+/**
+ * Everyone of this client who already booked: an active booking, or a stage the client marked won / after-sale.
+ * Read in full on purpose — a partial read would let a duplicate through, so any error throws.
+ */
+async function loadBookedPeople(sb: SupabaseClient, clientId: string): Promise<BookedIdentity> {
+  const [bookings, stages] = await Promise.all([
+    fetchAll<{ contact_id: string }>((from, to) =>
+      sb.from('crm_bookings').select('contact_id').eq('client_id', clientId).eq('status', 'active').order('id', { ascending: true }).range(from, to)),
+    fetchAll<{ stage_key: string }>((from, to) =>
+      sb.from('client_pipeline_stages').select('stage_key').eq('client_id', clientId).in('marketing_action', ['won', 'postsale'])
+        .order('stage_key', { ascending: true }).range(from, to)),
+  ])
+  const cols = 'id, display_name, primary_email, primary_phone'
+  const byStage = stages.length === 0 ? [] : await fetchAll<PersonRow>((from, to) =>
+    sb.from('contacts').select(cols).eq('client_id', clientId).in('stage', stages.map((s) => s.stage_key))
+      .order('id', { ascending: true }).range(from, to))
+  const seen = new Set(byStage.map((r) => r.id))
+  const rest = [...new Set(bookings.map((b) => b.contact_id))].filter((id) => !seen.has(id))
+  const byBooking: PersonRow[] = []
+  for (const part of chunks(rest)) {
+    byBooking.push(...await fetchAll<PersonRow>((from, to) =>
+      sb.from('contacts').select(cols).eq('client_id', clientId).in('id', part).order('id', { ascending: true }).range(from, to)))
+  }
+  return bookedIdentity([...byStage, ...byBooking])
+}
+
 /** The client's own "at most N mails per guest per 7 days"; null when it has none or uses another window. */
 async function loadWeeklyMax(sb: SupabaseClient, clientId: string): Promise<number | null> {
   const loaded = await loadEmailSettings(sb, clientId)
@@ -102,6 +129,7 @@ export async function createLetterListDeps(sb: SupabaseClient, clientId: string,
     loadProgress: (only) => loadFollowupProgress(sb, clientId, now, DEFAULT_GROUP_CONFIG, only),
     loadGuestRows: (ids) => loadGuestRows(sb, clientId, ids, now),
     loadSendTimes: (ids) => loadSendTimesFromLog(sb, clientId, ids),
+    loadBookedIdentity: () => loadBookedPeople(sb, clientId),
     countSentSince: (sinceIso) => countSentSince(sb, clientId, sinceIso),
     loadNames: (ids) => loadContactNames(sb, clientId, ids),
     compose: (contactId) => previewCompose({ clientId, contactId }, mailDeps),
