@@ -17,6 +17,7 @@ import {
   type AccountStatusRow,
 } from '@/lib/ads-strategy/account-status'
 import { getClientAdAccounts } from '@/lib/meta/client-ad-accounts'
+import { ACCOUNT_CAPTURE_STALE_HOURS } from '@/lib/pm-todo/ads-account-status-items'
 import { accountDayKey, localMinuteOfDay, shiftDay } from '@/lib/ads-strategy/intraday-spend/sample'
 import type { EarlyWarningChannels, EarlyWarningEmailFacts } from './notify-email'
 import { loadEarlyWarningRecipients, type EarlyWarningRecipients } from './fde-outreach'
@@ -58,6 +59,8 @@ interface AccountView {
   bareId: string
   label: string
   rows: AccountStatusRow[]
+  /** Newest complete account read for this account (ad_snapshot_captures), when there is one. */
+  lastCaptureAt: string | null
   timezone: string
   accountDay: string
   hour: number
@@ -99,6 +102,7 @@ async function checkClient(input: StopCheckInput, client: EnabledClient): Promis
   if (accounts.length === 0) return
   const since = new Date(input.now.getTime() - STATUS_LOOKBACK_DAYS * 86_400_000).toISOString()
   const rows = await loadAccountStatusRows(client.id, since)
+  const captures = await loadLastCompleteCaptures(input.sb, client.id, since)
   const views: AccountView[] = []
   const seen = new Set<string>()
   for (const a of accounts) {
@@ -106,7 +110,7 @@ async function checkClient(input: StopCheckInput, client: EnabledClient): Promis
     if (seen.has(bareId)) continue
     seen.add(bareId)
     const view = accountView(bareId, a.label, rows, input.now)
-    if (view) views.push(view)
+    if (view) views.push({ ...view, lastCaptureAt: captures.get(bareId) ?? null })
   }
   if (views.length === 0) return
   let recipients: EarlyWarningRecipients | null = null
@@ -127,13 +131,45 @@ function accountView(bareId: string, registryLabel: string | null, all: readonly
   const accountDay = timezone ? accountDayKey(timezone, now) : null
   if (!timezone || minute === null || !accountDay) throw new Error(`timezone unknown for account ${bareId}`)
   const label = rows.find((r) => r.entity_name)?.entity_name ?? registryLabel ?? bareId
-  return { bareId, label, rows, timezone, accountDay, hour: Math.floor(minute / 60) }
+  return { bareId, label, rows, lastCaptureAt: null, timezone, accountDay, hour: Math.floor(minute / 60) }
+}
+
+/** Newest complete account-level read per bare account id. Same source the account-status to-do trusts. */
+async function loadLastCompleteCaptures(sb: SupabaseClient, clientId: string, sinceIso: string): Promise<Map<string, string>> {
+  const { data, error } = await sb
+    .from('ad_snapshot_captures')
+    .select('ad_account_id, captured_at')
+    .eq('client_id', clientId)
+    .eq('level', 'account')
+    .eq('complete', true)
+    .gte('captured_at', sinceIso)
+    .order('captured_at', { ascending: false })
+    .limit(500)
+  if (error) throw new Error(error.message)
+  const out = new Map<string, string>()
+  for (const row of (data ?? []) as Array<{ ad_account_id?: unknown; captured_at?: unknown }>) {
+    if (typeof row.ad_account_id !== 'string' || typeof row.captured_at !== 'string') continue
+    const key = normalizeAdAccountId(row.ad_account_id)
+    if (!out.has(key)) out.set(key, row.captured_at)
+  }
+  return out
+}
+
+/**
+ * The status is only current if ME read the account recently: the newest status row or the newest complete
+ * read, whichever is later (rows are mostly written on change, so a long-standing problem has an old row but
+ * fresh reads). Older than the to-do's own 36 hours = stale; a stale status is not re-announced every day.
+ */
+export function accountStatusIsFresh(newestRowAt: string, lastCaptureAt: string | null, now: Date): boolean {
+  const newest = Math.max(Date.parse(newestRowAt), lastCaptureAt ? Date.parse(lastCaptureAt) : Number.NEGATIVE_INFINITY)
+  return Number.isFinite(newest) && now.getTime() - newest <= ACCOUNT_CAPTURE_STALE_HOURS * 3_600_000
 }
 
 async function checkAccountStatus(ctx: ClientCtx, v: AccountView): Promise<void> {
   if (!ctx.input.isSendHour(v.hour)) return
   const latest = v.rows[0]
   if (latest.capture_reason === DISAPPEARED_CAPTURE_REASON || latest.account_status === null) return
+  if (!accountStatusIsFresh(latest.captured_at, v.lastCaptureAt, ctx.input.now)) return
   const day = dayOf(ctx.input.state, ctx.client.id, v.accountDay)
   const prefix = `account:${v.bareId}:`
   if (latest.account_status === ACCOUNT_STATUS_ACTIVE) {

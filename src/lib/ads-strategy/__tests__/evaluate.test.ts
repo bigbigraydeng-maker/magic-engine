@@ -177,8 +177,22 @@ describe('没在花钱的广告', () => {
     const p = buildNarrativePayload(grouped(withZeroTail('a', 'Expired', 21, 21, 2)), '2026-07-21')
     const c = p.campaigns[0]
     expect(c.verdict).toBe('watch')
-    expect(c.headline).toBe('2026-07-19 之后没再花钱（到期、欠费或被停，先查原因）')
+    expect(c.headline).toBe('2026-07-19 之后没再花钱（到期、付款问题或被停，先查原因）')
     expect(c.prescription).toBeNull()
+  })
+
+  it('真报警（冷启动花超）不被降成留意，标题后面补上没再花钱', () => {
+    // 8 天历史（不够基线）；前 7 天每天花 80、0 个主结果，评估日花 0；目标单次 100 → 冷启动报警线 200。
+    const rows = withZeroTail('a', 'ColdOver', 21, 8, 1).map(r => ({ ...r, primary_results: 0 }))
+    const c = buildNarrativePayload(grouped(rows), '2026-07-21', undefined, null, 100).campaigns[0]
+    expect(c.verdict).toBe('alert')
+    expect(c.headline).toContain('冷启动按目标成本判')
+    expect(c.headline).toContain('；2026-07-20 之后没再花钱（到期、付款问题或被停，先查原因）')
+  })
+
+  it('给客户看的标题里不出现「欠费」', () => {
+    const p = buildNarrativePayload(grouped(withZeroTail('a', 'A', 21, 21, 2)), '2026-07-21')
+    expect(JSON.stringify([p.headline, p.campaigns.map(c => c.headline)])).not.toContain('欠费')
   })
 
   it('所有没停投的都没在花钱 → 整体报警「广告全停了」', () => {
@@ -187,7 +201,7 @@ describe('没在花钱的广告', () => {
       '2026-07-21',
     )
     expect(p.overall_verdict).toBe('alert')
-    expect(p.headline).toBe('广告全停了：最后花钱是 2026-07-20，先查是到期、欠费还是被停')
+    expect(p.headline).toBe('广告全停了：最后花钱是 2026-07-20，先查是到期、付款问题还是被停；如果是你主动停的，可以忽略')
     expect(p.headline).not.toContain('健康')
   })
 
@@ -230,7 +244,7 @@ describe('回放：11-18 ~ 11-24 的体检', () => {
     for (let d = 20; d <= 24; d++) {
       const p = buildNarrativePayload(grouped(novRows(true).filter(r => r.insight_date <= day(d))), day(d))
       expect(p.overall_verdict).toBe('alert')
-      expect(p.headline).toBe('广告全停了：最后花钱是 2026-11-19，先查是到期、欠费还是被停')
+      expect(p.headline).toBe('广告全停了：最后花钱是 2026-11-19，先查是到期、付款问题还是被停；如果是你主动停的，可以忽略')
     }
   })
 

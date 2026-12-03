@@ -202,7 +202,17 @@ function isStalled(rows: readonly InsightRow[], insightDate: string): boolean {
 
 function stalledHeadline(lastSpend: string | null): string {
   const when = lastSpend === null ? '一直没花钱' : `${lastSpend} 之后没再花钱`
-  return `${when}（到期、欠费或被停，先查原因）`
+  return `${when}（到期、付款问题或被停，先查原因）`
+}
+
+/**
+ * A stalled campaign is never shown as healthy. A real alert (e.g. cold-start over cost)
+ * stays an alert and only gains the "no spend since" note; healthy / too-new become watch.
+ */
+function stalledVerdict(judged: CampaignVerdict, lastSpend: string | null): { verdict: Verdict; headline: string } {
+  const note = stalledHeadline(lastSpend)
+  if (judged.verdict === 'healthy' || judged.verdict === 'insufficient_history') return { verdict: 'watch', headline: note }
+  return { verdict: judged.verdict, headline: `${judged.headline}；${note}` }
 }
 
 /** 冷启动绝对线倍数：跟 D3 同一把尺子（花费与单次成本都 ≥ 2× 客户目标）。 */
@@ -280,12 +290,13 @@ function buildCampaignNarrative(
   // non-null — but only from inside the current window, never a stale value.
   const freq7d = [...last7].reverse().find(r => r.frequency_7d != null)?.frequency_7d ?? null
   const stalled = isStalled(sorted, insightDate)
+  const shown = stalled ? stalledVerdict(judged, lastSpendDay(sorted)) : judged
 
   return {
     campaign_id:   sorted[0].entity_id,
     campaign_name: sorted[sorted.length - 1].entity_name ?? sorted[0].entity_id,
-    verdict:       stalled ? 'watch' : judged.verdict,
-    headline:      stalled ? stalledHeadline(lastSpendDay(sorted)) : judged.headline,
+    verdict:       shown.verdict,
+    headline:      shown.headline,
     metrics:       judged.metrics,
     ctr_series:    last7.map(r => ({ date: r.insight_date, ctr: r.link_ctr !== undefined ? r.link_ctr : r.ctr })),
     latest_spend_7d:   Math.round(latestSpend7d * 100) / 100,
@@ -333,7 +344,7 @@ function allLiveStalled(
     if (last !== null && (latest === null || last > latest)) latest = last
   }
   const when = latest === null ? '最近一直没花钱' : `最后花钱是 ${latest}`
-  return { headline: `广告全停了：${when}，先查是到期、欠费还是被停` }
+  return { headline: `广告全停了：${when}，先查是到期、付款问题还是被停；如果是你主动停的，可以忽略` }
 }
 
 /**

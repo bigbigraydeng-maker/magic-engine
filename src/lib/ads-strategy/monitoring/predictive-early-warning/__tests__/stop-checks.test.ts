@@ -19,6 +19,7 @@ interface World {
   state: EarlyWarningState
   rows: AccountStatusRow[]
   narratives: Array<Record<string, unknown>>
+  captures: Array<{ ad_account_id: string; captured_at: string }>
 }
 let w: World
 let sent: string[]
@@ -29,13 +30,14 @@ function fakeDb(writes: string[]) {
     if (table === 'clients') return [{ id: CLIENT, name: 'Demo', leads_config: w.leadsConfig }]
     if (table === 'cron_run_logs') return [{ summary: { earlyWarning: { state: w.state } } }]
     if (table === 'ad_health_narratives') return w.narratives
+    if (table === 'ad_snapshot_captures') return w.captures
     return []
   }
   return {
     from(table: string) {
       const result = () => ({ data: rows(table), error: null })
       const q = {
-        select: () => q, not: () => q, order: () => q, eq: () => q, in: () => q,
+        select: () => q, not: () => q, order: () => q, eq: () => q, in: () => q, gte: () => q,
         limit: async () => result(),
         then: (ok: (r: unknown) => unknown) => Promise.resolve(result()).then(ok),
         update: () => { writes.push(table); return q },
@@ -69,7 +71,7 @@ beforeEach(() => {
   sent = []
   telegram.mockClear()
   telegram.mockImplementation(async (_: string[], text: string) => { sent.push(text); return 'sent' as const })
-  w = { leadsConfig: { ads_predictive_early_warning: true }, state: {}, rows: [], narratives: [] }
+  w = { leadsConfig: { ads_predictive_early_warning: true }, state: {}, rows: [], narratives: [], captures: [] }
   m.accounts.mockReset()
   m.accounts.mockResolvedValue([{ adAccountId: 'act_111', label: null, isPrimary: true }])
   m.statusRows.mockImplementation(async () => [...w.rows].sort((a, b) => (a.captured_at < b.captured_at ? 1 : -1)))
@@ -132,6 +134,20 @@ describe('account_not_active', () => {
     telegram.mockImplementation(async (_: string[], text: string) => { sent.push(text); return 'sent' as const })
     await round('2026-11-30T19:10:00Z')
     expect(sent).toHaveLength(1)
+  })
+
+  it('stale status (last read older than 36 hours) is not announced', async () => {
+    w.rows = [statusRow('2026-11-27T18:25:00Z', 3)] // read 3 days before the round, nothing since
+    await round('2026-11-30T19:00:00Z')
+    expect(sent).toEqual([])
+  })
+
+  it('an old status row still counts when ME read the account recently (rows are written on change)', async () => {
+    w.rows = [statusRow('2026-11-27T18:25:00Z', 3)]
+    w.captures = [{ ad_account_id: 'act_111', captured_at: '2026-11-30T18:00:00Z' }]
+    await round('2026-11-30T19:00:00Z')
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toContain('需要付款')
   })
 
   it('unknown status codes are shown as the number', async () => {
