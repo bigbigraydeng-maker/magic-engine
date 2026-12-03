@@ -109,6 +109,9 @@ export interface ConfirmResult {
   readonly wroteMeta: boolean
 }
 
+/** requestedBy on pause holds written by the intraday spend-cap proposer. */
+export const INTRADAY_REQUESTER = 'intraday-cap@internal'
+
 const PAUSE = ADS_ACTION_TYPE.PAUSE_CAMPAIGN
 const RESUME = ADS_ACTION_TYPE.REACTIVATE_CAMPAIGN
 
@@ -123,12 +126,28 @@ export async function requestCampaignStatusCard(
     return { status: 422, body: { error: reason, wroteMeta: false } }
   }
   const open = await openHold(sb, args.clientId, args.kind, args.campaignId)
-  if (open) return { status: 202, body: waitingBody(open.payload) }
+  if (open) {
+    const now = deps.now?.() ?? new Date()
+    if (!holdCardExpired(open.payload, now)) return { status: 202, body: waitingBody(open.payload) }
+    // The card nobody clicked has expired. Close its hold so a fresh card can be issued;
+    // otherwise every later request returns the dead card and the PM never gets one to click.
+    if (!await closeExpiredHold(sb, args.clientId, open)) {
+      return { status: 409, body: { error: '上一张卡的记录没能关掉，没有出新卡。', wroteMeta: false } }
+    }
+  }
   const clicker = asker(args.access, args.clientId)
   const card = args.cardLifetime
     ? await deps.issue(args.clientId, clicker, facts(args), args.cardLifetime)
     : await deps.issue(args.clientId, clicker, facts(args))
   const payload = holdFrom(args, card)
+  if (open && card.runId === open.payload.cardRunId) {
+    // The kernel handed back the same still-pending card. Reopen its hold instead of adding a
+    // second row with the same cardRunId, which would make every click on that card a 404.
+    if (!await reopenHold(sb, args.clientId, open, payload)) {
+      return { status: 409, body: { error: '上一张卡的记录没能重新打开，没有出新卡。', wroteMeta: false } }
+    }
+    return { status: 202, body: waitingBody(payload) }
+  }
   await insertHold(sb, args.clientId, payload)
   return { status: 202, body: waitingBody(payload) }
 }
@@ -146,7 +165,7 @@ export async function confirmCampaignStatusCard(
   if (args.resolution === 'decline') return decline(sb, args, row, deps)
   const fresh = await automaticPauseBlock(sb, args.clientId, row.payload, deps, deps.now?.() ?? new Date())
   if (fresh) return stopped(409, fresh)
-  if (row.payload.requestedBy === 'intraday-cap@internal') {
+  if (row.payload.requestedBy === INTRADAY_REQUESTER) {
     const { intradayConfirmRefusal } = await import('@/lib/ads-strategy/intraday-spend/cap-proposal-run')
     const block = await intradayConfirmRefusal(sb, args.clientId, deps.now?.() ?? new Date())
     if (block) return stopped(409, block)
@@ -292,6 +311,39 @@ function holdFrom(args: CampaignRequest, card: ConfirmationCardView): CampaignHo
   }
 }
 
+/** Only a hold that says when its card was issued can be judged expired; an older hold without it keeps waiting. */
+function holdCardExpired(hold: CampaignHold, now: Date): boolean {
+  if (!hold.issuedAt) return false
+  return isExpired(hold.issuedAt, now, hold.cardLifetime ?? 'urgent_30m')
+}
+
+function expiredLine(hold: CampaignHold): string {
+  return hold.cardLifetime === 'nz_day' ? NZ_DAY_EXPIRED : '过了 30 分钟没人点，这张卡作废了。'
+}
+
+async function closeExpiredHold(sb: Sb, clientId: string, row: HoldRow): Promise<boolean> {
+  const next: CampaignHold = { ...row.payload, status: 'failed', wrote: false, resultLine: expiredLine(row.payload) }
+  const { data, error } = await sb.from('flywheel_actions')
+    .update({ payload: next })
+    .eq('id', row.id)
+    .eq('client_id', clientId)
+    .eq('payload->>status', 'holding')
+    .select('id')
+    .maybeSingle()
+  return !error && Boolean((data as { id?: string } | null)?.id)
+}
+
+async function reopenHold(sb: Sb, clientId: string, row: HoldRow, payload: CampaignHold): Promise<boolean> {
+  const { data, error } = await sb.from('flywheel_actions')
+    .update({ payload })
+    .eq('id', row.id)
+    .eq('client_id', clientId)
+    .eq('payload->>status', 'failed')
+    .select('id')
+    .maybeSingle()
+  return !error && Boolean((data as { id?: string } | null)?.id)
+}
+
 async function automaticPauseBlock(
   sb: Sb,
   clientId: string,
@@ -299,10 +351,9 @@ async function automaticPauseBlock(
   deps: CampaignDeps,
   now: Date,
 ): Promise<string | null> {
-  if (hold.issuedAt && isExpired(hold.issuedAt, now, hold.cardLifetime ?? 'urgent_30m')) {
-    return hold.cardLifetime === 'nz_day' ? NZ_DAY_EXPIRED : '过了 30 分钟没人点，这张卡作废了。'
-  }
-  if (hold.kind !== 'pause' || hold.cardLifetime !== 'nz_day') return null
+  if (holdCardExpired(hold, now)) return expiredLine(hold)
+  // Intraday-cap pause cards have their own refusal check at confirm time; the breaker recheck is not theirs.
+  if (hold.kind !== 'pause' || hold.cardLifetime !== 'nz_day' || hold.requestedBy === INTRADAY_REQUESTER) return null
   const recheck = deps.recheckPause ?? ((id, campaignId, accountId, at) => recheckBreakerPause(sb, id, campaignId, accountId, at))
   return recheck(clientId, hold.campaign_id, hold.ad_account_id, now)
 }
