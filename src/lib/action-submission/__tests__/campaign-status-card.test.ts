@@ -334,6 +334,45 @@ describe('campaign status card', () => {
     expect(used.decide).not.toHaveBeenCalled()
   })
 
+  it('hands back the same waiting card while it can still be clicked', async () => {
+    const store = memory()
+    const { used } = deps()
+    await requestCampaignStatusCard(store.client, { ...request('pause', 'ACTIVE'), cardLifetime: 'nz_day' }, used)
+    const again = await requestCampaignStatusCard(store.client, { ...request('pause', 'ACTIVE'), cardLifetime: 'nz_day' }, used)
+    expect(again.status).toBe(202)
+    expect(used.issue).toHaveBeenCalledTimes(1)
+    expect(store.rows).toHaveLength(1)
+    expect(store.rows[0]?.payload.status).toBe('holding')
+  })
+
+  it('closes a card nobody clicked once it expires, then issues a fresh one', async () => {
+    const store = memory()
+    const first = deps()
+    await requestCampaignStatusCard(store.client, { ...request('pause', 'ACTIVE'), cardLifetime: 'nz_day' }, first.used)
+    const later = deps({ now: () => new Date(Date.now() + 3 * 86_400_000) })
+    const again = await requestCampaignStatusCard(store.client, { ...request('pause', 'ACTIVE'), cardLifetime: 'nz_day' }, later.used)
+    expect(again.status).toBe(202)
+    expect(again.body.status).toBe('awaiting_confirmation')
+    expect(later.used.issue).toHaveBeenCalledTimes(1)
+    expect(store.rows).toHaveLength(2)
+    expect(store.rows[0]?.payload.status).toBe('failed')
+    expect(store.rows[0]?.payload.wrote).toBe(false)
+    expect(store.rows[1]?.payload.status).toBe('holding')
+    expect(later.used.write).not.toHaveBeenCalled()
+  })
+
+  it('keeps an old hold that never recorded when it was issued, rather than guessing it expired', async () => {
+    const store = memory()
+    const first = deps()
+    await requestCampaignStatusCard(store.client, request('pause', 'ACTIVE'), first.used)
+    const legacy = store.rows[0]
+    if (legacy) legacy.payload = { ...legacy.payload, issuedAt: undefined }
+    const later = deps({ now: () => new Date(Date.now() + 3 * 86_400_000) })
+    await requestCampaignStatusCard(store.client, request('pause', 'ACTIVE'), later.used)
+    expect(later.used.issue).not.toHaveBeenCalled()
+    expect(store.rows).toHaveLength(1)
+  })
+
   it('routes both campaign cards to the confirm route, and the old board no longer names the writer', () => {
     expect(pausedDraftClickUrl('c1', 'r1', CAMPAIGN_PAUSE_WHAT)).toBe('/api/clients/c1/meta-ads/campaign-status-card/r1')
     expect(pausedDraftClickUrl('c1', 'r1', CAMPAIGN_RESUME_WHAT)).toBe('/api/clients/c1/meta-ads/campaign-status-card/r1')

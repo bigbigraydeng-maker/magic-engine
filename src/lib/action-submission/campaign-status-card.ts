@@ -123,7 +123,15 @@ export async function requestCampaignStatusCard(
     return { status: 422, body: { error: reason, wroteMeta: false } }
   }
   const open = await openHold(sb, args.clientId, args.kind, args.campaignId)
-  if (open) return { status: 202, body: waitingBody(open.payload) }
+  if (open) {
+    const now = deps.now?.() ?? new Date()
+    if (!holdCardExpired(open.payload, now)) return { status: 202, body: waitingBody(open.payload) }
+    // The card nobody clicked has expired. Close its hold so a fresh card can be issued;
+    // otherwise every later request returns the dead card and the PM never gets one to click.
+    if (!await closeExpiredHold(sb, args.clientId, open)) {
+      return { status: 409, body: { error: '上一张卡的记录没能关掉，没有出新卡。', wroteMeta: false } }
+    }
+  }
   const clicker = asker(args.access, args.clientId)
   const card = args.cardLifetime
     ? await deps.issue(args.clientId, clicker, facts(args), args.cardLifetime)
@@ -292,6 +300,28 @@ function holdFrom(args: CampaignRequest, card: ConfirmationCardView): CampaignHo
   }
 }
 
+/** Only a hold that says when its card was issued can be judged expired; an older hold without it keeps waiting. */
+function holdCardExpired(hold: CampaignHold, now: Date): boolean {
+  if (!hold.issuedAt) return false
+  return isExpired(hold.issuedAt, now, hold.cardLifetime ?? 'urgent_30m')
+}
+
+function expiredLine(hold: CampaignHold): string {
+  return hold.cardLifetime === 'nz_day' ? NZ_DAY_EXPIRED : '过了 30 分钟没人点，这张卡作废了。'
+}
+
+async function closeExpiredHold(sb: Sb, clientId: string, row: HoldRow): Promise<boolean> {
+  const next: CampaignHold = { ...row.payload, status: 'failed', wrote: false, resultLine: expiredLine(row.payload) }
+  const { data, error } = await sb.from('flywheel_actions')
+    .update({ payload: next })
+    .eq('id', row.id)
+    .eq('client_id', clientId)
+    .eq('payload->>status', 'holding')
+    .select('id')
+    .maybeSingle()
+  return !error && Boolean((data as { id?: string } | null)?.id)
+}
+
 async function automaticPauseBlock(
   sb: Sb,
   clientId: string,
@@ -299,9 +329,7 @@ async function automaticPauseBlock(
   deps: CampaignDeps,
   now: Date,
 ): Promise<string | null> {
-  if (hold.issuedAt && isExpired(hold.issuedAt, now, hold.cardLifetime ?? 'urgent_30m')) {
-    return hold.cardLifetime === 'nz_day' ? NZ_DAY_EXPIRED : '过了 30 分钟没人点，这张卡作废了。'
-  }
+  if (holdCardExpired(hold, now)) return expiredLine(hold)
   if (hold.kind !== 'pause' || hold.cardLifetime !== 'nz_day') return null
   const recheck = deps.recheckPause ?? ((id, campaignId, accountId, at) => recheckBreakerPause(sb, id, campaignId, accountId, at))
   return recheck(clientId, hold.campaign_id, hold.ad_account_id, now)
