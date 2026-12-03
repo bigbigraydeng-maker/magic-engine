@@ -32,6 +32,33 @@ const MIN_NAME_LETTERS = 6
 /** Phones match on their last digits, so "+64 21 …" and "021 …" are the same number. */
 const PHONE_DIGITS = 8
 
+export interface StageRowLike {
+  stage_key: string
+  sort_order: number | null
+  marketing_action: string | null
+  is_terminal: boolean | null
+}
+
+/**
+ * The client's stages that mean "this person already booked", read from the client's own stage list:
+ *  - every stage the client marked won or after-sale;
+ *  - the commitment step right before a won stage: the stage directly before it in the client's order, when that
+ *    stage stops marketing but is not an end state. A deposit paid, a contract signed, an offer accepted all sit
+ *    there — the guest is no longer a lead but has not finished paying. A stop that is an end state ("not
+ *    interested") is never read as booked.
+ * Stages without an order are left out of the second rule (no guessing where they sit).
+ */
+export function bookedStageKeys(stages: readonly StageRowLike[]): Set<string> {
+  const out = new Set<string>()
+  for (const s of stages) if (s.marketing_action === 'won' || s.marketing_action === 'postsale') out.add(s.stage_key)
+  const ordered = stages.filter((s) => s.sort_order !== null).sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0))
+  for (let i = 1; i < ordered.length; i++) {
+    const prev = ordered[i - 1]
+    if (ordered[i].marketing_action === 'won' && prev.marketing_action === 'suppress' && prev.is_terminal !== true) out.add(prev.stage_key)
+  }
+  return out
+}
+
 export function normName(v: string | null): string {
   return (v ?? '').normalize('NFKD').toLowerCase().replace(/[^\p{L}]/gu, '')
 }

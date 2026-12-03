@@ -5,7 +5,7 @@ import type { FollowupProgressDetail } from '../load'
 import type { ContactRowLike, TouchpointRowLike } from '@/lib/crm/contact-model'
 import { buildTouchpointLike } from '@/lib/crm/contact-model'
 import type { ComposePreview } from '@/lib/microsoft/mail-send-new'
-import { bookedIdentity, looseName, normPhone, sameAsBookedGuest, type PersonRow } from '../booked-identity'
+import { bookedIdentity, bookedStageKeys, looseName, normPhone, sameAsBookedGuest, type PersonRow } from '../booked-identity'
 
 const NOW = new Date('2026-11-28T02:00:00Z') // 15:00 on 28 Nov in Auckland
 const TZ = 'Pacific/Auckland'
@@ -322,6 +322,25 @@ describe('sameAsBookedGuest', () => {
     expect(sameAsBookedGuest(person('g'), bookedIdentity([person('b3')]))).toBe(false)
     expect(normPhone('123')).toBe('')
     expect(looseName('Madonna')).toBe('')
+  })
+})
+
+describe('bookedStageKeys — which of the client\'s own stages mean "already booked"', () => {
+  const st = (stage_key: string, sort_order: number | null, marketing_action: string, is_terminal = false) => ({ stage_key, sort_order, marketing_action, is_terminal })
+  // A generic pipeline: the stage keys are made up, only the order and the actions matter.
+  const pipeline = [
+    st('s1', 10, 'nurture'), st('s2', 20, 'nurture'), st('commit', 40, 'suppress'), st('done', 50, 'won', true),
+    st('later', 60, 'nurture'), st('lost', 80, 'suppress', true), st('after', 90, 'postsale'), st('junk', 100, 'suppress'),
+  ]
+
+  it('won, after-sale, and the stop-marketing step right before won (a deposit with no order yet)', () => {
+    expect([...bookedStageKeys(pipeline)].sort()).toEqual(['after', 'commit', 'done'])
+  })
+
+  it('an end state before won ("not interested") is never booked; neither is a stage without an order', () => {
+    expect(bookedStageKeys([st('lost', 40, 'suppress', true), st('done', 50, 'won', true)])).toEqual(new Set(['done']))
+    expect(bookedStageKeys([st('x', null, 'suppress'), st('done', 50, 'won', true)])).toEqual(new Set(['done']))
+    expect(bookedStageKeys([st('s', 40, 'nurture'), st('done', 50, 'won', true)])).toEqual(new Set(['done']))
   })
 })
 
