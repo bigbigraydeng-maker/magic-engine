@@ -158,6 +158,33 @@ describe('captureClientSnapshots', () => {
   })
 })
 
+describe('captureClientSnapshots — 只抓部分层级', () => {
+  it('只要系列和广告组：不读广告和受众，也不写这两层的抓取记录（广告层最新记录保持原样，自动止损照旧能用）', async () => {
+    await captureClientSnapshots('client-nal', [NAL_ACT], { now: new Date('2026-09-14T00:30:00Z') })
+    const before = captures().filter(c => c.level === 'ad').length
+    read.ads.mockClear()
+    read.audiences.mockClear()
+    const res = await captureClientSnapshots('client-nal', [NAL_ACT], {
+      now: new Date('2026-09-14T03:30:00Z'),
+      levels: ['campaign', 'adset'],
+    })
+    expect(res.success).toBe(true)
+    expect(read.ads).not.toHaveBeenCalled()
+    expect(read.audiences).not.toHaveBeenCalled()
+    const latest = captures().filter(c => c.captured_at === '2026-09-14T03:30:00.000Z').map(c => c.level)
+    expect(latest.sort()).toEqual(['account', 'adset', 'campaign'])
+    expect(captures().filter(c => c.level === 'ad').length).toBe(before)
+    expect(snapshots().some(r => r.capture_reason === 'disappeared')).toBe(false)
+  })
+
+  it('只要系列和广告组时账户读不到：只记账户、系列、广告组三层 incomplete，不碰广告层', async () => {
+    read.account.mockResolvedValue({ rows: [], complete: false, error: { message: 'boom' } })
+    await captureClientSnapshots('client-nal', [NAL_ACT], { levels: ['campaign', 'adset'] })
+    expect(captures().map(c => c.level).sort()).toEqual(['account', 'adset', 'campaign'])
+    expect(captures().every(c => c.complete === false)).toBe(true)
+  })
+})
+
 describe('dayKeyIn — 按账户时区切天', () => {
   it('NZ 时区：UTC 2026-09-13 12:30 已是 NZ 9/14；UTC 切天会错成 9/13', () => {
     expect(dayKeyIn('Pacific/Auckland')('2026-09-13T12:30:00Z')).toBe('2026-09-14')
