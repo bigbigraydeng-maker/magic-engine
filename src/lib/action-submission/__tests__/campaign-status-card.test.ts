@@ -349,7 +349,10 @@ describe('campaign status card', () => {
     const store = memory()
     const first = deps()
     await requestCampaignStatusCard(store.client, { ...request('pause', 'ACTIVE'), cardLifetime: 'nz_day' }, first.used)
-    const later = deps({ now: () => new Date(Date.now() + 3 * 86_400_000) })
+    const later = deps({
+      now: () => new Date(Date.now() + 3 * 86_400_000),
+      issue: vi.fn(async () => ({ ...confirmed, runId: 'run-2' })),
+    })
     const again = await requestCampaignStatusCard(store.client, { ...request('pause', 'ACTIVE'), cardLifetime: 'nz_day' }, later.used)
     expect(again.status).toBe(202)
     expect(again.body.status).toBe('awaiting_confirmation')
@@ -359,6 +362,24 @@ describe('campaign status card', () => {
     expect(store.rows[0]?.payload.wrote).toBe(false)
     expect(store.rows[1]?.payload.status).toBe('holding')
     expect(later.used.write).not.toHaveBeenCalled()
+  })
+
+  it('reopens the closed hold when the kernel hands back the same still-pending card', async () => {
+    const store = memory()
+    const first = deps()
+    await requestCampaignStatusCard(store.client, request('pause', 'ACTIVE'), first.used)
+    const later = deps({ now: () => new Date(Date.now() + 3_600_000) })
+    const again = await requestCampaignStatusCard(store.client, request('pause', 'ACTIVE'), later.used)
+    expect(again.status).toBe(202)
+    expect(store.rows).toHaveLength(1)
+    expect(store.rows[0]?.payload.status).toBe('holding')
+    expect(store.rows[0]?.payload.cardRunId).toBe('run-1')
+    const clicked = await confirmCampaignStatusCard(store.client, click, deps({
+      live: vi.fn()
+        .mockResolvedValueOnce({ status: 'ACTIVE', accountId: '11', name: '系列' })
+        .mockResolvedValueOnce({ status: 'PAUSED', accountId: '11', name: '系列' }),
+    }).used)
+    expect(clicked.statusCode).not.toBe(404)
   })
 
   it('keeps an old hold that never recorded when it was issued, rather than guessing it expired', async () => {
