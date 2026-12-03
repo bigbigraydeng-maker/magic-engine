@@ -19,6 +19,9 @@ import { isAutoReply } from '@/lib/microsoft/auto-reply'
 import { hasHumanProgressed } from '@/lib/crm/contact-list-view'
 import { senderShapeOf } from '@/lib/crm/enquiry-screen/sender-shape'
 import { countGroups, groupOf, type GroupConfig, type GroupCounts, type GroupVerdict, type GuestFacts, DEFAULT_GROUP_CONFIG } from './groups'
+import { SYSTEM_CALL_SOURCES } from '@/lib/crm/email-templates/call-evidence'
+import { threeStateOf, type StateTouch, type StateVerdict, type Trip } from './three-states'
+import { loadTrips } from './three-states-load'
 
 const DAY_MS = 86_400_000
 export const WEEK_DAYS = 7
@@ -83,6 +86,8 @@ export interface FollowupProgressDetail extends FollowupProgress {
    * list a group.
    */
   dates: Map<string, { lastEnquiryAt: string | null; lastGuestMessageAt: string | null; lastStaffAt: string | null; lastEngagedAt: string | null; bulkLast7Days: number }>
+  /** Contact id → the guest's three-state verdict (`three-states.ts`). Whole-book reads only; absent for a one-guest read. */
+  states?: Map<string, StateVerdict>
 }
 
 function later(a: string | null, b: string): string {
@@ -101,6 +106,25 @@ function isGuestMessage(t: TouchRow): boolean {
   if (isAutomatedTouch(t.source, t.metadata)) return false
   // A call the guest made and nobody answered still counts: the guest reached out and is waiting for us.
   return !(t.channel === 'email' && isAutoReply(subjectOf(t)))
+}
+
+/**
+ * One touch, put into the facts the three states read. A Messenger message in counts as the guest reacting (PM 12-04:
+ * a DM is a reaction), even though it cannot say who spoke last in a thread. A personal reply is the shared
+ * "a person on our side" judgement, minus calls and typed notes.
+ */
+export function stateTouchOf(t: TouchRow): StateTouch {
+  const dial = t.channel === 'phone' && t.direction === 'outbound' && t.source !== null && SYSTEM_CALL_SOURCES.includes(t.source)
+  const talk = t.metadata?.talk_seconds
+  const human = isHumanFollowup({ channel: t.channel, direction: t.direction, occurredAt: t.occurred_at, source: t.source, metadata: t.metadata })
+  return {
+    at: t.occurred_at,
+    guestMessage: isGuestMessage(t) || (t.channel === 'messenger' && t.direction === 'inbound' && !isAutomatedTouch(t.source, t.metadata)),
+    form: isEnquiry(t),
+    click: engagementFromMetadata(t.metadata) === 'click',
+    systemDial: dial ? { talkSeconds: typeof talk === 'number' ? talk : null } : null,
+    personalReply: human && t.direction === 'outbound' && t.channel !== 'phone' && t.source !== 'me_manual' && t.source !== 'sheet_followup',
+  }
 }
 
 function isEnquiry(t: TouchRow): boolean {
@@ -251,10 +275,33 @@ export function looksLikeNonEnquiry(c: { stage: string | null; primary_email: st
   return senderShapeOf({ email: c.primary_email, displayName: c.display_name }) !== null
 }
 
-function guestFacts(c: ContactRow, a: Acc, index: BookIndex, qualified: ReadonlySet<string>, now: Date): GuestFacts {
-  const st = c.stage === null ? undefined : index.stageOf.get(c.stage)
+function emailsFor(c: ContactRow, index: BookIndex): string[] {
   const emails = [...(index.emailsOf.get(c.id) ?? [])]
   if (nonEmpty(c.primary_email) && !emails.includes(c.primary_email as string)) emails.push(c.primary_email as string)
+  return emails
+}
+
+/** The three-state verdict for one guest, from the same facts the groups read. */
+function stateFor(c: ContactRow, g: GuestFacts, index: BookIndex, touches: readonly TouchRow[], trips: readonly Trip[], now: Date): StateVerdict {
+  const trade = contactKindOf(emailsFor(c, index), index.rules) === 'trade'
+  return threeStateOf({
+    doNotContact: g.doNotContact,
+    notGuest: g.notGuest && !trade,
+    trade,
+    hasEmail: g.hasEmail,
+    hasPhone: g.hasPhone,
+    hasActiveBooking: g.hasActiveBooking,
+    stageAction: g.stageAction,
+    stageTerminal: g.stageTerminal,
+    stageProgressed: hasHumanProgressed(c.stage),
+    trips: [...trips],
+    touches: touches.map(stateTouchOf),
+  }, now)
+}
+
+function guestFacts(c: ContactRow, a: Acc, index: BookIndex, qualified: ReadonlySet<string>, now: Date): GuestFacts {
+  const st = c.stage === null ? undefined : index.stageOf.get(c.stage)
+  const emails = emailsFor(c, index)
   const snooze = c.snooze_until === null ? NaN : Date.parse(c.snooze_until)
   return {
     doNotContact: isDoNotContact(c.do_not_contact === true, a.dnc),
@@ -277,6 +324,15 @@ function guestFacts(c: ContactRow, a: Acc, index: BookIndex, qualified: Readonly
   }
 }
 
+/** The book, the week's events and the booked trips; a one-guest read skips the last two. */
+function readAll(sb: SupabaseClient, clientId: string, sinceIso: string, only: string | null) {
+  return Promise.all([
+    readBook(sb, clientId, only),
+    only === null ? readWeekEvents(sb, clientId, sinceIso) : Promise.resolve({ stageEvents: [], takeovers: [] }),
+    only === null ? loadTrips(sb, clientId) : Promise.resolve(null),
+  ])
+}
+
 /** Everything the page and the snapshot need for one client. */
 export async function loadFollowupProgress(
   sb: SupabaseClient,
@@ -288,10 +344,7 @@ export async function loadFollowupProgress(
 ): Promise<FollowupProgressDetail> {
   const sinceMs = now.getTime() - WEEK_DAYS * DAY_MS
   const sinceIso = new Date(sinceMs).toISOString()
-  const [book, weekEvents] = await Promise.all([
-    readBook(sb, clientId, onlyContactId),
-    onlyContactId === null ? readWeekEvents(sb, clientId, sinceIso) : Promise.resolve({ stageEvents: [], takeovers: [] }),
-  ])
+  const [book, weekEvents, trips] = await readAll(sb, clientId, sinceIso, onlyContactId)
 
   const index = bookIndex(book)
   const verdicts = new Map<string, GroupVerdict>()
@@ -299,11 +352,14 @@ export async function loadFollowupProgress(
   const staffWeek = new Set<string>()
   const repliedWeek = new Set<string>()
   const enquiryWeek = new Set<string>()
+  const states = trips === null ? undefined : new Map<string, StateVerdict>()
   for (const c of book.contacts) {
     const touches = index.touchesOf.get(c.id) ?? []
     const a = touchFacts(touches)
-    const verdict = groupOf(guestFacts(c, a, index, book.qualified, now), now, cfg)
+    const facts = guestFacts(c, a, index, book.qualified, now)
+    const verdict = groupOf(facts, now, cfg)
     verdicts.set(c.id, verdict)
+    if (states !== undefined && trips !== null) states.set(c.id, stateFor(c, facts, index, touches, trips.get(c.id) ?? [], now))
     dates.set(c.id, { lastEnquiryAt: a.enquiry, lastGuestMessageAt: a.guest, lastStaffAt: a.staff, lastEngagedAt: a.engaged, bulkLast7Days: unrecordedBulkSince(touches, sinceMs) })
     // The week's numbers count guests: people in the follow-up work or already booked. Staff, trade partners,
     // sales pitches and closed contacts are not "guests who wrote".
@@ -329,5 +385,6 @@ export async function loadFollowupProgress(
     },
     verdicts,
     dates,
+    ...(states !== undefined ? { states } : {}),
   }
 }
