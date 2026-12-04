@@ -60,18 +60,21 @@ export function toCandidates(
   return { candidates, excluded, duplicates }
 }
 
-/** Query strings from the profile (category × place × template), least recently run first. */
-export function buildQueries(profile: PoolProfile, lastRun: Record<string, number>, limit: number): string[] {
-  const all: string[] = []
-  for (const cat of profile.categories) {
-    for (const term of cat.terms) {
-      for (const place of profile.places) {
-        for (const tpl of profile.templates) {
-          all.push(tpl.replace('{term}', term).replace('{place}', place))
-        }
-      }
-    }
+/** One item from each list in turn, so a truncated result still draws on every list. */
+export function roundRobin<T>(lists: readonly T[][]): T[] {
+  const out: T[] = []
+  const longest = Math.max(0, ...lists.map((l) => l.length))
+  for (let i = 0; i < longest; i++) {
+    for (const list of lists) if (i < list.length) out.push(list[i]!)
   }
+  return out
+}
+
+/** Query strings from the profile (term × place × template, categories taking turns), least recently run first. */
+export function buildQueries(profile: PoolProfile, lastRun: Record<string, number>, limit: number): string[] {
+  const all = roundRobin(profile.categories.map((cat) => cat.terms.flatMap((term) =>
+    (cat.places ?? profile.places).flatMap((place) =>
+      cat.templates.map((tpl) => tpl.replace('{term}', term).replace('{place}', place))))))
   // Never-run queries (time 0) first; stable order inside equal times.
   return all
     .map((q, i) => ({ q, i, t: lastRun[q] ?? 0 }))

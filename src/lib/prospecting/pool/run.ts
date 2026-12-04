@@ -13,7 +13,7 @@
 
 import type { safeFetchText } from '@/lib/net/safe-fetch'
 import { readSite } from './check'
-import { buildQueries, toCandidates } from './domain'
+import { buildQueries, roundRobin, toCandidates } from './domain'
 import { extractEmails, findRefusal, normalizeWs, pickBusinessEmail } from './extract'
 import { buildJudgeInput, JUDGE_SYSTEM, judgeVisibleText, validateJudge } from './judge'
 import { prefilter } from './prefilter'
@@ -150,23 +150,27 @@ export async function planSearch(deps: PoolDeps, opts: RunOptions): Promise<Plan
   const known = await deps.store.knownDomains()
   const seen = new Set<string>()
   const result: PlanResult = { ...empty, candidates: [] }
+  const perQuery: Candidate[][] = []
+  // The site limit cuts the list, so queries take turns instead of the first one filling every slot.
+  const collected = () => roundRobin(perQuery).map((c) => ({ ...c, retryCount: 0 }))
   let consecutiveErrors = 0
 
   for (const query of queries) {
     if ((await deps.store.spentLast24h()) + SEARCH_EST_USD > DAILY_CAP_USD) {
-      return { ...result, status: 'cap_reached', stoppedBy: 'daily spend cap' }
+      return { ...result, candidates: collected(), status: 'cap_reached', stoppedBy: 'daily spend cap' }
     }
     const one = await searchOne(deps, opts, query, known, seen)
     result.searches++
     result.spendUsd += SEARCH_EST_USD
     if (!one.ok) {
       result.searchErrors++
-      if (++consecutiveErrors >= 3) return { ...result, stoppedBy: '3 searches failed in a row' }
+      if (++consecutiveErrors >= 3) return { ...result, candidates: collected(), stoppedBy: '3 searches failed in a row' }
       continue
     }
     consecutiveErrors = 0
-    result.candidates.push(...one.candidates.map((c) => ({ ...c, retryCount: 0 })))
+    perQuery.push(one.candidates)
   }
+  result.candidates = collected()
   if (!opts.dryRun) {
     const due = await deps.store.recheckDue(10)
     result.candidates.unshift(...due.filter((d) => !seen.has(d.domain)))
