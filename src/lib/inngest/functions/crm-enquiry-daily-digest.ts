@@ -43,6 +43,7 @@ import {
   yesterdayWindow,
   type DigestClient,
 } from '@/lib/crm/enquiry-daily-load'
+import { loadCallbacksToday, todayWindow } from '@/lib/crm/enquiry-daily-callbacks'
 
 export const ENQUIRY_DIGEST_JOB = 'crm-enquiry-daily-digest'
 export const ENQUIRY_DIGEST_TZ = 'Pacific/Auckland'
@@ -82,6 +83,8 @@ export interface EnquiryClientReceipt {
   readonly enquiries: number
   readonly chats: number
   readonly orphans: number
+  /** 今天约好回电、写进信里的人数。null = 这次没读出来（信里照说）。 */
+  readonly callbacks_today?: number | null
   /** 被排除的 ME 测试线索人数。 */
   readonly test_excluded: number
   readonly sent: boolean
@@ -106,6 +109,7 @@ export interface EnquiryDigestDeps {
   loadClients: typeof loadActiveEnquiryClients
   loadRows: typeof loadEnquiryRows
   loadNames: typeof loadContactNames
+  loadCallbacks: typeof loadCallbacksToday
   send: typeof sendEnquiryDailyDigest
   env?: EnquiryDigestEnv
 }
@@ -178,6 +182,16 @@ async function runForClient(
   }
   if (recipients.length === 0) return { ...base, ...counts, sent: false, reason: NO_RECIPIENT_REASON }
   if (paused) return { ...base, ...counts, sent: false, reason: PAUSED_REASON }
+  const today = todayWindow(now, ENQUIRY_DIGEST_TZ)
+  // 今天约好的回电读不出来不许拖垮整封早报：传 null，信里写明让员工看日历。
+  const callbacks = await step.run(`callbacks-${client.id}`, async () => {
+    try {
+      return await deps.loadCallbacks(deps.supabase, client.id, today)
+    } catch (err) {
+      console.error(`[${ENQUIRY_DIGEST_JOB}] 读今天的回电失败`, client.id, errText(err, '未知错误'))
+      return null
+    }
+  })
   return step.run(`send-${client.id}`, async () => {
     const r = await deps.send({
       clientId: client.id,
@@ -185,6 +199,8 @@ async function runForClient(
       day,
       timeZone: ENQUIRY_DIGEST_TZ,
       digest: scan.digest,
+      today: dayLabel(today.startMs, ENQUIRY_DIGEST_TZ),
+      callbacks,
       recipients,
       // 🔴 发信服务按这个键去重：重试在「已受理、回执没记下」之间崩掉也不会发第二封。
       idempotencyKey: `${ENQUIRY_DIGEST_JOB}:${client.id}:${new Date(dayStartMs).toISOString()}`,
@@ -192,6 +208,7 @@ async function runForClient(
     return {
       ...base,
       ...counts,
+      callbacks_today: callbacks === null ? null : callbacks.length,
       sent: r.sent,
       no_publish: !r.sent,
       ...(r.reason ? { reason: r.reason } : {}),
@@ -287,5 +304,6 @@ export const crmEnquiryDailyDigest = createEnquiryDailyDigestFunction({
   loadClients: loadActiveEnquiryClients,
   loadRows: loadEnquiryRows,
   loadNames: loadContactNames,
+  loadCallbacks: loadCallbacksToday,
   send: sendEnquiryDailyDigest,
 })

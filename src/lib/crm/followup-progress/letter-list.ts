@@ -41,6 +41,7 @@ import { localDayStartMs } from '@/lib/crm/day-list'
 import { contactCardTitle } from '@/lib/crm/display-name'
 import { segmentContact, type Segment, type SiteReading, type TouchpointLike } from '@/lib/crm/segments'
 import { uuidFromSeed } from '@/lib/crm/stable-uuid'
+import { sameAsBookedGuest, type BookedIdentity } from './booked-identity'
 import type { FollowupProgressDetail } from './load'
 
 export interface LetterRules {
@@ -63,6 +64,7 @@ export type LetterStatus =
   | 'already_written'
   | 'no_reply_stop'
   | 'weekly_limit'
+  | 'same_as_booked'   // the same person as a guest who already booked (a second record)
 
 /**
  * Segments of the staff's list where nobody is expected to ring today: a conversation that went quiet, and a guest
@@ -162,6 +164,8 @@ export interface LetterListDeps {
   loadGuestRows(ids: readonly string[]): Promise<GuestRows>
   /** contactId → every send of ours in the CRM send log (pending or sent). Throws on a read error. */
   loadSendTimes(ids: readonly string[]): Promise<Map<string, string[]>>
+  /** Everyone of this client who already booked, by email / phone / name. Throws on a read error (no guard, no list). */
+  loadBookedIdentity(): Promise<BookedIdentity>
   /** How many "write it yourself" letters left the sales mailbox since this moment (today, client time). */
   countSentSince(sinceIso: string): Promise<number>
   loadNames(ids: string[]): Promise<Map<string, string | null>>
@@ -191,7 +195,7 @@ async function evaluate(deps: LetterListDeps, now: Date, rules: LetterRules, onl
   const ids: string[] = []
   for (const [id, v] of detail.verdicts) if (v.inScope && v.group === 'warm' && (only === null || id === only)) ids.push(id)
   if (ids.length === 0) return []
-  const [rows, sends] = await Promise.all([deps.loadGuestRows(ids), deps.loadSendTimes(ids)])
+  const [rows, sends, booked] = await Promise.all([deps.loadGuestRows(ids), deps.loadSendTimes(ids), deps.loadBookedIdentity()])
   const rowOf = new Map(rows.contacts.map((c) => [c.id, c]))
   const touchesOf = new Map<string, TouchpointRowLike[]>()
   for (const t of rows.touches) touchesOf.set(t.contact_id, [...(touchesOf.get(t.contact_id) ?? []), t])
@@ -204,7 +208,7 @@ async function evaluate(deps: LetterListDeps, now: Date, rules: LetterRules, onl
     const d = detail.dates.get(id)
     const act = activityFacts(model.touchpoints)
     const signal = Math.max(ms(d?.lastGuestMessageAt) ?? 0, ms(d?.lastEnquiryAt) ?? 0)
-    const status = letterStatus({
+    const status: LetterStatus = sameAsBookedGuest(row, booked) ? 'same_as_booked' : letterStatus({
       segment: segmentContact(model, now).segment, ...act,
       sendTimes: sends.get(id) ?? [],
       lastGuestSignalAt: signal > 0 ? new Date(signal).toISOString() : null,
@@ -235,7 +239,7 @@ export interface LetterList {
 }
 
 function emptyCounts(): LetterList['counts'] {
-  return { due: 0, staff_today: 0, parked: 0, callback_set: 0, declined: 0, recent_activity: 0, already_written: 0, no_reply_stop: 0, weekly_limit: 0, sentToday: 0, room: 0 }
+  return { due: 0, staff_today: 0, parked: 0, callback_set: 0, declined: 0, recent_activity: 0, already_written: 0, no_reply_stop: 0, weekly_limit: 0, same_as_booked: 0, sentToday: 0, room: 0 }
 }
 
 /** The mail check for one guest, with the weekly count that adds bulk mails the mailbox cannot see. */
@@ -287,6 +291,7 @@ export const RELEASE_REFUSAL: Record<Exclude<LetterStatus, 'due'> | 'not_in_grou
   already_written: '销售邮箱最近已经给他发过信了，这封没有发。',
   no_reply_stop: '已经给他写过几封没有回音，系统不再写，这封没有发。',
   weekly_limit: '他这周已经收到太多邮件（含群发），这封没有发。',
+  same_as_booked: '他和一位已经订了团的客人是同一个人（同邮箱、同电话或同名），这封没有发。请员工核对后合并这两条记录。',
   changed: '名单打开之后他这边有了新动静（有人联系过他，或他自己来过消息），这封没有发。回名单刷新一下再看。',
   daily_cap: '今天销售邮箱的发信数已经到了这一页每天的上限，这封没有发，明天再放行。',
 }

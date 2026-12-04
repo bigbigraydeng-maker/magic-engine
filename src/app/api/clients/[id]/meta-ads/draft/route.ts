@@ -21,6 +21,7 @@ import { draftStampedWithIdentity } from '@/lib/ads-strategy/partner-page'
 import { askerFromAccess } from '@/lib/ads-strategy/card-asker'
 import { askDirectPausedDraft } from '@/lib/ads-strategy/direct-draft-card'
 import { loadPausedDraftContext } from '@/lib/ads-strategy/paused-draft-context'
+import { refreshAccountSnapshotIfStale } from '@/lib/ads-strategy/snapshot-refresh'
 import { issuePausedDraftCard } from '@/lib/ads-strategy/paused-draft-submit'
 
 export const maxDuration = 120
@@ -88,6 +89,7 @@ export async function POST(
     const asked = await askDirectPausedDraft({
       draft,
       issue: async () => {
+        await refreshAccountSnapshotIfStale(clientId, adAccountId)
         const context = await loadPausedDraftContext(supabaseAdmin, clientId, adAccountId)
         return issuePausedDraftCard({
           kernel: createKernel(supabaseAdmin),

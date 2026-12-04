@@ -7,6 +7,7 @@ import { isUuid } from '@/lib/validation-utils'
 import { assertMayClick, clickerFromSession, type CardClicker } from '@/lib/confirmation-card'
 import { publicError } from '@/lib/confirmation-card/http'
 import { loadPausedDraftContext } from '@/lib/ads-strategy/paused-draft-context'
+import { refreshAccountSnapshotIfStale } from '@/lib/ads-strategy/snapshot-refresh'
 
 export async function pausedDraftGate(
   req: Request,
@@ -75,5 +76,6 @@ export async function clientAds(clientId: string): Promise<
 }
 
 export async function cardContext(clientId: string, adAccountId: string) {
+  await refreshAccountSnapshotIfStale(clientId, adAccountId)
   return loadPausedDraftContext(supabaseAdmin, clientId, adAccountId)
 }

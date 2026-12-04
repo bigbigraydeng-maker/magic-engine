@@ -707,14 +707,14 @@ export default function CrmAllContactsPage() {
   return (
     <div className="mx-auto max-w-6xl space-y-5 p-6">
       <div>
-        <Link href={`/dashboard/clients/${clientId}`} className="text-sm text-me-charcoal/40 hover:text-me-charcoal">
+        <Link data-crm-back href={`/dashboard/clients/${clientId}`} className="text-sm text-me-charcoal/40 hover:text-me-charcoal">
           ← 返回客户
         </Link>
         <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-2xl font-black text-me-charcoal">{grouped ? '今天先联系' : '全部客人'}</h1>
+          <h1 data-crm-legacy-title className="text-2xl font-black text-me-charcoal">{grouped ? '今天先联系' : '全部客人'}</h1>
           <CrmTabs clientId={clientId} active="all" />
         </div>
-        <p className="mt-1 text-sm text-me-charcoal/45">
+        <p data-crm-legacy-desc className="mt-1 text-sm text-me-charcoal/45">
           {grouped
             ? '先处理最上面一段：客人说了话、等你回的，在最前面。'
             : '翻看所有人、查某个客人的来往记录。想知道今天该先联系谁，点右边的「回到今天先联系」按钮。'}

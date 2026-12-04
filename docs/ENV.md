@@ -213,6 +213,7 @@
 | `WEEKLY_PACK_REEL_GO_PUBLIC` | Reel「批准即转公开」闸。必须严格等于 `true`。**未配 = 关**。关掉时整包同意不会调用转公开；要等草稿被记成已发布的问题合并后再开。 | Render-web |
 | `DAILY_PLAN_AUTO_PUBLISH_CLIENTS` | 🔴 允许自动真发的客户 id 白名单（逗号分隔，小写）。**不在名单里的客户永远只演练**，即使上面的总开关打开了 | Render-web |
 | `FACTORY_WORKER_CLIENT_IDS` | Factory 认领工单的客户白名单。**不是 worker 自己读的** —— worker 调 `/api/factory/worker/claim`，白名单在那条路由里由 `src/lib/factory/worker-guard.ts` 读并 fail-closed（未配则拒绝全部 claim） | Render-web |
+| `PROSPECT_POOL_ENABLED` | 出海客户池后台采集（Inngest `cloud-prospect-pool-collect`，每天新西兰 02:10）总闸。必须严格等于 `true`。**未配 = 关**：每天只写一行 disabled 回执，不搜索、不读网站、不碰新表。手动发 `prospecting/pool.run_requested` 事件且带 `dry_run: true` 的试跑不受它限制，但不写池表、每天最多 3 次，花费照样计入每日 US$1 上限。读它的是 Inngest 函数，跑在 web 进程 | Render-web |
 | `PROSPECTING_SWEEP_ENABLED` | 线索挖掘总闸（默认 **关**）。`/api/cron/prospecting-sweep` 路由里读 —— 那是 web 进程，prospecting-sweep 这个 cron 只负责 `curl` | Render-web |
 | `VIRAL_ANALYZER_ENABLED` | 爆款分析 + 爆款发现总闸（默认 **关**，必须严格等于 `true` 才跑）。`/api/cron/viral-analyzer-worker` 和 `/api/cron/viral-discovery-weekly` 里读 —— 都是 web 进程。后台手动按钮不读这个开关 | Render-web |
 | `JOB_SIGNAL_INGEST_ENABLED` / `JOB_SIGNAL_KEYWORDS` | 招聘信号采集开关（默认 **关**）+ 关键词。开关在 `/api/cron/job-boards-weekly` 路由里读，同样是 web 进程 | Render-web |

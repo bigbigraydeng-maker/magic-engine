@@ -392,6 +392,12 @@ const CRON_REGISTRY_ENTRIES = [
   // 窗口外的整点也留一行运行记录（processed=0），它自己哪天停了才看得出来。
   // 🔴 schedule 不许手抄：唯一定义在 src/lib/inngest/functions/ads-tracking-launch-watch.ts 的 LAUNCH_WATCH_CRON。
   { service: 'inngest:cloud-ads-tracking-launch-watch', jobName: 'ads-tracking-launch-watch', schedule: '20 * * * *', logsRuns: true, scheduler: 'inngest', addedAt: '2026-10-20' },
+  // 出海客户池后台采集：每天新西兰 02:10 找公司、读它们自己的官网、合格的放进新表 prospect_pool。
+  // 开关 PROSPECT_POOL_ENABLED 默认关（没开只写一行 disabled 回执）；不发邮件、不填表单、不碰验证码。
+  // 🔴 schedule 不许手抄：唯一定义在 src/lib/prospecting/pool/types.ts 的 PROSPECT_POOL_CRON。
+  // 🔴 新增函数，部署后必须去 Inngest 后台 Sync 一次，否则安静地不跑。
+  // 故意不声明 outputTables：开关关着时它合法地一天不写池表。
+  { service: 'inngest:cloud-prospect-pool-collect', jobName: 'prospect-pool-collect', schedule: '10 2 * * *', logsRuns: true, scheduler: 'inngest', addedAt: '2026-12-03' },
   { service: 'inngest:cloud-calendar-closure-audit', jobName: 'calendar-closure-audit', schedule: '20 7 * * *', logsRuns: true, scheduler: 'inngest', addedAt: '2026-10-08' },
   { service: 'inngest:cloud-lead-sheet-sync-fanout', jobName: 'lead-sheet-sync', schedule: '20 * * * *', logsRuns: true, scheduler: 'inngest', addedAt: '2026-09-24' },
   { service: 'inngest:cloud-ai-visibility-weekly-fanout', jobName: 'ai-visibility-tracker-weekly', schedule: '0 6 * * 1', logsRuns: true, scheduler: 'inngest', addedAt: '2026-09-21' },
