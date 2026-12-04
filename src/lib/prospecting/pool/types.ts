@@ -88,9 +88,9 @@ export interface PoolSearchParams {
 export interface PoolProfile {
   poolKey: string
   search: PoolSearchParams
-  categories: Array<{ type: CompanyType; terms: string[] }>
+  /** One query style per kind of company; `places` overrides the profile list (e.g. English spellings). */
+  categories: Array<{ type: CompanyType; terms: string[]; templates: string[]; places?: string[] }>
   places: string[]
-  templates: string[]
   /** Hosts (and their subdomains) that are never a company's own site. */
   excludedHosts: string[]
   /** TLD-style suffixes that are never a target (government, schools). */
