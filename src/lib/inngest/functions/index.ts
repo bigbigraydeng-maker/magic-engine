@@ -24,6 +24,7 @@ import { reelBatchRender } from './reel-batch-render'
 import { adsD3AutoPause } from './ads-d3-auto-pause'
 import { leadSheetSyncFanOut, leadSheetSyncOne } from './lead-sheet-sync'
 import { calendarClosureAudit } from './calendar-closure-audit'
+import { prospectPoolCollect } from './prospect-pool-collect'
 import { promoPlanDailyWatch } from './promo-plan-daily-watch'
 import { crmFollowupStopline } from './crm-followup-stopline'
 import { adBreakdownCapture } from './ad-breakdown-capture'
@@ -108,6 +109,8 @@ export const cloudFunctions = [
   leadSheetSyncFanOut,
   leadSheetSyncOne,
   calendarClosureAudit,
+  // 出海客户池后台采集：开关 PROSPECT_POOL_ENABLED 默认关；不发邮件、不填表单
+  prospectPoolCollect,
   crmLeadFollowupDigest,
   crmEnquiryDailyDigest,
   crmFollowupProgressDaily,
