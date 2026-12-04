@@ -1,11 +1,10 @@
 ---
 id: 2026-12-04-ads-stop-alerts-to-telegram
 title: 广告停了、账户欠费、体检说该动手了——都推到 Telegram，不再只躺在系统里
-status: done
+status: decided
 owner: agent
 decided_on: 2026-12-04
-done_on: 2026-12-04
-source: session
+source: pr:4062
 verify_by: 2026-12-11
 verify_how: 本机任务 cts-ads-intraday-alert 的运行记录里每次都先读了账户状态（G）且判了 F/H；ME 这单合并、Render 配好 Telegram 变量、打开 CTS 开关后，用 11-18~11-24 和 12-01 的真实数据回放各发 1 条；没合并就算未到，往后挪并报 PM
 ---
