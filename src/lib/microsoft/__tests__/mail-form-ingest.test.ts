@@ -5,6 +5,7 @@ import {
   formLeadRaw,
   formLeadMetadata,
   mirrorFormThread,
+  phoneOnlyMirrorInput,
   FORM_NEW_PEOPLE_CAP,
   type FormIngestDeps,
 } from '../mail-form-ingest'
@@ -291,5 +292,166 @@ describe('出发时间 / 预算进触点 metadata', () => {
     }
     const { stats } = await run([msg('u1', { subject: 'Tour enquiry: X — Jane' })], d)
     expect(stats.unknownExtras).toBe(1)
+  })
+})
+
+describe('12-05：只留电话的客人', () => {
+  const phoneBody = [
+    'New tour enquiry — Example website',
+    'Name    Phone Only Person',
+    'Email    —',
+    'Phone    021 123 4567',
+    'Tour    China Signature — Natural China',
+    'URL    /landing/example?utm_source=google&utm_medium=cpc<https://www.example.co.nz/landing/example>',
+    'Submitted    2026-12-05T01:00:00.000Z',
+    'Google click ID    abc_123-XYZ',
+  ].join('\n')
+
+  function phoneDeps(
+    calls: unknown[],
+    skipped: 'no_identity' | 'ambiguous' | 'error' | null = null,
+    already: Set<string> = new Set(),
+    body: string = phoneBody,
+  ): FormIngestDeps {
+    return {
+      fetchSource: async () => ({ ok: true, source: { body, replyTo: [], headers: GOOD_HEADERS } }),
+      findContactByEmail: async () => null,
+      phoneLeadAlreadyIn: async (_c, id) => already.has(id),
+      mirrorPhoneLead: async (input) => {
+        calls.push(input)
+        return { contactId: skipped ? null : 'contact-p', skipped }
+      },
+    }
+  }
+
+  it('按电话接进 CRM、计 phoneOnly，不进邮件线程', async () => {
+    const calls: unknown[] = []
+    const { out, stats } = await run([msg('p1', { subject: 'Tour enquiry: China Signature — Phone Only Person' })], phoneDeps(calls))
+    expect(out).toHaveLength(0)
+    expect(stats).toMatchObject({ recognised: 1, parsed: 1, phoneOnly: 1, created: 0, failed: 0 })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toMatchObject({
+      clientId: 'c1',
+      leadId: 'p1',
+      email: null,
+      phone: '021 123 4567',
+      name: 'Phone Only Person',
+      gclid: 'abc_123-XYZ',
+      utmSource: 'google',
+      utmMedium: 'cpc',
+      submittedAt: '2026-10-19T01:29:20Z',
+    })
+  })
+
+  it('没接上（认不出 / 归属歧义）→ 计入 failedReasons，不算 phoneOnly', async () => {
+    const calls: unknown[] = []
+    const { stats } = await run([msg('p2')], phoneDeps(calls, 'ambiguous'))
+    expect(stats.phoneOnly).toBe(0)
+    expect(stats.failedReasons.phone_only_ambiguous).toBe(1)
+  })
+
+  it(`只留电话的客人也受单轮 ${FORM_NEW_PEOPLE_CAP} 人上限约束`, async () => {
+    const calls: unknown[] = []
+    const ids = Array.from({ length: FORM_NEW_PEOPLE_CAP + 2 }, (_, i) => `q${i}`)
+    const { stats } = await run(ids.map((id) => msg(id)), phoneDeps(calls))
+    expect(calls).toHaveLength(FORM_NEW_PEOPLE_CAP)
+    expect(stats.phoneOnly).toBe(FORM_NEW_PEOPLE_CAP)
+    expect(stats.failedReasons.over_cap).toBe(2)
+  })
+
+  it('同一封信下一轮重读：已写过触点 → 不再调写入、不占名额、不重复计 phoneOnly', async () => {
+    const calls: unknown[] = []
+    const already = new Set(['r1'])
+    const { stats } = await run([msg('r1'), msg('r2')], phoneDeps(calls, null, already))
+    expect(calls).toHaveLength(1)
+    expect((calls[0] as { leadId: string }).leadId).toBe('r2')
+    expect(stats).toMatchObject({ phoneOnly: 1, matched: 1, failed: 0 })
+  })
+
+  it('已写过的电话单不占新建名额：满额时新客人仍能进', async () => {
+    const calls: unknown[] = []
+    const old = Array.from({ length: FORM_NEW_PEOPLE_CAP }, (_, i) => `old${i}`)
+    const { stats } = await run([...old, 'fresh'].map((id) => msg(id)), phoneDeps(calls, null, new Set(old)))
+    expect(stats.phoneOnly).toBe(1)
+    expect(stats.failedReasons.over_cap).toBeUndefined()
+  })
+
+  it('写库出错 → 抛出让这一轮停下（不只记个数）', async () => {
+    await expect(run([msg('e1')], phoneDeps([], 'error'))).rejects.toThrow()
+  })
+
+  it('认不出的电话（建档规则 NZ/AU 都不认）→ bad_phone，不调写入、不占名额', async () => {
+    const calls: unknown[] = []
+    const body = phoneBody.replace('021 123 4567', '21 123 4567')
+    const { stats } = await run([msg('b1')], phoneDeps(calls, null, new Set(), body))
+    expect(calls).toHaveLength(0)
+    expect(stats.failedReasons.bad_phone).toBe(1)
+  })
+
+  it('联系表单首屏（带 Message 段和进站来源几行）只留电话 → 照样接进来，留言进 raw', async () => {
+    const calls: unknown[] = []
+    const body = [
+      'New message — Contact form (Example site)',
+      'Name    Hero Form Person',
+      'Email    —',
+      'Phone    +86 138 0000 0000',
+      'Travel interest    China Tours',
+      'Submitted    2026-12-05T04:00:00.000Z',
+      'Form URL    /china-tours<https://www.example.co.nz/china-tours>',
+      'First landing page    /china-tours',
+      'Submitted from    /china-tours',
+      'Arrived via    google / cpc / tours',
+      '',
+      'Message',
+      '',
+      'Please call me',
+    ].join('\n')
+    const { stats } = await run([msg('h1')], phoneDeps(calls, null, new Set(), body))
+    expect(stats.phoneOnly).toBe(1)
+    expect(calls[0]).toMatchObject({ phone: '+86 138 0000 0000', email: null, sourceUrl: '/china-tours' })
+    expect(String((calls[0] as { message: string }).message)).toContain('Please call me')
+  })
+
+  it('phoneOnlyMirrorInput：没有 utm / 点击编号时这些字段为空，metadata 只放稳定代码', () => {
+    const lead = {
+      kind: 'campaign_enquiry' as const,
+      email: null,
+      name: 'X',
+      phone: '0211234567',
+      interest: 'Tour A',
+      submittedAt: null,
+      formUrl: '/campaign',
+      message: null,
+      utm: null,
+      clickIds: null,
+      journey: null,
+      travelWindow: null,
+      budgetBand: null,
+      unknownExtras: [],
+    }
+    const input = phoneOnlyMirrorInput('c1', msg('m9'), lead)
+    expect(input).toMatchObject({ leadId: 'm9', email: null, sourceUrl: '/campaign', gclid: undefined, utmSource: undefined })
+  })
+})
+
+describe('12-05：活动页 / 定制游表单改写成客人来信', () => {
+  it('活动页表单 → 主题写 Campaign enquiry，摘要写网站活动页表单', async () => {
+    const body = [
+      'New campaign enquiry — Landing page',
+      'Name    Camp Test',
+      'Email    camp@example.com<mailto:camp@example.com>',
+      'Phone    0211234567',
+      'Tour of interest    Tour A',
+      'Submitted    2026-12-05T02:00:00.000Z',
+    ].join('\n')
+    const d: FormIngestDeps = {
+      fetchSource: async () => ({ ok: true, source: { body, replyTo: ['camp@example.com'], headers: GOOD_HEADERS } }),
+      findContactByEmail: async () => null,
+    }
+    const { out, stats } = await run([msg('c1m', { subject: 'Campaign enquiry: Tour A — Camp Test' })], d)
+    expect(stats.created).toBe(1)
+    expect(out[0].subject).toBe('Campaign enquiry: Tour A')
+    expect(out[0].preview).toBe('网站活动页表单 · Tour A')
+    expect(out[0].counterparty?.address).toBe('camp@example.com')
   })
 })

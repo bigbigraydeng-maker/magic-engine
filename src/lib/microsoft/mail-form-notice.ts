@@ -14,13 +14,13 @@ export interface FormNoticeCandidateArgs {
   mailbox: string // 已连接的邮箱地址
 }
 
-const FORM_SUBJECT_RE = /^(?:contact form|tour enquiry):/i
+const FORM_SUBJECT_RE = /^(?:contact form:|tour enquiry:|campaign enquiry:|tailor-made enquiry\s*[—–-])/i
 
 /**
  * 判断一封邮件是否可能是联系表单通知：
  * - 必须是 inbound
  * - 发件人地址（去空格、小写）必须等于已连接邮箱（去空格、小写）
- * - 主题（去空格）必须以 "contact form:" 或 "tour enquiry:" 开头
+ * - 主题（去空格）必须以 "contact form:" / "tour enquiry:" / "campaign enquiry:" / "tailor-made enquiry —" 开头
  *
  * 因此 "Re: Contact form: ..." / "Fwd: ..." / "回复: ..." 都会返回 false。
  */
@@ -51,12 +51,13 @@ export interface FormNoticeUtm {
   content: string | null
 }
 
-export type FormNoticeKind = 'contact_form' | 'tour_enquiry'
+export type FormNoticeKind = 'contact_form' | 'tour_enquiry' | 'campaign_enquiry' | 'tailor_made'
 
 export interface FormNoticeLead {
   /** 哪一类表单：联系表单 / 团页表单。 */
   kind: FormNoticeKind
-  email: string
+  /** 客人没留邮箱（只留电话，落地页首屏表单允许）时为 null —— 这类走按电话建人的单独路径。 */
+  email: string | null
   name: string | null
   phone: string | null
   interest: string | null
@@ -97,6 +98,8 @@ export type FormNoticeReason =
   | 'bad_email'
   | 'email_mismatch'
   | 'auth_failed'
+  /** 没留邮箱、电话又不像电话号码：认不出是谁，不建人。 */
+  | 'bad_phone'
 
 export type FormNoticeParse =
   | { ok: true; lead: FormNoticeLead }
@@ -104,6 +107,8 @@ export type FormNoticeParse =
 
 const CONTACT_MARKER_RE = /^New message\s*[—–-]\s*Contact form/i
 const TOUR_MARKER_RE = /^New tour enquiry\s*[—–-]/i
+const CAMPAIGN_MARKER_RE = /^New campaign enquiry\s*[—–-]/i
+const TAILOR_MARKER_RE = /^Tailor-made enquiry\s*[—–-]/i
 const EMAIL_RE = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/
 const DMARC_PASS_RE = /\bdmarc=pass\b/
 const HEADER_FROM_RE = /header\.from=([a-z0-9.-]+)/i
@@ -128,6 +133,22 @@ function isValidEmail(email: string): boolean {
   return EMAIL_RE.test(email)
 }
 
+/** 每种表单的「兴趣」写在哪一行（标签已转小写）。 */
+const INTEREST_LABEL: Record<FormNoticeKind, string> = {
+  contact_form: 'travel interest',
+  tour_enquiry: 'tour',
+  campaign_enquiry: 'tour of interest',
+  tailor_made: 'destinations',
+}
+
+/** 像不像电话号码：只含数字、空格、+、括号、连字符，数字 7–15 位。 */
+function isPlausiblePhone(raw: string | null): boolean {
+  const v = raw?.trim() ?? ''
+  if (!/^[\d\s+()-]+$/.test(v)) return false
+  const digits = v.replace(/\D/g, '').length
+  return digits >= 7 && digits <= 15
+}
+
 /** 取第一个非空行 */
 function firstNonEmptyLine(body: string): string {
   const lines = body.split(/\r?\n/)
@@ -139,7 +160,9 @@ function firstNonEmptyLine(body: string): string {
 
 /** 判断某行是否为 "Message" 分隔行 */
 function isMessageLine(line: string): boolean {
-  return line.trim().toLowerCase() === 'message'
+  const t = line.trim().toLowerCase()
+  // 活动页表单的分隔行写成「Message:」。
+  return t === 'message' || t === 'message:'
 }
 
 /**
@@ -158,7 +181,7 @@ function parseHeaderBlock(body: string): {
   // 真实通知里多词标签后面只有一个空格（"Travel interest Custom Itinerary"），单词标签才是多空格/制表符。
   // 已知的多词标签单独认，不放宽通用规则（放宽会把留言里的句子当标签）。
   // 已知标签（单词或多词）后面可能只有一个空格：长的写前面，免得 'Tour' 抢走 'Tour pages viewed'。
-  const multiWordRe = /^(Travel interest|Form URL|First landing page|Submitted from|Arrived via|Tour pages viewed|Ad source|Facebook click ID|Google click ID|Travel window|Budget per person \(NZD\)|Tour|URL|Source|Submitted|Name|Email|Phone)\s+(.*)$/i
+  const multiWordRe = /^(Tour of interest|Preferred contact|Preferred travel date|Budget \(pp\)|How they heard|Include flights|Destinations|Travel interest|Form URL|First landing page|Submitted from|Arrived via|Tour pages viewed|Ad source|Facebook click ID|Google click ID|Travel window|Budget per person \(NZD\)|Tour|URL|Source|Submitted|Name|Email|Phone)\s+(.*)$/i
 
   let messageStart = -1
   for (let i = 0; i < lines.length; i++) {
@@ -333,7 +356,11 @@ export function parseFormNotice(input: FormNoticeInput): FormNoticeParse {
     ? 'contact_form'
     : TOUR_MARKER_RE.test(markerLine)
       ? 'tour_enquiry'
-      : null
+      : CAMPAIGN_MARKER_RE.test(markerLine)
+        ? 'campaign_enquiry'
+        : TAILOR_MARKER_RE.test(markerLine)
+          ? 'tailor_made'
+          : null
   if (!kind) {
     return { ok: false, reason: 'bad_marker' }
   }
@@ -343,42 +370,47 @@ export function parseFormNotice(input: FormNoticeInput): FormNoticeParse {
     return { ok: false, reason: 'auth_failed' }
   }
 
-  // 3. Reply-To 数量
   const replyToAddresses = input.replyTo
     .map((r) => r.trim())
     .filter((r) => r !== '')
-  if (replyToAddresses.length !== 1) {
-    return { ok: false, reason: 'reply_to_count' }
-  }
 
-  // 4. 解析正文头部块
+  // 3. 解析正文头部块
   const { fields, message } = parseHeaderBlock(input.body)
 
-  const bodyEmailRaw = fields.get('email')
+  // 活动页表单的 Email 是 mailto 链接，转纯文本后是「a@b.com<mailto:a@b.com>」：只取 '<' 之前。
+  const bodyEmailRaw = fields.get('email')?.split('<')[0]
   const name = fields.get('name') ?? null
   const phone = fields.get('phone') ?? null
-  // 联系表单的兴趣在「Travel interest」行；团页表单在「Tour」行。
-  // 兴趣内容可被客人控制，会进主题/摘要/触点：截到 200 字（与留言上限一致）。
-  const interestRaw =
-    (kind === 'tour_enquiry' ? fields.get('tour') : fields.get('travel interest')) ?? null
+  // 兴趣在哪一行看表单种类。兴趣内容可被客人控制，会进主题/摘要/触点：截到 200 字（与留言上限一致）。
+  const interestRaw = fields.get(INTEREST_LABEL[kind]) ?? null
   const interest = interestRaw === null ? null : interestRaw.slice(0, 200)
   const submittedAt = fields.get('submitted') ?? null
   const formUrl = extractFormUrl(fields.get('form url') ?? fields.get('url'))
 
-  // 5. 邮箱合法性
-  if (bodyEmailRaw === undefined) {
-    return { ok: false, reason: 'bad_email' }
-  }
-  const bodyEmail = normaliseEmail(bodyEmailRaw)
-  const replyToEmail = normaliseEmail(replyToAddresses[0])
-
-  if (!isValidEmail(bodyEmail) || !isValidEmail(replyToEmail)) {
-    return { ok: false, reason: 'bad_email' }
-  }
-
-  // 6. 邮箱一致性
-  if (bodyEmail !== replyToEmail) {
-    return { ok: false, reason: 'email_mismatch' }
+  // 4. 只留电话的客人（落地页首屏表单允许）：正文 Email 是「—」、官网也不设 Reply-To。
+  //    这时电话就是唯一能认人的东西，必须像个电话号码。
+  const noEmail = bodyEmailRaw === undefined || /^[—–-]?$/.test(bodyEmailRaw.trim())
+  let email: string | null = null
+  if (noEmail && replyToAddresses.length === 0) {
+    if (!isPlausiblePhone(phone)) return { ok: false, reason: 'bad_phone' }
+  } else {
+    // 5. 有邮箱的常规路径：Reply-To 恰好一个、正文邮箱合法且与 Reply-To 一致。
+    if (replyToAddresses.length !== 1) {
+      return { ok: false, reason: 'reply_to_count' }
+    }
+    if (bodyEmailRaw === undefined) {
+      return { ok: false, reason: 'bad_email' }
+    }
+    const bodyEmail = normaliseEmail(bodyEmailRaw)
+    const replyToEmail = normaliseEmail(replyToAddresses[0])
+    if (!isValidEmail(bodyEmail) || !isValidEmail(replyToEmail)) {
+      return { ok: false, reason: 'bad_email' }
+    }
+    // 6. 邮箱一致性
+    if (bodyEmail !== replyToEmail) {
+      return { ok: false, reason: 'email_mismatch' }
+    }
+    email = bodyEmail
   }
 
   // 新增的两个必填问题（旧页面提交的邮件没有这两行 → 缺失就是 null，不当 0、不报错）。
@@ -397,7 +429,7 @@ export function parseFormNotice(input: FormNoticeInput): FormNoticeParse {
       travelWindow,
       budgetBand,
       unknownExtras,
-      email: bodyEmail,
+      email,
       name,
       phone,
       interest,

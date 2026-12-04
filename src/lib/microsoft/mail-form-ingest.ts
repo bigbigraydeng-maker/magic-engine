@@ -8,7 +8,8 @@
  * （2026-10-19 CTS，Baker 测试单暴露；设计稿 docs/specs/2026-10-19-crm-web-form-enquiry-email-ingest-design.md）。
  *
  * ## 这一层做什么
- *  1. 初筛：收件箱方向 + 发件人就是本邮箱 + 主题以 `contact form:` 或 `tour enquiry:` 开头。
+ *  1. 初筛：收件箱方向 + 发件人就是本邮箱 + 主题以 `contact form:` / `tour enquiry:` /
+ *     `campaign enquiry:` / `tailor-made enquiry —` 开头。
  *  2. 对候选**逐封单读**全文 / Reply-To / 邮件头（不加进每小时的列表读取），过
  *     `parseFormNotice`（认证头、Reply-To 与正文 Email 一致、只读头部区块）。
  *  3. 成功：把这封信的「对方」改写成客人，打上 `formLead`，**摘要换成不含电话/邮箱的一句话**
@@ -16,13 +17,16 @@
  *  4. 失败：**这封不入库、不建人、不拦水位线**，只在回执里计数（原信仍在邮箱里，6 小时回看窗口
  *     内每小时会再试一次）。不存「待认人」会话 —— 存了水位线会越过它（子牙/魏征 2026-10-19 复审）。
  *  5. 单轮最多新建 FORM_NEW_PEOPLE_CAP 个新联系人，超过的按失败计数（防机器人批量提交）。
+ *  6. 只留电话、没留邮箱的客人（落地页首屏表单，2026-12-05）：没有邮件往来可串，不改写、不进线程，
+ *     直接按电话交给 mirrorWebFormLead 建人 + 一条官网表单触点（幂等键 = 邮件 id，重读不会重复）。
  *
  * 每轮都重新读候选，不做「已入库就不拉全文」的去重：第二轮起这封没被改写就会按
  * 自家域整条线程作废，员工后来的回复也跟着丢。
  */
 
 import { supabaseAdmin } from '@/lib/supabase'
-import { mirrorWebFormLead } from '@/lib/crm/web-form-lead'
+import { mirrorWebFormLead, type WebFormLeadInput } from '@/lib/crm/web-form-lead'
+import { normalisePhone } from '@/lib/crm/identity'
 import { classifySender } from '@/lib/microsoft/mail-sender'
 import { fetchFormNoticeSource, type FormNoticeSourceResult, type MailMessage } from '@/lib/microsoft/mail-graph'
 import { isFormNoticeCandidate, parseFormNotice, type FormNoticeLead } from '@/lib/microsoft/mail-form-notice'
@@ -49,15 +53,35 @@ export interface FormEnquiryStats {
   failedReasons: Record<string, number>
   /** 表单里填了出发时间/预算但映射不到稳定代码的封数（存 null，不乱存原文）。 */
   unknownExtras: number
+  /** 只留电话、没留邮箱的客人：按电话直接接进 CRM 的封数。 */
+  phoneOnly: number
 }
 
 export function emptyFormStats(): FormEnquiryStats {
-  return { recognised: 0, parsed: 0, created: 0, matched: 0, staffTest: 0, failed: 0, failedReasons: {}, unknownExtras: 0 }
+  return { recognised: 0, parsed: 0, created: 0, matched: 0, staffTest: 0, failed: 0, failedReasons: {}, unknownExtras: 0, phoneOnly: 0 }
 }
 
 export interface FormIngestDeps {
   fetchSource: (token: string, messageId: string) => Promise<FormNoticeSourceResult>
   findContactByEmail: (clientId: string, email: string) => Promise<string | null>
+  /** 只留电话的客人怎么接进 CRM（默认 mirrorWebFormLead；测试可替换）。 */
+  mirrorPhoneLead?: typeof mirrorWebFormLead
+  /** 这封只留电话的通知是不是已经写过触点（每小时重读，写过就不再碰联系人）。 */
+  phoneLeadAlreadyIn?: (clientId: string, messageId: string) => Promise<boolean>
+}
+
+async function defaultPhoneLeadAlreadyIn(clientId: string, messageId: string): Promise<boolean> {
+  const { data, error } = await supabaseAdmin
+    .from('contact_touchpoints')
+    .select('id')
+    .eq('client_id', clientId)
+    .eq('source', 'web_form')
+    .eq('source_ref', messageId)
+    .limit(1)
+    .maybeSingle()
+  // 查不了就别猜：抛出让这一轮停下，下一轮再试（和邮箱那条路「一条失败就停」一致）。
+  if (error) throw new Error(`查只留电话的表单触点失败: ${error.message}`)
+  return data !== null
 }
 
 async function defaultFindContactByEmail(clientId: string, email: string): Promise<string | null> {
@@ -76,18 +100,24 @@ const defaultDeps: FormIngestDeps = {
   findContactByEmail: defaultFindContactByEmail,
 }
 
-/** 入库用的一句话摘要：不含电话、不含邮箱。 */
-function redactedPreview(lead: FormNoticeLead): string {
-  const label = lead.kind === 'tour_enquiry' ? '网站团页表单' : '网站联系表单'
-  return `${label}${lead.interest ? ` · ${lead.interest}` : ''}`
+const KIND_LABEL: Record<FormNoticeLead['kind'], { zh: string; en: string }> = {
+  contact_form: { zh: '网站联系表单', en: 'Contact form' },
+  tour_enquiry: { zh: '网站团页表单', en: 'Tour enquiry' },
+  campaign_enquiry: { zh: '网站活动页表单', en: 'Campaign enquiry' },
+  tailor_made: { zh: '网站定制游表单', en: 'Tailor-made enquiry' },
 }
 
-/** 改写成客人来信：对方是客人；摘要和主题都不含电话/邮箱/客人名。 */
-function rewritten(m: MailMessage, lead: FormNoticeLead): MailMessage {
+/** 入库用的一句话摘要：不含电话、不含邮箱。 */
+function redactedPreview(lead: FormNoticeLead): string {
+  return `${KIND_LABEL[lead.kind].zh}${lead.interest ? ` · ${lead.interest}` : ''}`
+}
+
+/** 改写成客人来信：对方是客人；摘要和主题都不含电话/邮箱/客人名。只给有邮箱的客人用。 */
+function rewritten(m: MailMessage, lead: FormNoticeLead, email: string): MailMessage {
   return {
     ...m,
-    subject: `${lead.kind === 'tour_enquiry' ? 'Tour enquiry' : 'Contact form'}${lead.interest ? `: ${lead.interest}` : ''}`,
-    counterparty: { address: lead.email, name: lead.name },
+    subject: `${KIND_LABEL[lead.kind].en}${lead.interest ? `: ${lead.interest}` : ''}`,
+    counterparty: { address: email, name: lead.name },
     formLead: lead,
     preview: redactedPreview(lead),
   }
@@ -159,12 +189,20 @@ export async function applyFormNotices(args: {
     args.stats.parsed += 1
     if (lead.unknownExtras && lead.unknownExtras.length > 0) args.stats.unknownExtras += 1
 
+    // 只留电话的客人：没有邮件往来可串，按电话直接建人 + 一条官网表单触点，不进邮件线程。
+    // 只有电话一个身份，不会触发「两个老客人合并」；撞上已有客人就只挂一条触点（不改姓名）。
+    if (lead.email === null) {
+      newPeople += await applyPhoneOnlyLead({ clientId: args.clientId, m, lead, stats: args.stats, deps, newPeople })
+      continue
+    }
+    const email = lead.email
+
     // 表单里填的是自家域邮箱 = 员工测试单：改写后交给 planMailIngest 按「同事不建人」跳过。
-    const verdict = classifySender({ address: lead.email, ownDomains: args.ownDomains })
+    const verdict = classifySender({ address: email, ownDomains: args.ownDomains })
     if (verdict.kind === 'skip') {
       if (verdict.why === '公司内部邮箱') {
         args.stats.staffTest += 1
-        out.push(rewritten(m, lead))
+        out.push(rewritten(m, lead, email))
       } else {
         // 系统 / 机器人类地址（accounts@、noreply@ 等）：不是员工测试，单独计数。
         bump(args.stats, 'system_address')
@@ -172,10 +210,10 @@ export async function applyFormNotices(args: {
       continue
     }
 
-    const existing = await deps.findContactByEmail(args.clientId, lead.email)
+    const existing = await deps.findContactByEmail(args.clientId, email)
     if (existing) {
       args.stats.matched += 1
-    } else if (newEmails.has(lead.email)) {
+    } else if (newEmails.has(email)) {
       // 同一邮箱本轮第二封：不重复计数，也不占名额。
       args.stats.matched += 1
     } else {
@@ -184,12 +222,68 @@ export async function applyFormNotices(args: {
         continue
       }
       newPeople += 1
-      newEmails.add(lead.email)
+      newEmails.add(email)
       args.stats.created += 1
     }
-    out.push(rewritten(m, lead))
+    out.push(rewritten(m, lead, email))
   }
   return out
+}
+
+/**
+ * 只留电话的一封通知：返回这封占了几个新建名额（0 或 1）。
+ * - 已写过触点（每小时重读）→ 不再调 mirror：否则会把客人的 last_seen_at 拨回旧通知的时间（同邮箱路 R2）。
+ * - 电话按建档规则（NZ 或 AU）都认不出 → bad_phone，不占名额。
+ * - 写库出错 → 抛出，让这一轮同步停下、下一轮重试；不能只记个数让水位线越过它。
+ */
+async function applyPhoneOnlyLead(a: {
+  clientId: string
+  m: MailMessage
+  lead: FormNoticeLead
+  stats: FormEnquiryStats
+  deps: FormIngestDeps
+  newPeople: number
+}): Promise<number> {
+  const alreadyIn = a.deps.phoneLeadAlreadyIn ?? defaultPhoneLeadAlreadyIn
+  if (await alreadyIn(a.clientId, a.m.id)) {
+    a.stats.matched += 1
+    return 0
+  }
+  if (!normalisePhone(a.lead.phone, 'NZ') && !normalisePhone(a.lead.phone, 'AU')) {
+    bump(a.stats, 'bad_phone')
+    return 0
+  }
+  if (a.newPeople >= FORM_NEW_PEOPLE_CAP) {
+    bump(a.stats, 'over_cap')
+    return 0
+  }
+  const mirror = a.deps.mirrorPhoneLead ?? mirrorWebFormLead
+  const res = await mirror(phoneOnlyMirrorInput(a.clientId, a.m, a.lead))
+  if (res.skipped === 'error') throw new Error('只留电话的网站表单咨询写入 CRM 失败')
+  if (res.skipped) bump(a.stats, `phone_only_${res.skipped}`)
+  else a.stats.phoneOnly += 1
+  return 1 // 判不出是不是老客人，保守地按新人占名额
+}
+
+/** 只留电话的客人交给 mirrorWebFormLead 的参数：幂等键用邮件 id，和有邮箱的那条路一致。 */
+export function phoneOnlyMirrorInput(clientId: string, m: MailMessage, lead: FormNoticeLead): WebFormLeadInput {
+  return {
+    clientId,
+    leadId: m.id,
+    name: lead.name,
+    phone: lead.phone,
+    email: null,
+    message: formLeadRaw(lead),
+    sourceUrl: lead.formUrl,
+    utmSource: lead.utm?.source,
+    utmMedium: lead.utm?.medium,
+    utmCampaign: lead.utm?.campaign,
+    utmContent: lead.utm?.content,
+    gclid: lead.clickIds?.gclid,
+    fbclid: lead.clickIds?.fbclid,
+    submittedAt: m.receivedAt,
+    metadata: formLeadMetadata(lead),
+  }
 }
 
 /** 触点 metadata 里附加的结构化事实：只存稳定代码，缺失的不写（不写 null、不当 0）。 */

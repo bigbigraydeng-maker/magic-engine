@@ -734,3 +734,119 @@ describe('广告点击编号与进站路径（官网通知里本来就有的行�
     expect(dash.ok && dash.lead.journey).toBeNull()
   })
 })
+
+describe('12-05：只留电话的客人 / 活动页表单 / 定制游表单', () => {
+  const phoneOnlyBody = [
+    'New tour enquiry — Example website',
+    'Name    Phone Only Person',
+    'Email    —',
+    'Phone    +64 21 123 4567',
+    'Tour    China Signature — Natural China',
+    'URL    /landing/example<https://www.example.co.nz/landing/example>',
+    'Submitted    2026-12-05T01:00:00.000Z',
+  ].join('\n')
+
+  it('只留电话（Email 是「—」、没有 Reply-To）→ 解析成功，email 为 null，电话保留', () => {
+    const r = parseFormNotice({ ...goodInput(), body: phoneOnlyBody, replyTo: [] })
+    expect(r.ok).toBe(true)
+    if (r.ok) {
+      expect(r.lead.email).toBeNull()
+      expect(r.lead.phone).toBe('+64 21 123 4567')
+      expect(r.lead.name).toBe('Phone Only Person')
+      expect(r.lead.interest).toBe('China Signature — Natural China')
+    }
+  })
+
+  it('只留电话但电话不像号码 → bad_phone', () => {
+    for (const phone of ['—', 'call me maybe', '12345', '1234567890123456789', '021 123 4567 <script>']) {
+      const body = phoneOnlyBody.replace('+64 21 123 4567', phone)
+      const r = parseFormNotice({ ...goodInput(), body, replyTo: [] })
+      expect(r).toEqual({ ok: false, reason: 'bad_phone' })
+    }
+  })
+
+  it('只留电话的信仍必须过认证', () => {
+    const input = { ...goodInput(), body: phoneOnlyBody, replyTo: [] }
+    input.headers = input.headers.filter((h) => h.name !== 'DKIM-Signature')
+    expect(parseFormNotice(input)).toEqual({ ok: false, reason: 'auth_failed' })
+  })
+
+  it('Email 是「—」但有 Reply-To → 不走电话路径，按常规邮箱规则判 bad_email', () => {
+    const r = parseFormNotice({ ...goodInput(), body: phoneOnlyBody, replyTo: ['someone@example.com'] })
+    expect(r).toEqual({ ok: false, reason: 'bad_email' })
+  })
+
+  it('有邮箱却没有 Reply-To → 仍是 reply_to_count（不因电话放行）', () => {
+    const r = parseFormNotice({ ...goodInput(), replyTo: [] })
+    expect(r).toEqual({ ok: false, reason: 'reply_to_count' })
+  })
+
+  const campaignBody = [
+    'New campaign enquiry — China Eastern landing page',
+    'Name    Camp Test',
+    'Email    camp.test@example.com<mailto:camp.test@example.com>',
+    'Phone    0211234567',
+    'Tour of interest    Best of China — 15 Days',
+    'Travellers    2',
+    'Preferred contact    Phone',
+    'Submitted    2026-12-05T02:00:00.000Z',
+    'Message:',
+    'Can you call after 5pm?',
+  ].join('\n')
+
+  it('活动页表单：主题能认出，Re:/Fwd: 仍不认', () => {
+    const base = { direction: 'inbound' as const, fromAddress: 'info@example.co.nz', mailbox: 'info@example.co.nz' }
+    expect(isFormNoticeCandidate({ ...base, subject: 'Campaign enquiry: Best of China — Camp Test' })).toBe(true)
+    expect(isFormNoticeCandidate({ ...base, subject: 'Re: Campaign enquiry: Best of China — Camp Test' })).toBe(false)
+  })
+
+  it('活动页表单：kind、mailto 邮箱、兴趣取 Tour of interest、留言取 Message: 之后', () => {
+    const r = parseFormNotice({ ...goodInput(), body: campaignBody, replyTo: ['camp.test@example.com'] })
+    expect(r.ok).toBe(true)
+    if (r.ok) {
+      expect(r.lead.kind).toBe('campaign_enquiry')
+      expect(r.lead.email).toBe('camp.test@example.com')
+      expect(r.lead.interest).toBe('Best of China — 15 Days')
+      expect(r.lead.message).toBe('Can you call after 5pm?')
+    }
+  })
+
+  it('活动页表单：留言里伪造的 Email 行不读', () => {
+    const body = campaignBody + '\nEmail    evil@example.com'
+    const r = parseFormNotice({ ...goodInput(), body, replyTo: ['camp.test@example.com'] })
+    expect(r.ok && r.lead.email).toBe('camp.test@example.com')
+  })
+
+  const tailorBody = [
+    'Tailor-made enquiry — CTS website',
+    'Name    Tailor Test',
+    'Email    tailor.test@example.com',
+    'Phone    —',
+    'Country    New Zealand',
+    'Destinations    Beijing, Xi’an, Guilin',
+    'Interests    Culture, Food',
+    'Preferred travel date    2027-04',
+    'Budget (pp)    $5,000 – $8,000',
+    'Include flights    Yes',
+    'How they heard    Google',
+    'Source    tailor-made',
+    'Submitted    2026-12-05T03:00:00.000Z',
+  ].join('\n')
+
+  it('定制游表单：主题能认出（破折号写法）', () => {
+    const base = { direction: 'inbound' as const, fromAddress: 'info@example.co.nz', mailbox: 'info@example.co.nz' }
+    expect(isFormNoticeCandidate({ ...base, subject: 'Tailor-made enquiry — Tailor Test' })).toBe(true)
+    expect(isFormNoticeCandidate({ ...base, subject: 'Tailor-made enquiries this week' })).toBe(false)
+  })
+
+  it('定制游表单：kind、兴趣取 Destinations', () => {
+    const r = parseFormNotice({ ...goodInput(), body: tailorBody, replyTo: ['tailor.test@example.com'] })
+    expect(r.ok).toBe(true)
+    if (r.ok) {
+      expect(r.lead.kind).toBe('tailor_made')
+      expect(r.lead.email).toBe('tailor.test@example.com')
+      expect(r.lead.interest).toBe('Beijing, Xi’an, Guilin')
+      expect(r.lead.name).toBe('Tailor Test')
+    }
+  })
+})
