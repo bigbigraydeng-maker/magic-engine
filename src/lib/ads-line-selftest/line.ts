@@ -35,6 +35,16 @@ export function buildLine(stations: readonly StationResult[], dryRun = false): s
   return `自测：6 站通了 ${passedCount} 站，断在第 ${brokenAt} 站「${STATION_NAMES[brokenAt - 1]}」${tail}`
 }
 
+/**
+ * 自测这台机器自己坏了（演示客户不干净 / 喂题或收题失败 / 重跑也不行）时推的那一行。
+ * 跟「断在第 X 站」分开写：那是广告线的问题，这是自测自己的问题，PM 要能一眼分清。
+ */
+export function buildAbortLine(reason: string, fakeDataLeft: boolean): string {
+  const short = reason.replace(/\s+/g, ' ').trim().slice(0, 120) || '没留原因'
+  const left = fakeDataLeft ? '；假数据也没删掉，会混进周报，今天要先处理' : ''
+  return `自测：今天这轮没跑完（自测自己出了问题，不是广告线断了）——${short}${left}`
+}
+
 /** 第 2 站：发出去了才算通；部分对话没收到也算通（至少一个人收到了），回执里照记。 */
 export function deliveryPassed(status: DeliveryStatus): boolean {
   return status === 'sent' || status === 'partial_sent'

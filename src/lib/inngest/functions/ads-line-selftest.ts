@@ -17,9 +17,9 @@ import {
   startCronRunWithId,
 } from '@/lib/cron/run-logger'
 import { deliverEarlyWarningTelegram } from '@/lib/ads-strategy/monitoring/predictive-early-warning/notify-telegram'
-import { OPS_CHAT_IDS_ENV, readOpsChatIds } from '@/lib/ads-line-selftest/line'
+import { OPS_CHAT_IDS_ENV, buildAbortLine, readOpsChatIds } from '@/lib/ads-line-selftest/line'
 import { runSelftestRound, type SelftestDeps, type SelftestRequest } from '@/lib/ads-line-selftest/run'
-import { clearExam, seedExam } from '@/lib/ads-line-selftest/seed'
+import { assertCleanExamClient, clearExam, seedExam } from '@/lib/ads-line-selftest/seed'
 import { checkDiscovery, checkLaterStations } from '@/lib/ads-line-selftest/stations'
 import { ADS_LINE_SELFTEST_REQUESTED, type AdsLineSelftestRequestedData } from '../ads-events'
 
@@ -28,36 +28,61 @@ export const ADS_LINE_SELFTEST_JOB = 'ads-line-selftest'
 /** 每天新西兰 07:15（PM 08:00 前看得到）。登记表里抄这一条、去掉 TZ 前缀。 */
 export const ADS_LINE_SELFTEST_CRON = 'TZ=Pacific/Auckland 15 7 * * *'
 
+/** 推给 ME 自己人（只认 ADS_ALERT_OPS_CHAT_IDS 里的对话编号，不读任何客户设置）。 */
+function sendToOps(text: string) {
+  return deliverEarlyWarningTelegram(readOpsChatIds(process.env[OPS_CHAT_IDS_ENV]), text)
+}
+
 export function createSelftestDeps(): SelftestDeps {
   return {
     startRun: (id) => startCronRunWithId(ADS_LINE_SELFTEST_JOB, id),
     finishRun: (id, startedAtMs, opts) => cronRunHandle(ADS_LINE_SELFTEST_JOB, id, startedAtMs).finish(opts),
+    checkExamClient: assertCleanExamClient,
     seed: seedExam,
     clear: clearExam,
     checkDiscovery,
     checkLater: checkLaterStations,
-    sendLine: (text) => deliverEarlyWarningTelegram(readOpsChatIds(process.env[OPS_CHAT_IDS_ENV]), text),
+    sendLine: sendToOps,
     now: () => new Date(),
   }
 }
 
-/** 定时叫醒 = 真推；手动叫醒看 data.dry_run。 */
+/** Inngest 定时器叫醒时的事件名。只有它算「定时」；我们自己的叫醒事件、后台手动 Invoke 都算手动。 */
+export const SCHEDULED_TIMER_EVENT = 'inngest/scheduled.timer'
+
+/** 定时叫醒 = 真推；手动叫醒（`ads.line_selftest.requested` 或后台 Invoke）看 data.dry_run。 */
 export function requestFromEvent(event: { name: string; data?: unknown }): SelftestRequest {
-  if (event.name !== ADS_LINE_SELFTEST_REQUESTED) return { trigger: 'cron', dryRun: false }
+  if (event.name === SCHEDULED_TIMER_EVENT) return { trigger: 'cron', dryRun: false }
   const data = (event.data ?? {}) as AdsLineSelftestRequestedData
   return { trigger: 'manual', dryRun: data.dry_run === true }
 }
 
-/** 重试耗尽：收口自己这一轮的运行记录，并尽量把假题删掉（删不掉下一轮喂题前也会先删）。 */
+export interface FailureTools {
+  closeRun: typeof finishCronRunIfOpen
+  clear: typeof clearExam
+  notify: (text: string) => Promise<unknown>
+}
+
+const DEFAULT_FAILURE_TOOLS: FailureTools = { closeRun: finishCronRunIfOpen, clear: clearExam, notify: sendToOps }
+
+/**
+ * 重跑也不行（演示客户不干净 / 喂题或收题失败 / 别的意外）：
+ * 再删一次假题 → 给 PM 推「今天这轮没跑完」→ 收口自己这一轮的运行记录（记失败，「自动任务体检」会把它放进今日待办）。
+ */
 export async function handleSelftestFailure(
   input: { runId: string | null; message: string; failedAt: Date },
-  tools: { closeRun: typeof finishCronRunIfOpen; clear: typeof clearExam } = { closeRun: finishCronRunIfOpen, clear: clearExam },
+  tools: FailureTools = DEFAULT_FAILURE_TOOLS,
 ): Promise<'closed' | 'already_terminal' | 'no_run_id'> {
   let clearNote = ''
   try {
     await tools.clear()
   } catch (err) {
     clearNote = `；假题也没删掉：${err instanceof Error ? err.message : String(err)}`
+  }
+  try {
+    await tools.notify(buildAbortLine(input.message, clearNote !== ''))
+  } catch (err) {
+    console.error('[ads-line-selftest] abort line not delivered', err instanceof Error ? err.message : String(err))
   }
   if (!input.runId) {
     console.error('[ads-line-selftest] onFailure without run_id', input.message)
@@ -75,7 +100,9 @@ export const adsLineSelftest = inngest.createFunction(
   {
     id: ADS_LINE_SELFTEST_FUNCTION_ID,
     name: 'Ads line self-test: walk the six stations on the demo travel client, push one line to ME Telegram',
-    concurrency: { limit: 1 },
+    // 同一时间只许跑一轮：两轮交错时，先收题的那轮会把另一轮的假题删掉（魏征 12-05 复审 P2）。
+    // concurrency 限的是同时执行的步骤数，挡不住两轮交错，所以用 singleton。
+    singleton: { mode: 'skip' },
     retries: 1,
     onFailure: async ({ event, error }) => {
       const failedAt = 'ts' in event && typeof event.ts === 'number' ? new Date(event.ts) : new Date()

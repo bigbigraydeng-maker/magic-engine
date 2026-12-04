@@ -55,7 +55,7 @@ describe('loadDiagnosisInput — 自测开关', () => {
 
   it('🔴 传了开关 → 不读登记、不扫共用、预筛命中也不碰 Meta、结果目标用传进来的', async () => {
     const input = await loadDiagnosisInput('client-1', '2026-12-03', '2026-12-04T00:00:00Z', { digestRecipients: [] }, {
-      accountIds: ['act_selftest'], allowMetaReads: false, outcome: GIVEN,
+      unregisteredAccountIds: ['act_selftest'], allowMetaReads: false, outcome: GIVEN,
     })
     expect(m.accountIds).not.toHaveBeenCalled()
     expect(m.shared).not.toHaveBeenCalled()

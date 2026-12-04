@@ -48,7 +48,7 @@ export function judgeDiscovery(run: DiagnosisRun): StationResult {
 export async function checkDiscovery(evalDate: string, evaluatedAt: string): Promise<StationResult> {
   try {
     const input = await loadDiagnosisInput(SELFTEST_CLIENT_ID, evalDate, evaluatedAt, { digestRecipients: [] }, {
-      accountIds: [SELFTEST_AD_ACCOUNT_ID],
+      unregisteredAccountIds: [SELFTEST_AD_ACCOUNT_ID],
       allowMetaReads: false,
       outcome: EXAM_OUTCOME,
     })

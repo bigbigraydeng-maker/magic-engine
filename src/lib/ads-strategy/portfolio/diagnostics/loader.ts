@@ -291,12 +291,12 @@ async function loadHiddenAdAccounts(clientId: string): Promise<Set<string>> {
 
 /**
  * 只给广告线自测（src/lib/ads-line-selftest）用的三个开关；不传 = 跟原来完全一样。
- * - `accountIds`：直接给要诊断的账户，不读客户登记。自测的假账户故意不登记——登记了每日拉数就会拿它去调 Meta。
+ * - `unregisteredAccountIds`：直接给要诊断的、**没登记在任何客户名下**的账户，不读客户登记、不查共用。自测的假账户故意不登记——登记了每日拉数就会拿它去调 Meta。
  * - `allowMetaReads: false`：D1 预筛命中时也不取 Meta 令牌、不调 Meta 只读接口，只记 hourlyError。
  * - `outcome`：直接给结果阶梯配置，不读 `ad_strategy_configs`——自测不往那张设置表写行（好多跨客户任务按它挑客户）。
  */
 export interface DiagnosisLoadOptions {
-  accountIds?: readonly string[]
+  unregisteredAccountIds?: readonly string[]
   allowMetaReads?: boolean
   outcome?: OutcomeConfig
 }
@@ -313,10 +313,10 @@ export async function loadDiagnosisInput(
   known?: { digestRecipients: string[] },
   options: DiagnosisLoadOptions = {},
 ): Promise<DiagnosisInput> {
-  const accountIds = options.accountIds ? [...options.accountIds] : await getClientAdAccountIds(clientId)
+  const accountIds = options.unregisteredAccountIds ? [...options.unregisteredAccountIds] : await getClientAdAccountIds(clientId)
   const allowMetaReads = options.allowMetaReads ?? true
   // 直接给的账户没登记在任何客户名下，谈不上跟别家共用；也就不用去扫全表的账户登记
-  const { shared } = options.accountIds ? { shared: new Set<string>() } : await findSharedAdAccounts(clientId, accountIds)
+  const { shared } = options.unregisteredAccountIds ? { shared: new Set<string>() } : await findSharedAdAccounts(clientId, accountIds)
   const hidden = await loadHiddenAdAccounts(clientId)
   const clientPageId = await loadClientPageId(clientId)
   const accounts: AccountInput[] = []
@@ -325,13 +325,13 @@ export async function loadDiagnosisInput(
     accounts.push(await loadAccount(clientId, id, shared.has(key), hidden.has(key), date, clientPageId, evaluatedAt, allowMetaReads))
   }
   const [outcome, digestRecipients] = await Promise.all([
-    options.outcome ? { config: options.outcome, source: 'row' as const } : loadOutcomeConfig(clientId),
+    options.outcome ? { config: options.outcome, source: 'override' as const } : loadOutcomeConfig(clientId),
     known ? known.digestRecipients : loadStrategyConfig(clientId).then(c => c.digest_recipients),
   ])
   return {
     clientId, date, evaluatedAt,
     outcome: outcome.config,
-    outcomeConfigured: outcome.source === 'row' && outcome.config.primary !== null,
+    outcomeConfigured: (outcome.source === 'row' || outcome.source === 'override') && outcome.config.primary !== null,
     messagingReferralAvailable: MESSAGING_REFERRAL_AVAILABLE,
     digestRecipients,
     clientPageId,

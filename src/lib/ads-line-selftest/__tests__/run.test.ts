@@ -14,69 +14,107 @@ function later(status: 'pass' | 'break'): StationResult[] {
   return ([3, 4, 5, 6] as const).map(no => station(no, status, status === 'pass' ? '有' : '没有'))
 }
 
-function deps(over: Partial<SelftestDeps> = {}): SelftestDeps & { finished: CronRunFinishOpts[] } {
+function deps(over: Partial<SelftestDeps> = {}): SelftestDeps & { finished: CronRunFinishOpts[]; calls: string[] } {
   const finished: CronRunFinishOpts[] = []
+  const calls: string[] = []
   return {
     finished,
+    calls,
     startRun: vi.fn(async () => {}),
     finishRun: vi.fn(async (_id, _ms, opts) => { finished.push(opts) }),
-    seed: vi.fn(async () => ({ evalDate: '2026-12-05', seeded: { ad_daily_insights: 70, ad_entity_snapshots: 6, ad_snapshot_captures: 4 } })),
-    clear: vi.fn(async () => ({ ad_daily_insights: 70, ad_entity_snapshots: 6, ad_snapshot_captures: 4 })),
+    checkExamClient: vi.fn(async () => { calls.push('checkExamClient') }),
+    seed: vi.fn(async () => { calls.push('seed'); return { evalDate: '2026-12-05', seeded: { ad_daily_insights: 70, ad_entity_snapshots: 6, ad_snapshot_captures: 4 } } }),
+    clear: vi.fn(async () => { calls.push('clear'); return { ad_daily_insights: 70, ad_entity_snapshots: 6, ad_snapshot_captures: 4 } }),
     checkDiscovery: vi.fn(async () => station(1, 'pass', '认出了')),
     checkLater: vi.fn(async () => later('break')),
-    sendLine: vi.fn(async () => 'sent' as const),
+    sendLine: vi.fn(async () => { calls.push('sendLine'); return 'sent' as const }),
     now: () => NOW,
     ...over,
   }
 }
 
+const cron = { trigger: 'cron', dryRun: false } as const
+
 describe('一轮自测的编排', () => {
   it('第 1 站通、第 3 站没接线 → 推「通了 2 站，断在第 3 站」，运行记录不算失败', async () => {
     const d = deps()
-    const r = await runSelftestRound(step, d, 'run-1', { trigger: 'cron', dryRun: false })
+    const r = await runSelftestRound(step, d, 'run-1', cron)
     expect(d.sendLine).toHaveBeenCalledWith('自测：6 站通了 2 站，断在第 3 站「决定」')
     expect(r.line).toBe('自测：6 站通了 2 站，断在第 3 站「决定」')
+    expect(r.line_sent).toBe(r.line)
     expect([r.passed_count, r.broken_at, r.delivery]).toEqual([2, 3, 'sent'])
+    expect(r.cleanup).toEqual({ ok: true, removed: { ad_daily_insights: 70, ad_entity_snapshots: 6, ad_snapshot_captures: 4 } })
     expect(d.finished[0].error).toBeUndefined()
     expect(d.finished[0].summary?.line).toBe(r.line)
   })
 
+  it('🔴 先体检、喂题，查完先删假题，删完才推送', async () => {
+    const d = deps()
+    const ids: string[] = []
+    await runSelftestRound({ run: <T,>(id: string, fn: () => Promise<T>) => { ids.push(id); return fn() } }, d, 'run-1', cron)
+    expect(d.calls).toEqual(['checkExamClient', 'seed', 'clear', 'sendLine'])
+    expect(ids).toEqual(['log-start', 'exam-round', 'deliver-line', 'log-finish'])
+  })
+
   it('全通 → 「6 站全通」', async () => {
     const d = deps({ checkLater: vi.fn(async () => later('pass')) })
-    const r = await runSelftestRound(step, d, 'run-1', { trigger: 'cron', dryRun: false })
+    const r = await runSelftestRound(step, d, 'run-1', cron)
     expect(r.line).toBe('自测：6 站全通')
   })
 
   it('第 1 站没认出来 → 照样推一行「断在第 1 站」，后面全是「没轮到」', async () => {
     const d = deps({ checkDiscovery: vi.fn(async () => station(1, 'break', '没认出')), checkLater: vi.fn(async () => later('pass')) })
-    const r = await runSelftestRound(step, d, 'run-1', { trigger: 'cron', dryRun: false })
+    const r = await runSelftestRound(step, d, 'run-1', cron)
     expect(d.sendLine).toHaveBeenCalledWith('自测：6 站通了 0 站，断在第 1 站「发现」')
     expect(r.stations.slice(1).every(s => s.status === 'not_reached')).toBe(true)
   })
 
-  it('题没喂上 → 第 1 站断、写明原因；照样收题、照样推；运行记录记失败', async () => {
+  it('🔴 演示客户不干净 → 这一轮直接报错（交给重跑 / 失败收尾），不喂题、不推「断在第 1 站」', async () => {
+    const d = deps({ checkExamClient: vi.fn(async () => { throw new Error('演示旅行社被改成了正式客户（active）') }) })
+    await expect(runSelftestRound(step, d, 'run-1', cron)).rejects.toThrow('演示旅行社被改成了正式客户')
+    expect(d.seed).not.toHaveBeenCalled()
+    expect(d.sendLine).not.toHaveBeenCalled()
+    expect(d.finished).toEqual([])
+  })
+
+  it('🔴 题没喂上 → 照样先删，然后报错（不当成第 1 站断），不推', async () => {
     const d = deps({ seed: vi.fn(async () => { throw new Error('insert denied') }) })
-    const r = await runSelftestRound(step, d, 'run-1', { trigger: 'cron', dryRun: false })
+    await expect(runSelftestRound(step, d, 'run-1', cron)).rejects.toThrow('insert denied')
     expect(d.checkDiscovery).not.toHaveBeenCalled()
-    expect(r.stations[0].basis).toBe('题没喂上：insert denied')
-    expect(d.clear).toHaveBeenCalled()
-    expect(d.sendLine).toHaveBeenCalled()
-    expect(d.finished[0].error).toContain('喂题失败：insert denied')
+    expect(d.clear).toHaveBeenCalledTimes(1)
+    expect(d.sendLine).not.toHaveBeenCalled()
   })
 
-  it('推不出去 → 第 2 站断，回执带「缺什么 / 去哪填」，运行记录记失败', async () => {
+  it('🔴 查站时意外出错 → 也先删假题再报错', async () => {
+    const d = deps({ checkLater: vi.fn(async () => { throw new Error('boom') }) })
+    await expect(runSelftestRound(step, d, 'run-1', cron)).rejects.toThrow('boom')
+    expect(d.clear).toHaveBeenCalledTimes(1)
+    expect(d.sendLine).not.toHaveBeenCalled()
+  })
+
+  it('🔴 假题删不掉 → 这一轮报错重跑，不推一行看起来正常的结果', async () => {
+    const d = deps({ clear: vi.fn(async () => { throw new Error('delete timeout') }) })
+    await expect(runSelftestRound(step, d, 'run-1', cron)).rejects.toThrow('delete timeout')
+    expect(d.sendLine).not.toHaveBeenCalled()
+    expect(d.finished).toEqual([])
+  })
+
+  it('推不出去 → 回执的 line 按真实结果写「断在第 2 站」，推送原文另记；带「缺什么 / 去哪填」，运行记录记失败', async () => {
     const d = deps({ sendLine: vi.fn(async () => 'telegram_unconfigured' as const) })
-    const r = await runSelftestRound(step, d, 'run-1', { trigger: 'cron', dryRun: false })
-    expect(r.broken_at).toBe(2)
+    const r = await runSelftestRound(step, d, 'run-1', cron)
+    expect([r.passed_count, r.broken_at]).toEqual([1, 2])
+    expect(r.line).toBe('自测：6 站通了 1 站，断在第 2 站「告诉 PM」')
+    expect(r.line_sent).toBe('自测：6 站通了 2 站，断在第 3 站「决定」')
     expect(r.delivery_fix?.what).toContain('密钥')
-    expect(d.finished[0].error).toContain('推送失败：telegram_unconfigured')
+    expect(d.finished[0].error).toContain('推送失败（telegram_unconfigured）')
+    expect(d.finished[0].error).toContain('TELEGRAM_BOT_TOKEN_ME')
   })
 
-  it('发送代码直接抛错 → 记成发送失败，不让整轮挂掉', async () => {
+  it('发送代码直接抛错 → 记成发送失败，不让整轮挂掉（假题早已删掉）', async () => {
     const d = deps({ sendLine: vi.fn(async () => { throw new Error('boom') }) })
-    const r = await runSelftestRound(step, d, 'run-1', { trigger: 'cron', dryRun: false })
+    const r = await runSelftestRound(step, d, 'run-1', cron)
     expect(r.delivery).toBe('send_failed')
-    expect(d.clear).toHaveBeenCalled()
+    expect(d.clear).toHaveBeenCalledTimes(1)
   })
 
   it('演练 → 不推，那一行带「演练，没推送」，不算失败', async () => {
@@ -84,14 +122,9 @@ describe('一轮自测的编排', () => {
     const r = await runSelftestRound(step, d, 'run-1', { trigger: 'manual', dryRun: true })
     expect(d.sendLine).not.toHaveBeenCalled()
     expect(r.line).toBe('自测：6 站通了 1 站，断在第 2 站「告诉 PM」（演练，没推送）')
+    expect(r.line_sent).toBeNull()
     expect(r.machine_errors).toEqual([])
-  })
-
-  it('收题失败 → 运行记录记失败，写明假数据可能还在', async () => {
-    const d = deps({ clear: vi.fn(async () => { throw new Error('delete timeout') }) })
-    const r = await runSelftestRound(step, d, 'run-1', { trigger: 'cron', dryRun: false })
-    expect(r.cleanup).toEqual({ ok: false, removed: {}, error: 'delete timeout' })
-    expect(finishOptsFor(r).error).toContain('收题失败：delete timeout')
+    expect(finishOptsFor(r).error).toBeUndefined()
   })
 })
 

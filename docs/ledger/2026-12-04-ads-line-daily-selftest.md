@@ -4,7 +4,7 @@ title: 广告线每天自测——每天早上拿演示旅行社走一遍六站�
 status: decided
 owner: agent
 decided_on: 2026-12-04
-source: doc:docs/specs/2026-12-04-ads-line-six-station-exam.md
+source: session:9ff586fa
 verify_by: 2026-12-07
 verify_how: 先查这张改动单合并没有、部署后 Inngest 重新 Sync 了没有，没做完只盖章写原因、不判不成；做完后看部署后第一个新西兰 07:15——cron_run_logs 里 ads-line-selftest 当天有一行 completed，summary.line 是「自测：6 站通了 2 站，断在第 3 站「决定」」、delivery 是 sent、cleanup.ok 是 true，且演示旅行社在三张广告数据表里 0 行；PM 当天 08:00 前在 Telegram 收到同一行才算成
 ---

@@ -59,3 +59,25 @@ export async function seedExam(now: Date): Promise<SeedResult> {
   }
   return { evalDate: exam.evalDate, seeded }
 }
+
+/**
+ * 喂题前的只读体检：演示旅行社必须还是「干净的考试用客户」，否则这一轮不喂题、直接报错。
+ * 它一旦被改成正式客户、登记了广告账户或写了广告设置，好几个跨客户任务（每日拉数、周报、自动暂停）
+ * 就会把它挑进去，这几秒钟的假数据就可能被当成真数据用掉。2026-12-05 生产实查：prospect、0 账户、0 设置。
+ */
+export async function assertCleanExamClient(): Promise<void> {
+  const { data: client, error } = await supabaseAdmin.from('clients')
+    .select('id, client_status, meta_ad_account_id')
+    .eq('id', SELFTEST_CLIENT_ID).maybeSingle()
+  if (error) throw new Error(`读不到演示旅行社：${error.message}`)
+  const row = client as { client_status: string | null; meta_ad_account_id: string | null } | null
+  if (!row) throw new Error('演示旅行社那一行不在客户表里')
+  if (row.client_status === 'active') throw new Error('演示旅行社被改成了正式客户（active）')
+  if (row.meta_ad_account_id) throw new Error('演示旅行社填了广告账户')
+  for (const table of ['client_meta_ad_accounts', 'ad_strategy_configs'] as const) {
+    const { data, error: e } = await supabaseAdmin.from(table).select('client_id')
+      .eq('client_id', SELFTEST_CLIENT_ID).limit(1)
+    if (e) throw new Error(`读不到 ${table}：${e.message}`)
+    if ((data ?? []).length > 0) throw new Error(`演示旅行社在 ${table} 里有行`)
+  }
+}
