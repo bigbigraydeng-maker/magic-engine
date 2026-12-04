@@ -5,7 +5,7 @@ status: decided
 owner: agent
 decided_on: 2026-11-30
 source: session:ca3e0d15
-verify_by: 2026-12-03
+verify_by: 2026-12-11
 verify_how: 主干部署、Render 配好 TELEGRAM_BOT_TOKEN_ME 和 ADS_ALERT_OPS_CHAT_IDS、CTS 打开开关之后——cron_run_logs 里 ad-intraday-spend-sample 最近一行 summary.earlyWarning.clients ≥ 1 且 clientErrors = 0；用生产库花费采样和日数据复算，命中那天 earlyWarning.state 里该客户当天 receipts 非空且 PM 的 Telegram 收到同一条；同一天同一类不超过 3 条
 ---
 PM 11-30 回「修」。依据台账 2026-11-30-cts-ads-intraday-alert 查实的三个原因。
