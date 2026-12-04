@@ -152,7 +152,7 @@ export async function planSearch(deps: PoolDeps, opts: RunOptions): Promise<Plan
   const result: PlanResult = { ...empty, candidates: [] }
   const perQuery: Candidate[][] = []
   // The site limit cuts the list, so queries take turns instead of the first one filling every slot.
-  const collected = (): Candidate[] => roundRobin(perQuery).map((c) => ({ ...c, retryCount: 0 }))
+  const collected = () => roundRobin(perQuery).map((c) => ({ ...c, retryCount: 0 }))
   let consecutiveErrors = 0
 
   for (const query of queries) {
