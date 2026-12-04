@@ -702,6 +702,24 @@ describe('广告点击编号与进站路径（官网通知里本来就有的行�
     expect(noId.ok && noId.lead.clickIds).toBeNull()
   })
 
+  it('客人在留言正文里写 gclid 冒充谷歌：没有官网追加的来源段就不认；有来源段以来源段为准', () => {
+    const base = goodInput()
+    const forged = parseFormNotice({ ...base, body: base.body.replace('hello there', 'gclid: FAKE123') })
+    expect(forged.ok && forged.lead.clickIds).toBeNull()
+    const both = parseFormNotice({
+      ...base,
+      body: base.body.replace('hello there', ['gclid: FAKE123', '--- Lead source ---', 'China tours hero', 'gclid: REAL_1'].join('\n')),
+    })
+    expect(both.ok && both.lead.clickIds).toEqual({ gclid: 'REAL_1', fbclid: null })
+  })
+
+  it('Arrived via 带尖括号等怪字符 → 当没有', () => {
+    const base = goodInput()
+    const body = base.body.replace('First landing page\t/contact', 'First landing page\t/contact\nArrived via\t<img src=x>')
+    const r = parseFormNotice({ ...base, body })
+    expect(r.ok && r.lead.journey?.arrivedVia).toBeNull()
+  })
+
   it('不像点击编号的值（带空格、尖括号）一律丢掉；没有编号 → null', () => {
     const bad = parseFormNotice(input(tourBody(['Google click ID    <script>alert(1)</script> x'])))
     expect(bad.ok && bad.lead.clickIds).toBeNull()

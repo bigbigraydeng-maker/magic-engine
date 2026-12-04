@@ -236,12 +236,15 @@ function cleanClickId(raw: string | null | undefined): string | null {
 /**
  * 点击编号两处来源：团页表单是独立行（`Google click ID` / `Facebook click ID`）；
  * 落地页首屏表单（/china-tours 等）把它写在留言末尾的「--- Lead source ---」段里（`gclid: xxx`）。
- * 独立行优先。留言段只取第一次出现。
+ * 独立行优先。留言段只看最后一个「--- Lead source ---」之后的部分。
  */
 function extractClickIds(fields: Map<string, string>, body: string): FormNoticeClickIds | null {
+  // 只认官网自己追加在最后的「--- Lead source ---」段：留言是客人写的，前面写一句 `gclid: x` 不能冒充谷歌来源。
+  const marker = body.toLowerCase().lastIndexOf('--- lead source ---')
+  const tail = marker >= 0 ? body.slice(marker) : ''
   const fromMessage = (key: 'gclid' | 'fbclid'): string | null => {
     // 邮件转纯文本时留言里的换行可能被压成空格，所以不要求独占一行：前面是行首或空白即可。
-    const m = new RegExp(`(?:^|\\s)${key}:[ \\t]*([\\w.-]{1,255})(?=\\s|$)`, 'i').exec(body)
+    const m = new RegExp(`(?:^|\\s)${key}:[ \\t]*([\\w.-]{1,255})(?=\\s|$)`, 'i').exec(tail)
     return m ? m[1] : null
   }
   const ids = {
@@ -262,7 +265,8 @@ function extractJourney(fields: Map<string, string>): FormNoticeJourney | null {
   const journey = {
     firstLandingPath: cleanPathField(fields.get('first landing page')),
     submittedFromPath: cleanPathField(fields.get('submitted from')),
-    arrivedVia: via && via !== '—' ? via.slice(0, 120) : null,
+    // 官网写的是 utm 三段或来源域名；只留这类字符，别的（尖括号、控制字符）一律当没有。
+    arrivedVia: /^[\w .:/-]{1,120}$/.test(via) ? via : null,
   }
   return Object.values(journey).some((v) => v !== null) ? journey : null
 }
