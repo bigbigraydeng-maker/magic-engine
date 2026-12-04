@@ -3,16 +3,7 @@ import { createClient } from '@supabase/supabase-js'
 import { supabaseAdmin } from '@/lib/supabase'
 import { getUserPermissions } from '@/lib/auth/whitelist'
 import { ADS_CHECK_ENTRY } from '@/lib/auth/self-serve-routing'
-
-function sanitizeNext(next: unknown): string {
-  if (typeof next !== 'string') {
-    return '/dashboard'
-  }
-
-  return next.startsWith('/') && !next.startsWith('//')
-    ? next
-    : '/dashboard'
-}
+import { safeInternalPath } from '@/lib/auth/safe-internal-path'
 
 // Best-effort per-IP throttle on the resend branch. The old code returned 409
 // for every repeat POST and never reached signInWithOtp, so resends had zero
@@ -76,7 +67,7 @@ function consumeResendQuota(ip: string): boolean {
 export async function POST(request: NextRequest) {
   const body = await request.json().catch(() => null)
   const { email, businessName, websiteUrl, next } = body ?? {}
-  const safeNext = sanitizeNext(next)
+  const safeNext = safeInternalPath(next, '/dashboard')
 
   if (!email || !businessName) {
     return NextResponse.json(
