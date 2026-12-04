@@ -9,7 +9,7 @@ import { useCallback } from 'react'
 import { LetterBoard, type LetterBoardRow } from '../_components/letters/LetterBoard'
 
 interface Row { contactId: string; name: string; lastEngagedAt: string | null; lastActivityAt: string | null; status: 'ready' | 'cannot_send'; recipient: string | null; sentLast7Days: number | null; message: string | null; requestId: string }
-interface Counts { due: number; staff_today: number; parked: number; callback_set: number; declined: number; recent_activity: number; already_written: number; no_reply_stop: number; weekly_limit: number; sentToday: number; room: number }
+interface Counts { due: number; staff_today: number; parked: number; callback_set: number; declined: number; recent_activity: number; already_written: number; no_reply_stop: number; weekly_limit: number; same_as_booked: number; sentToday: number; room: number }
 interface Rules { quietDays: number; onePerDays: number; maxUnanswered: number; weeklyMax: number; dailyMax: number }
 
 function daysAgo(iso: string | null): number | null {
@@ -40,6 +40,7 @@ function otherLine(c: Counts, rules: Rules): string {
     c.already_written > 0 ? `${c.already_written} 位最近 ${rules.onePerDays} 天已经从销售邮箱收过信` : '',
     c.no_reply_stop > 0 ? `${c.no_reply_stop} 位写过 ${rules.maxUnanswered} 封没有回音，不再写` : '',
     c.weekly_limit > 0 ? `${c.weekly_limit} 位近 7 天已经收到 ${rules.weeklyMax} 封以上（含群发），这周不发` : '',
+    c.same_as_booked > 0 ? `${c.same_as_booked} 位和已经订团的客人是同一个人（同邮箱、电话或名字），不写` : '',
   ].filter((p) => p !== '')
   return parts.length === 0 ? '' : `不在这一批里的：${parts.join('；')}。客人一回信，就回到员工的名单，不会再出现在这里。`
 }
