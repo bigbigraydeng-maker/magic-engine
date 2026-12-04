@@ -7,6 +7,7 @@ import { expectedIntervalHours } from './schedule'
 import { FLYWHEEL_SEO_WEEKLY_CRON, FLYWHEEL_SEO_WEEKLY_JOB } from '../flywheel/seo-weekly'
 import { COMPETITOR_WATCH_CRON, COMPETITOR_WATCH_JOB } from '../competitors/watch'
 import { AI_VISIBILITY_WEEKLY_CRON, AI_VISIBILITY_WEEKLY_JOB } from '../ai-tracker/weekly-fanout'
+import { POOL_JOB, PROSPECT_POOL_CRON } from '../prospecting/pool/types'
 import { GSC_PAGE_DAILY_CRON, GSC_PAGE_DAILY_JOB, GSC_PAGE_DAILY_PULL_JOB } from '../gsc/page-daily-plan'
 import {
   GSC_QUERY_PAGE_DAILY_CRON,
@@ -427,6 +428,15 @@ describe('每个写运行记录的地方，都必须有人认领', () => {
       entry!.schedule,
       '清单里的周期跟 src/lib/ai-tracker/weekly-fanout.ts 的 AI_VISIBILITY_WEEKLY_CRON 不一致',
     ).toBe(AI_VISIBILITY_WEEKLY_CRON)
+  })
+
+  it('🔴 出海客户池采集：周期不许手抄，必须登记，且不声明 outputTables（开关关着时合法地不写池表）', () => {
+    const entry = CRON_REGISTRY.find((e) => e.jobName === POOL_JOB)
+    expect(entry, `清单里找不到 ${POOL_JOB}`).toBeDefined()
+    expect(entry!.scheduler).toBe('inngest')
+    expect(entry!.logsRuns).toBe(true)
+    expect(entry!.schedule, '清单里的周期跟 src/lib/prospecting/pool/types.ts 的 PROSPECT_POOL_CRON 不一致').toBe(PROSPECT_POOL_CRON)
+    expect(entry!.outputTables).toBeUndefined()
   })
 
   it('🔴 GSC per-page daily: the schedule is not hand-copied and the output table is the receipts table', () => {

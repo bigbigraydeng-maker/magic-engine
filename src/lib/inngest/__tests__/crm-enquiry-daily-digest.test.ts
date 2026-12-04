@@ -72,6 +72,7 @@ function deps(over: Partial<EnquiryDigestDeps> = {}): EnquiryDigestDeps {
     loadClients: vi.fn(async () => [{ id: CTS, name: 'CTS Tours NZ' }, { id: 'c2', name: 'Other' }]),
     loadRows: vi.fn(async () => [formRow]),
     loadNames: vi.fn(async () => new Map([['p1', 'Mary Smith']])),
+    loadCallbacks: vi.fn(async () => []),
     send: vi.fn(async (p: { recipients: string[] }) => ({ sent: true, recipients: p.recipients, messageId: 'msg_1' })),
     env: {},
     ...over,
@@ -133,6 +134,22 @@ describe('🔴 授权闸', () => {
     expect(r.results.find((x) => x.client_id === CTS)?.reason).toBe(PAUSED_REASON)
     expect(finish).toHaveBeenCalledWith(expect.objectContaining({ failed: 0 }))
     expect(enquiryDigestPaused({ ENQUIRY_DAILY_DIGEST_PAUSED: 'yes' })).toBe(false)
+  })
+
+  it('today\'s calls are read for the send day and go into the letter; the count is on the receipt', async () => {
+    const one = { contactId: 'p9', name: 'Guest', atMs: Date.parse('2026-11-24T20:00:00Z'), note: null, bookedAtMs: NOW.getTime(), emailOnly: false }
+    const d = deps({ loadCallbacks: vi.fn(async () => [one]) })
+    const r = await runEnquiryDailyDigest(fakeStep().step, d, NOW)
+    expect(vi.mocked(d.loadCallbacks).mock.calls[0][2]).toEqual({ startMs: Date.parse('2026-11-24T11:00:00Z'), endMs: Date.parse('2026-11-25T11:00:00Z') })
+    expect(vi.mocked(d.send).mock.calls[0][0]).toMatchObject({ callbacks: [one] })
+    expect(r.results.find((x) => x.client_id === CTS)?.callbacks_today).toBe(1)
+  })
+
+  it('calls cannot be read: the letter still goes, marked as not loaded', async () => {
+    const d = deps({ loadCallbacks: vi.fn(async () => { throw new Error('down') }) })
+    const r = await runEnquiryDailyDigest(fakeStep().step, d, NOW)
+    expect(vi.mocked(d.send).mock.calls[0][0]).toMatchObject({ callbacks: null })
+    expect(r.results.find((x) => x.client_id === CTS)).toMatchObject({ sent: true, callbacks_today: null })
   })
 
   it('🔴 发信带去重键：同一客户同一天只受理一封', async () => {

@@ -17,6 +17,8 @@ import { readAudienceId } from '@/lib/mailchimp/audience-config'
 import { createMailNewStore, graphGetPage } from '@/lib/microsoft/mail-send-new-prod'
 import type { WeeklyMail } from './pickup-list'
 
+const isFailure = (r: unknown): boolean => typeof r === 'object' && r !== null && 'ok' in r && r.ok === false
+
 /** Share one in-flight or finished read per key; a failed read is forgotten so the next guest tries again. */
 export function once<A extends unknown[], R>(read: (...args: A) => Promise<R>): (...args: A) => Promise<R> {
   const seen = new Map<string, Promise<R>>()
@@ -26,7 +28,12 @@ export function once<A extends unknown[], R>(read: (...args: A) => Promise<R>): 
     if (hit !== undefined) return hit
     const next = read(...args)
     seen.set(key, next)
-    next.catch(() => seen.delete(key))
+    next.then(
+      (r) => {
+        if (isFailure(r)) seen.delete(key)
+      },
+      () => seen.delete(key),
+    )
     return next
   }
 }

@@ -1,13 +1,12 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { StatusTone } from '@/components/ui/me-theme'
 import {
   ClientHomeSignals,
   TodayAction,
+  adCardSpendFromLive,
   executionProgressTone,
-  summarizeLiveSpend,
-  toneForAdVerdict,
 } from './client-home-signals'
 
 interface CardRow {
@@ -15,10 +14,7 @@ interface CardRow {
   what?: string
 }
 
-function fmtMoney(n: number | null, currency = 'NZD'): string {
-  if (n == null) return '—'
-  return `$${n.toFixed(0)} ${currency}`
-}
+type HealthLatest = { headline?: string; overall_verdict?: string; insight_date?: string }
 
 export function useClientHomeSignals(clientId: string, showAdApproval: boolean): ClientHomeSignals {
   const [state, setState] = useState<ClientHomeSignals>({
@@ -28,21 +24,15 @@ export function useClientHomeSignals(clientId: string, showAdApproval: boolean):
     cards: [],
     todayActions: [],
   })
+  const healthLatestRef = useRef<HealthLatest | null>(null)
+  const genRef = useRef(0)
 
   const load = useCallback(async () => {
+    const gen = ++genRef.current
     setState(s => ({ ...s, loading: true }))
     try {
-      const [
-        healthRes,
-        liveRes,
-        planRes,
-        benchRes,
-        execRes,
-        cardsRes,
-        dailyRes,
-      ] = await Promise.all([
+      const [healthRes, planRes, benchRes, execRes, cardsRes, dailyRes] = await Promise.all([
         fetch(`/api/clients/${clientId}/ad-health`, { cache: 'no-store' }).catch(() => null),
-        fetch(`/api/clients/${clientId}/ad-health/live`, { cache: 'no-store' }).catch(() => null),
         fetch(`/api/clients/${clientId}/marketing-plan`, { cache: 'no-store' }).catch(() => null),
         fetch(`/api/clients/${clientId}/workbench-summary`, { cache: 'no-store' }).catch(() => null),
         fetch(`/api/clients/${clientId}/execution`, { cache: 'no-store' }).catch(() => null),
@@ -54,38 +44,27 @@ export function useClientHomeSignals(clientId: string, showAdApproval: boolean):
       const todayActions: TodayAction[] = []
       let headline = '整体在跟，先看今天要你做的几件事。'
       let updatedAt: string | null = null
+      let healthLatest: HealthLatest | null = null
 
       if (healthRes?.ok) {
-        const h = await healthRes.json() as {
-          latest?: { headline?: string; overall_verdict?: string; insight_date?: string } | null
+        const h = await healthRes.json() as { latest?: HealthLatest | null }
+        healthLatest = h.latest ?? null
+        healthLatestRef.current = healthLatest
+        if (healthLatest?.headline) headline = healthLatest.headline
+        if (healthLatest?.insight_date) {
+          updatedAt = new Date(healthLatest.insight_date).toLocaleString('zh-CN', { timeZone: 'Pacific/Auckland' })
         }
-        if (h.latest?.headline) headline = h.latest.headline
-        if (h.latest?.insight_date) {
-          updatedAt = new Date(h.latest.insight_date).toLocaleString('zh-CN', { timeZone: 'Pacific/Auckland' })
-        }
-        let spendLine = h.latest?.headline ?? '打开广告健康看详情'
-        let adsTone: StatusTone = toneForAdVerdict(h.latest?.overall_verdict)
-        if (liveRes?.ok) {
-          const live = await liveRes.json() as { view?: { accounts?: Parameters<typeof summarizeLiveSpend>[0]; readAtIso?: string } }
-          if (live.view?.readAtIso) {
-            updatedAt = new Date(live.view.readAtIso).toLocaleString('zh-CN', { timeZone: 'Pacific/Auckland' })
-          }
-          const sums = summarizeLiveSpend(live.view?.accounts ?? [])
-          if (sums.spend != null && sums.budget != null) {
-            spendLine = `今天 ${fmtMoney(sums.spend)} / 日预算约 ${fmtMoney(sums.budget)}`
-          } else if (sums.spend != null) {
-            spendLine = `今天已花 ${fmtMoney(sums.spend)}`
-          }
-          if (h.latest?.overall_verdict === 'alert') adsTone = 'rej'
-        }
+        const { spendLine, tone } = adCardSpendFromLive(healthLatest, null)
         cards.push({
           label: '广告',
-          value: h.latest?.overall_verdict === 'alert' ? '要处理' : h.latest?.overall_verdict === 'watch' ? '留意' : '在跟',
+          value: healthLatest?.overall_verdict === 'alert' ? '要处理' : healthLatest?.overall_verdict === 'watch' ? '留意' : '在跟',
           sub: spendLine,
-          tone: adsTone,
+          tone,
           href: `/dashboard/clients/${clientId}/ads-health`,
           linkLabel: '去广告健康 →',
         })
+      } else {
+        healthLatestRef.current = null
       }
 
       if (planRes?.ok) {
@@ -206,6 +185,8 @@ export function useClientHomeSignals(clientId: string, showAdApproval: boolean):
         })
       }
 
+      if (gen !== genRef.current) return
+
       setState({
         loading: false,
         headline,
@@ -213,7 +194,26 @@ export function useClientHomeSignals(clientId: string, showAdApproval: boolean):
         cards,
         todayActions: todayActions.slice(0, 3),
       })
+
+      void (async () => {
+        const liveRes = await fetch(`/api/clients/${clientId}/ad-health/live`, { cache: 'no-store' }).catch(() => null)
+        if (gen !== genRef.current || !liveRes?.ok) return
+        const live = await liveRes.json() as Parameters<typeof adCardSpendFromLive>[1]
+        const latest = healthLatestRef.current
+        if (!latest || !cards.some(c => c.label === '广告')) return
+        const { spendLine, tone, readAtIso } = adCardSpendFromLive(latest, live)
+        setState(s => {
+          if (gen !== genRef.current) return s
+          const nextCards = s.cards.map(c => (c.label === '广告' ? { ...c, sub: spendLine, tone: tone as StatusTone } : c))
+          let nextUpdatedAt = s.updatedAt
+          if (readAtIso) {
+            nextUpdatedAt = new Date(readAtIso).toLocaleString('zh-CN', { timeZone: 'Pacific/Auckland' })
+          }
+          return { ...s, cards: nextCards, updatedAt: nextUpdatedAt }
+        })
+      })()
     } catch {
+      if (gen !== genRef.current) return
       setState({
         loading: false,
         headline: '部分信号没读到，请刷新或进侧边栏各功能页查看。',

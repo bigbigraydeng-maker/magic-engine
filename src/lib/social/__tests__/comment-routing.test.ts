@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { routeComment, intentForNeedsHumanRow } from '../comment-routing'
+import { asksAboutSingleTravel, asksInWords, routeComment, intentForNeedsHumanRow } from '../comment-routing'
 
 describe('routeComment', () => {
   it('问价（中英文）→ human + guide_to_dm', () => {
@@ -248,5 +248,90 @@ describe('intentForNeedsHumanRow', () => {
         needs_human: true,
       }),
     ).toBe('unknown')
+  })
+})
+
+describe('asksInWords: does the wording ask, or only tell?', () => {
+  it.each([
+    'How much is it',
+    'Single how much please',
+    'All inclusive cost please',
+    'Cost please',
+    'Price pls',
+    'Please send the price',
+    'Hi, can you please send me the cost',
+    'Price?',
+    'Price？',
+    'What about single travellers',
+    "What's the cost",
+    'What’s the exact agenda',
+    'Can you send me the price',
+    '多少钱',
+    '含机票吗',
+  ])('%j asks', (text) => {
+    expect(asksInWords(text)).toBe(true)
+    expect(asksInWords(text, 'praise')).toBe(true)
+  })
+
+  it.each([
+    'The last time I went it cost me a fortune for the flight but everything else was paid for',
+    'Great value, not expensive at all',
+    'Cheap as chips',
+    'This is best',
+    'Please keep posting these, the price is so fair',
+    'Fantastic tour, worth the price. Please thank Lily our guide!',
+    'Great price, more tours like this please',
+    'Keep the price info coming please',
+    'Not worth the cost',
+    'Too expensive',
+    'Great price',
+    '价格很实惠',
+    '',
+  ])('%j does not, whatever the classifier called it', (text) => {
+    for (const category of [null, 'other', 'praise']) expect(asksInWords(text, category)).toBe(false)
+  })
+
+  it.each(['Price', 'Cost pp', 'Cost per person', 'price for 2 adults', 'Interested, price', '价格', '价格呢'])(
+    'a comment that is nothing but a price noun (%j) asks only when the classifier filed it under "other"',
+    (text) => {
+      expect(asksInWords(text, 'other')).toBe(true)
+      expect(asksInWords(text, 'praise')).toBe(false)
+      expect(asksInWords(text)).toBe(false)
+    },
+  )
+
+  it('a missing comment text does not ask', () => {
+    expect(asksInWords(null)).toBe(false)
+    expect(asksInWords(null, 'other')).toBe(false)
+  })
+})
+
+describe('asksAboutSingleTravel', () => {
+  it.each([
+    'Is it possible to travel alone?',
+    'What about single travelers',
+    'Can a solo traveller join',
+    'Any single rooms?',
+    'Single supplement',
+    'How much for someone travelling alone?',
+    'Price for solo?',
+    'How much if I go on my own?',
+    'Travelling alone, will someone meet my mum at the airport?',
+    '有单间吗',
+  ])('%j is about travelling on one\'s own', (text) => {
+    expect(asksAboutSingleTravel(text)).toBe(true)
+  })
+
+  it.each(['Loved every single day of it', 'China alone is worth the trip', 'Single how much please', '每一个人都要签证吗', '一个人多少钱', '', null])(
+    '%j is not',
+    (text) => {
+      expect(asksAboutSingleTravel(text)).toBe(false)
+    },
+  )
+
+  it('is not a routing intent: a client whose auto-answer is off sees no change', () => {
+    expect(routeComment({ category: 'question', comment_text: 'Is it possible to travel alone?' })).toEqual({ route: 'human', intent: 'unknown', guide_to_dm: false })
+    expect(routeComment({ category: 'praise', comment_text: 'As a solo traveller I felt so welcome' })).toEqual({ route: 'auto_ok', intent: 'praise', guide_to_dm: false })
+    expect(routeComment({ category: 'question', comment_text: 'Single room for my booking?' }).intent).not.toBe('complaint')
   })
 })

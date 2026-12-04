@@ -21,6 +21,9 @@ const MIN_DAYS = 1
  */
 const MAX_DAYS = 365
 
+/** Exported so automated snoozes (reply-recontact) obey the exact same cap. */
+export const MAX_SNOOZE_DAYS = MAX_DAYS
+
 export type SnoozeParse =
   | { ok: true; until: string | null }
   | { ok: false; error: string }

@@ -234,6 +234,110 @@ function asksPrice(folded: string): boolean {
   return includesAsciiPhrase(folded, PRICE_ASCII) || includesCjkPhrase(folded, PRICE_CJK)
 }
 
+const ASKS_ASCII = [
+  'how much',
+  'how many',
+  'what about',
+  'what is the',
+  "what's the",
+  'whats the',
+  'what are the',
+  'can you',
+  'could you',
+  'do you',
+]
+const ASKS_CJK = ['多少', '吗', '请问', '怎么', '是否']
+
+/**
+ * "please" as a request: right after the price noun, with at most one word
+ * between ("cost please", "price list please"), or opening an instruction to
+ * us ("please send the price"). "Please thank our guide" and "more tours like
+ * this please" are neither.
+ */
+const PLEASE_AS_REQUEST =
+  /\b(?:price|prices|pricing|cost|costs|quote)(?:\s+[a-z0-9]+)?\s+(?:please|pls|plz)\b|^(?:(?:hi|hello|hey)\W+)?(?:can you |could you )?(?:please|pls|plz)\s+(?:send|tell|let|advise|share|message|dm|pm|email|quote|give|provide|confirm)\b/
+
+/** Words a comment may be made of and still be nothing but a request for the price: "Price", "Cost pp", "price for 2 adults". */
+const BARE_PRICE_NOUNS: ReadonlySet<string> = new Set(['price', 'prices', 'pricing', 'cost', 'costs', 'quote', 'quotation', 'pp'])
+const BARE_PRICE_FILLERS: ReadonlySet<string> = new Set([
+  'per', 'person', 'single', 'supplement', 'twin', 'share', 'room', 'for', 'the', 'total', 'interested', 'info',
+  'details', 'adult', 'adults', 'people', 'pax', 'couple', 'one', 'two', 'three', 'four', 'nz', 'nzd', 'aud', 'in',
+])
+const BARE_PRICE_CJK: ReadonlySet<string> = new Set(['价格', '报价', '价钱', '费用', '团费', '价格呢', '什么价', '什么价格', '求报价', '求价格'])
+const MAX_BARE_PRICE_WORDS = 6
+
+/**
+ * The whole comment is a price noun and filler words, nothing else. A word
+ * outside the lists ("great price", "not worth the cost") makes it a remark.
+ */
+function isBarePriceRequest(folded: string): boolean {
+  if (BARE_PRICE_CJK.has(folded.replace(/[^\p{L}\p{N}]/gu, ''))) return true
+  const words = folded.replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter((w) => w.length > 0)
+  if (words.length === 0 || words.length > MAX_BARE_PRICE_WORDS) return false
+  return (
+    words.some((w) => BARE_PRICE_NOUNS.has(w)) &&
+    words.every((w) => BARE_PRICE_NOUNS.has(w) || BARE_PRICE_FILLERS.has(w) || /^\d+$/.test(w))
+  )
+}
+
+/**
+ * The wording asks rather than tells: a question mark, an asking phrase ("how
+ * much"), or "please" used as a request. Short on purpose. The classifier's
+ * "question" category is the main signal; this only rescues a question the
+ * classifier filed under praise or other ("Looks amazing! How much per
+ * person?"), and keeps a remark that merely mentions a cost ("it cost me 900
+ * last time") from being answered as if it had asked.
+ *
+ * For a comment the classifier filed under "other", a comment that is nothing
+ * but a price noun ("Price", "Cost pp") also asks. Under "praise" it does not
+ * ("Great price" is a compliment).
+ *
+ * A rhetorical question mark ("who knew it could be this cheap?!") still reads
+ * as asking; the classifier is the only thing that can tell those apart.
+ */
+export function asksInWords(commentText: string | null, category: string | null = null): boolean {
+  const folded = foldText(commentText ?? '').replace(/[’‘]/g, "'")
+  if (folded.includes('?') || PLEASE_AS_REQUEST.test(folded)) return true
+  if (includesAsciiPhrase(folded, ASKS_ASCII) || includesCjkPhrase(folded, ASKS_CJK)) return true
+  return category === 'other' && isBarePriceRequest(folded)
+}
+
+const SINGLE_TRAVEL_ASCII = [
+  'single room',
+  'single rooms',
+  'single supplement',
+  'single traveller',
+  'single travellers',
+  'single traveler',
+  'single travelers',
+  'solo traveller',
+  'solo travellers',
+  'solo traveler',
+  'solo travelers',
+  'travel alone',
+  'travelling alone',
+  'traveling alone',
+  'single person',
+  'solo',
+  'on my own',
+  'by myself',
+]
+// Not 一个人: 每一个人 / 一个人多少钱 mean "each person", which is an ordinary price question.
+const SINGLE_TRAVEL_CJK = ['单人', '单房差', '单间']
+
+/**
+ * The comment is about travelling on one's own: a room to oneself, a single
+ * supplement, coming alone. Not a routing intent: it changes nothing for a
+ * client whose auto-answer is off. The auto-answer plan reads it for two
+ * things: the tour price alone must not be given as the answer when no single
+ * supplement is published, and a question the catalog draft cannot answer may
+ * still be sent the published supplement.
+ */
+export function asksAboutSingleTravel(commentText: string | null): boolean {
+  const folded = foldText(commentText ?? '')
+  return includesAsciiPhrase(folded, SINGLE_TRAVEL_ASCII) || includesCjkPhrase(folded, SINGLE_TRAVEL_CJK)
+}
+
 /**
  * Money on the writer's OWN booking: "Still waiting for my deposit to come
  * back", "We paid in full and heard nothing", "付了钱没人理". Not a price

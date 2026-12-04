@@ -714,7 +714,7 @@ const NOTE_AFTER_FAILED_CALL_MS = 10 * 60_000
  *    （CTS 2026-11-30 Tessa：到点后记了「一听是 CTS 就挂」，第二周还显示该回电）。
  *  · 约定记下之后员工又记了「这次不去」= 约定作废（CTS 2026-11-30 Lisa）。
  */
-function openDueCallback(tps: TouchpointLike[], nowMs: number): string | null {
+export function openDueCallback(tps: TouchpointLike[], nowMs: number): string | null {
   const failedCalls = tps.filter((t) => t.channel === 'phone' && t.unansweredCall).map((t) => ts(t.occurredAt))
   const describesFailedCall = (t: TouchpointLike): boolean =>
     t.source === 'me_manual' && failedCalls.some((c) => c <= ts(t.occurredAt) && ts(t.occurredAt) - c <= NOTE_AFTER_FAILED_CALL_MS)

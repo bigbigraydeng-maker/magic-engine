@@ -171,8 +171,9 @@ export interface CallbackGroundingContext {
   timeZone: string
 }
 
+// 只认「打电话这件事」紧挨着说在圣诞 / 新年后；「圣诞后出发」说的是出行，不算。
 const CALL_AFTER_HOLIDAY =
-  /\b(?:call|phone|ring|contact|follow(?:\s*up)?|back)\b[^.;\n]{0,30}\bafter\s+(?:christmas|xmas|new\s*year)|(?:圣诞节?|元旦|过年)(?:之)?后[^。\n]{0,8}(?:联系|回电|打)/i
+  /\b(?:call(?:\s+(?:her|him|them|me))?(?:\s+back)?|ring(?:\s+(?:her|him|them|me))?(?:\s+back)?|contact(?:\s+(?:her|him|them|me))?|follow(?:\s*up)?)\s+after\s+(?:christmas|xmas|(?:the\s+)?new\s*year)|圣诞节?(?:之)?后(?:再)?(?:联系|回电|打)/i
 
 /**
  * 原话说「圣诞 / 新年后再打」，排出来的回电却在这之前：这个时间不可信
@@ -183,6 +184,8 @@ export function callbackBeforeStatedHoliday(note: string, callbackIso: string, n
   const at = new Date(callbackIso)
   if (Number.isNaN(at.getTime()) || Number.isNaN(notedAt.getTime())) return false
   const noted = localCalendarDate(notedAt, timeZone)
+  // 只在圣诞前那几个月记的笔记才有得比；一月说的「新年后」不能拿当年 12 月当界线。
+  if (noted.m < 10) return false
   const cb = localCalendarDate(at, timeZone)
   return dayNumber(cb) <= dayNumber({ y: noted.y, m: 12, d: 25 })
 }
