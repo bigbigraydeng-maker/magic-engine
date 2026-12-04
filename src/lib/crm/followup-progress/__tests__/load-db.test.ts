@@ -71,7 +71,10 @@ describe('loadFollowupProgress against the database client', () => {
       expect([...one.verdicts.keys()], id).toEqual([id])
       expect(one.verdicts.get(id), id).toEqual(whole.verdicts.get(id))
       expect(one.dates.get(id), id).toEqual(whole.dates.get(id))
+      // The three states need the whole book's trips: a one-guest read leaves them out instead of guessing.
+      expect(one.states, id).toBeUndefined()
     }
+    expect(whole.states?.size).toBe(whole.verdicts.size)
   })
 
   it('a guest of another client cannot be read through this client\'s id', async () => {
