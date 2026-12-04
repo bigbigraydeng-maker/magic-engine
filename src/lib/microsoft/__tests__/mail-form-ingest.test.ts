@@ -245,6 +245,28 @@ describe('出发时间 / 预算进触点 metadata', () => {
     expect(calls[0].metadata).toEqual({ form_travel_window: 'jun_sep_2027', form_budget_band: 'above_8000' })
   })
 
+  it('点击编号与进站路径进 metadata，gclid / fbclid 也交给 mirrorWebFormLead 判来源', async () => {
+    const withIds = {
+      ...lead,
+      clickIds: { gclid: 'g-1', fbclid: null },
+      journey: { firstLandingPath: '/china-tours', submittedFromPath: '/china-tours', arrivedVia: 'www.google.com' },
+    }
+    expect(formLeadMetadata(withIds)).toEqual({
+      gclid: 'g-1',
+      form_first_landing_path: '/china-tours',
+      form_submitted_from: '/china-tours',
+      form_arrived_via: 'www.google.com',
+    })
+    const calls: Array<Record<string, unknown>> = []
+    await mirrorFormThread({
+      clientId: 'c1',
+      messages: [{ id: 'mid-10', receivedAt: '2026-12-05T01:00:00Z', formLead: withIds }],
+      mirror: async (i) => { calls.push(i as unknown as Record<string, unknown>); return { contactId: 'ct-10', skipped: null } },
+    })
+    expect(calls[0].gclid).toBe('g-1')
+    expect(calls[0].fbclid).toBeNull()
+  })
+
   it('两项缺失时 metadata 为 null（与改动前一致）', async () => {
     const calls: Array<Record<string, unknown>> = []
     await mirrorFormThread({

@@ -166,6 +166,8 @@ describe('parseFormNotice', () => {
       submittedAt: '2026-10-19T01:29:17.009Z',
       formUrl: '/contact',
       utm: null,
+      clickIds: null,
+      journey: { firstLandingPath: '/contact', submittedFromPath: null, arrivedVia: null },
     })
   })
 
@@ -645,5 +647,72 @@ describe('官网 PR #259 的真实邮件样本（整封 HTML 转纯文本后的�
     const r2 = parseFormNotice(input(nbsp))
     expect(r2.ok && r2.lead.travelWindow).toBe('jun_sep_2027')
     expect(r2.ok && r2.lead.budgetBand).toBe('3000_5000')
+  })
+})
+
+describe('广告点击编号与进站路径（官网通知里本来就有的行）', () => {
+  const tourBody = (extra: string[]) =>
+    [
+      'New tour enquiry — CTS website',
+      'Name    Local Test Person',
+      'Email    local-test@example.invalid',
+      'Phone    —',
+      'Tour    China Signature — Natural China',
+      'URL    /tours/china/signature/landscapes<https://www.example.co.nz/tours/china/signature/landscapes>',
+      'Submitted    2026-12-05T02:50:46.398Z',
+      'First landing page    /china-tours?gclid=abc',
+      'Submitted from    /tours/china/signature/landscapes',
+      'Arrived via    www.google.com',
+      'Tour pages viewed    /tours/china/signature/landscapes',
+      ...extra,
+    ].join('\n')
+  const input = (body: string) => ({ ...goodInput(), body, replyTo: ['local-test@example.invalid'] })
+
+  it('团页表单的「Google click ID」行 → gclid；进站路径去掉查询串', () => {
+    const r = parseFormNotice(input(tourBody(['Google click ID    Cj0KCQ_test-1.x'])))
+    expect(r.ok).toBe(true)
+    if (r.ok) {
+      expect(r.lead.clickIds).toEqual({ gclid: 'Cj0KCQ_test-1.x', fbclid: null })
+      expect(r.lead.journey).toEqual({
+        firstLandingPath: '/china-tours',
+        submittedFromPath: '/tours/china/signature/landscapes',
+        arrivedVia: 'www.google.com',
+      })
+      // 'Tour' 标签没被 'Google click ID' 之类的新行抢走
+      expect(r.lead.interest).toBe('China Signature — Natural China')
+    }
+  })
+
+  it('落地页首屏表单把 gclid / fbclid 写在留言末尾 → 也能取到', () => {
+    const base = goodInput()
+    const body = base.body.replace(
+      'hello there',
+      ['hello there', '', '--- Lead source ---', 'China tours hero', 'gclid: EAIaIQ_test', 'fbclid: IwAR_test'].join('\n'),
+    )
+    const r = parseFormNotice({ ...base, body })
+    expect(r.ok && r.lead.clickIds).toEqual({ gclid: 'EAIaIQ_test', fbclid: 'IwAR_test' })
+  })
+
+  it('留言里的换行被压成空格时也能取到；只有 utm_source:google 之类的词不会误认', () => {
+    const base = goodInput()
+    const body = base.body.replace('hello there', 'hello there --- Lead source --- China tours hero utm_source: google gclid: EAIaIQ_flat')
+    const r = parseFormNotice({ ...base, body })
+    expect(r.ok && r.lead.clickIds).toEqual({ gclid: 'EAIaIQ_flat', fbclid: null })
+    const noId = parseFormNotice({ ...base, body: base.body.replace('hello there', 'my gclidfoo: x and xgclid: y') })
+    expect(noId.ok && noId.lead.clickIds).toBeNull()
+  })
+
+  it('不像点击编号的值（带空格、尖括号）一律丢掉；没有编号 → null', () => {
+    const bad = parseFormNotice(input(tourBody(['Google click ID    <script>alert(1)</script> x'])))
+    expect(bad.ok && bad.lead.clickIds).toBeNull()
+    const none = parseFormNotice(goodInput())
+    expect(none.ok && none.lead.clickIds).toBeNull()
+  })
+
+  it('旧通知没有这些行 → journey 只带有的那项；全缺 → null', () => {
+    const r = parseFormNotice(goodInput())
+    expect(r.ok && r.lead.journey).toEqual({ firstLandingPath: '/contact', submittedFromPath: null, arrivedVia: null })
+    const dash = parseFormNotice(input(tourBody([]).replace('www.google.com', '—').replace(/First landing page.*\n/, '').replace(/Submitted from.*\n/, '')))
+    expect(dash.ok && dash.lead.journey).toBeNull()
   })
 })

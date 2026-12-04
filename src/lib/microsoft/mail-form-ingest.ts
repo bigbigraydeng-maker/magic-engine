@@ -197,6 +197,11 @@ export function formLeadMetadata(lead: FormNoticeLead): Record<string, string> |
   const m: Record<string, string> = {}
   if (lead.travelWindow) m.form_travel_window = lead.travelWindow
   if (lead.budgetBand) m.form_budget_band = lead.budgetBand
+  if (lead.clickIds?.gclid) m.gclid = lead.clickIds.gclid
+  if (lead.clickIds?.fbclid) m.fbclid = lead.clickIds.fbclid
+  if (lead.journey?.firstLandingPath) m.form_first_landing_path = lead.journey.firstLandingPath
+  if (lead.journey?.submittedFromPath) m.form_submitted_from = lead.journey.submittedFromPath
+  if (lead.journey?.arrivedVia) m.form_arrived_via = lead.journey.arrivedVia
   return Object.keys(m).length > 0 ? m : null
 }
 
@@ -233,6 +238,8 @@ export async function mirrorFormThread(args: {
       utmMedium: m.formLead.utm?.medium,
       utmCampaign: m.formLead.utm?.campaign,
       utmContent: m.formLead.utm?.content,
+      gclid: m.formLead.clickIds?.gclid,
+      fbclid: m.formLead.clickIds?.fbclid,
       submittedAt: m.receivedAt,
       metadata: formLeadMetadata(m.formLead),
     })

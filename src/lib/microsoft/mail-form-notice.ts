@@ -71,6 +71,24 @@ export interface FormNoticeLead {
   budgetBand?: BudgetBandCode | null
   /** 填了但映射不到代码的项（'travel_window' / 'budget_band'）—— 回执计 unknown，不乱存原文。 */
   unknownExtras?: string[]
+  /** 广告点击编号（官网从广告点进来时记下的）；不像编号的值一律丢掉。没有为 null。 */
+  clickIds?: FormNoticeClickIds | null
+  /** 客人这次是从哪个页面进站、在哪页提交、经什么渠道来的（官网写进通知的行）。一项都没有为 null。 */
+  journey?: FormNoticeJourney | null
+}
+
+export interface FormNoticeClickIds {
+  /** Google Ads 自动标记的点击编号：有它就是谷歌广告点进来的。 */
+  gclid: string | null
+  /** Meta 的点击编号：自然帖点击也会带，单独有它不算付费。 */
+  fbclid: string | null
+}
+
+export interface FormNoticeJourney {
+  firstLandingPath: string | null
+  submittedFromPath: string | null
+  /** 官网写的「Arrived via」：utm 三段或外部来源域名（如 www.google.com）。 */
+  arrivedVia: string | null
 }
 
 export type FormNoticeReason =
@@ -140,7 +158,7 @@ function parseHeaderBlock(body: string): {
   // 真实通知里多词标签后面只有一个空格（"Travel interest Custom Itinerary"），单词标签才是多空格/制表符。
   // 已知的多词标签单独认，不放宽通用规则（放宽会把留言里的句子当标签）。
   // 已知标签（单词或多词）后面可能只有一个空格：长的写前面，免得 'Tour' 抢走 'Tour pages viewed'。
-  const multiWordRe = /^(Travel interest|Form URL|First landing page|Submitted from|Arrived via|Tour pages viewed|Ad source|Facebook click ID|Travel window|Budget per person \(NZD\)|Tour|URL|Source|Submitted|Name|Email|Phone)\s+(.*)$/i
+  const multiWordRe = /^(Travel interest|Form URL|First landing page|Submitted from|Arrived via|Tour pages viewed|Ad source|Facebook click ID|Google click ID|Travel window|Budget per person \(NZD\)|Tour|URL|Source|Submitted|Name|Email|Phone)\s+(.*)$/i
 
   let messageStart = -1
   for (let i = 0; i < lines.length; i++) {
@@ -205,6 +223,48 @@ function extractUtm(
     content: pick('content'),
   }
   return Object.values(utm).some((v) => v !== null) ? utm : null
+}
+
+const CLICK_ID_RE = /^[\w.-]{1,255}$/
+
+/** 点击编号只认 URL 安全字符（与官网 sanitizeGclid 同一规则）；别的一律当没有。 */
+function cleanClickId(raw: string | null | undefined): string | null {
+  const v = raw?.trim() ?? ''
+  return CLICK_ID_RE.test(v) ? v : null
+}
+
+/**
+ * 点击编号两处来源：团页表单是独立行（`Google click ID` / `Facebook click ID`）；
+ * 落地页首屏表单（/china-tours 等）把它写在留言末尾的「--- Lead source ---」段里（`gclid: xxx`）。
+ * 独立行优先。留言段只取第一次出现。
+ */
+function extractClickIds(fields: Map<string, string>, body: string): FormNoticeClickIds | null {
+  const fromMessage = (key: 'gclid' | 'fbclid'): string | null => {
+    // 邮件转纯文本时留言里的换行可能被压成空格，所以不要求独占一行：前面是行首或空白即可。
+    const m = new RegExp(`(?:^|\\s)${key}:[ \\t]*([\\w.-]{1,255})(?=\\s|$)`, 'i').exec(body)
+    return m ? m[1] : null
+  }
+  const ids = {
+    gclid: cleanClickId(fields.get('google click id') ?? fromMessage('gclid')),
+    fbclid: cleanClickId(fields.get('facebook click id') ?? fromMessage('fbclid')),
+  }
+  return ids.gclid || ids.fbclid ? ids : null
+}
+
+/** 进站路径行：值只留路径本身（去查询串、截 120 字），「—」或不像路径的当没有。 */
+function cleanPathField(raw: string | undefined): string | null {
+  const v = (raw ?? '').split(/[?#]/)[0].trim().slice(0, 120)
+  return v.startsWith('/') && !/\s/.test(v) ? v : null
+}
+
+function extractJourney(fields: Map<string, string>): FormNoticeJourney | null {
+  const via = (fields.get('arrived via') ?? '').trim()
+  const journey = {
+    firstLandingPath: cleanPathField(fields.get('first landing page')),
+    submittedFromPath: cleanPathField(fields.get('submitted from')),
+    arrivedVia: via && via !== '—' ? via.slice(0, 120) : null,
+  }
+  return Object.values(journey).some((v) => v !== null) ? journey : null
 }
 
 /** 校验认证结果（DMARC + DKIM） */
@@ -341,6 +401,8 @@ export function parseFormNotice(input: FormNoticeInput): FormNoticeParse {
       submittedAt,
       formUrl,
       utm: extractUtm(fields, formUrl),
+      clickIds: extractClickIds(fields, input.body),
+      journey: extractJourney(fields),
     },
   }
 }
