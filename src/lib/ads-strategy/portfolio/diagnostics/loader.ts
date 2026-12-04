@@ -13,6 +13,7 @@ import { findSharedAdAccounts, getClientAdAccountIds } from '@/lib/meta/client-a
 import { loadAdStrategyConfigWithSource, type AdStrategyConfig } from '@/lib/ads-strategy/config'
 import type { EntitySnapshotRow } from '../snapshot'
 import { loadOutcomeConfig } from '../outcome-config'
+import type { OutcomeConfig } from '../outcome-ladder'
 import { buildAccountContext, localDayEndUtc, shiftDate } from './context'
 import { scopeAccountToClient } from './ownership'
 import { d1NeedsHourly } from './d1-delivery-stall'
@@ -168,7 +169,7 @@ async function loadAdDaily(clientId: string, adAccountId: string, date: string):
   return Array.from(byKey.values())
 }
 
-async function loadAccount(clientId: string, adAccountId: string, shared: boolean, hiddenFromAdHealth: boolean, date: string, clientPageId: string | null, evaluatedAt: string): Promise<AccountInput> {
+async function loadAccount(clientId: string, adAccountId: string, shared: boolean, hiddenFromAdHealth: boolean, date: string, clientPageId: string | null, evaluatedAt: string, allowMetaReads: boolean): Promise<AccountInput> {
   const tzRow = await supabaseAdmin.from('ad_entity_snapshots').select('timezone_name, currency')
     .eq('client_id', clientId).eq('ad_account_id', adAccountId).eq('level', 'account')
     .order('captured_at', { ascending: false }).limit(1).maybeSingle()
@@ -226,6 +227,10 @@ async function loadAccount(clientId: string, adAccountId: string, shared: boolea
 
   // 预筛跟 D1 用同一口径（只看客户自己的广告组）：别人的花费掩盖客户掉量时也要拉小时数据
   if (d1NeedsHourly(buildAccountContext(scopeAccountToClient(account, clientPageId, date, evaluatedAt).account, date))) {
+    if (!allowMetaReads) {
+      account.hourlyError = 'Meta reads disabled'
+      return account
+    }
     const token = await getMetaTokenForClient(clientId)
     if (!token) {
       account.hourlyError = 'no Meta token'
@@ -285,6 +290,18 @@ async function loadHiddenAdAccounts(clientId: string): Promise<Set<string>> {
 }
 
 /**
+ * 只给广告线自测（src/lib/ads-line-selftest）用的三个开关；不传 = 跟原来完全一样。
+ * - `accountIds`：直接给要诊断的账户，不读客户登记。自测的假账户故意不登记——登记了每日拉数就会拿它去调 Meta。
+ * - `allowMetaReads: false`：D1 预筛命中时也不取 Meta 令牌、不调 Meta 只读接口，只记 hourlyError。
+ * - `outcome`：直接给结果阶梯配置，不读 `ad_strategy_configs`——自测不往那张设置表写行（好多跨客户任务按它挑客户）。
+ */
+export interface DiagnosisLoadOptions {
+  accountIds?: readonly string[]
+  allowMetaReads?: boolean
+  outcome?: OutcomeConfig
+}
+
+/**
  * `known.digestRecipients`：调用方刚读过广告设置时把收件人传进来，这里就不再读第二遍——
  * 每日回拉已经读成功，诊断不该因为几秒后多余的一次重读失败而整天停跑、连带不发自动暂停事件（卫青复审）。
  * 没传才自己读，读失败照旧抛。
@@ -294,18 +311,21 @@ export async function loadDiagnosisInput(
   date: string,
   evaluatedAt: string,
   known?: { digestRecipients: string[] },
+  options: DiagnosisLoadOptions = {},
 ): Promise<DiagnosisInput> {
-  const accountIds = await getClientAdAccountIds(clientId)
-  const { shared } = await findSharedAdAccounts(clientId, accountIds)
+  const accountIds = options.accountIds ? [...options.accountIds] : await getClientAdAccountIds(clientId)
+  const allowMetaReads = options.allowMetaReads ?? true
+  // 直接给的账户没登记在任何客户名下，谈不上跟别家共用；也就不用去扫全表的账户登记
+  const { shared } = options.accountIds ? { shared: new Set<string>() } : await findSharedAdAccounts(clientId, accountIds)
   const hidden = await loadHiddenAdAccounts(clientId)
   const clientPageId = await loadClientPageId(clientId)
   const accounts: AccountInput[] = []
   for (const id of accountIds) {
     const key = id.replace(/^act_/, '')
-    accounts.push(await loadAccount(clientId, id, shared.has(key), hidden.has(key), date, clientPageId, evaluatedAt))
+    accounts.push(await loadAccount(clientId, id, shared.has(key), hidden.has(key), date, clientPageId, evaluatedAt, allowMetaReads))
   }
   const [outcome, digestRecipients] = await Promise.all([
-    loadOutcomeConfig(clientId),
+    options.outcome ? { config: options.outcome, source: 'row' as const } : loadOutcomeConfig(clientId),
     known ? known.digestRecipients : loadStrategyConfig(clientId).then(c => c.digest_recipients),
   ])
   return {

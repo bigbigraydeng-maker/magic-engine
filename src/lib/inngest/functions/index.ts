@@ -29,6 +29,7 @@ import { promoPlanDailyWatch } from './promo-plan-daily-watch'
 import { crmFollowupStopline } from './crm-followup-stopline'
 import { adBreakdownCapture } from './ad-breakdown-capture'
 import { adsTrackingPreflight } from './ads-tracking-preflight'
+import { adsLineSelftest } from './ads-line-selftest'
 import { adsTrackingLaunchWatch } from './ads-tracking-launch-watch'
 import { adsServicePauseNotify } from './ads-service-pause-notify'
 import { crmLeadFollowupDigest } from './crm-lead-followup-digest'
@@ -73,6 +74,7 @@ export const cloudFunctions = [
   crmFollowupStopline,
   adBreakdownCapture,
   adsTrackingPreflight,
+  adsLineSelftest,
   adsTrackingLaunchWatch,
   adsServicePauseNotify,
   webIntelligenceCapture,
