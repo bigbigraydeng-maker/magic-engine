@@ -137,7 +137,8 @@
 - 同一时间只跑一轮（`singleton: skip`）：两轮交错时，先删题的那轮会把另一轮的假题删掉。
 - 只有 Inngest 定时器（`inngest/scheduled.timer`）算定时；`ads.line_selftest.requested` 和后台手动 Invoke 都算手动，`data.dry_run: true` 才演练。
 - 已知局限：推送那一步在「发成功了、结果还没交回 Inngest」时被重跑，同一行会推两遍（至少推一次的代价）。
-- 新函数部署后要去 Inngest 后台对 `/api/inngest` 重新 Sync 一次，定时才生效。
+- 部署后不用手动 Sync：`src/instrumentation.ts` 在正式环境启动约 30 秒后调用 `scheduleInngestSyncOnBoot`（`src/lib/inngest/sync-on-boot.ts`）自动登记；登记失败 Render 日志会有 `inngest boot sync failed`。
+- 已知文字错误：`src/lib/inngest/functions/ads-line-selftest.ts` 头注释仍写着「部署后要去 Inngest 后台重新 Sync」，以后改到这个文件时顺手删掉（只改注释也会触发合并闸的定时任务检查，不值得单开一张单）。
 
 ### 会不会把演示客户带进别的地方（2026-12-04 全仓排查）
 
