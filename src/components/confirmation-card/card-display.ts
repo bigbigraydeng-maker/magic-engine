@@ -1,4 +1,4 @@
-import type { BudgetCardOutcome, BudgetOutcomeState } from '@/lib/action-submission/budget-outcome'
+import type { BudgetCardOutcome, BudgetOutcomeState } from '@/lib/ads-budget-card/outcome'
 import type { CardStatus } from '@/lib/confirmation-card/view'
 
 export const STATUS_CHIP_LABEL: Record<CardStatus, string> = {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
-import { budgetOutcomes, outcomeFromPayload } from '@/lib/action-submission/budget-outcome'
+import { budgetOutcomes, outcomeFromPayload } from '@/lib/ads-budget-card/outcome'
 
 const BASE_PAYLOAD = {
   kind: 'money_card',

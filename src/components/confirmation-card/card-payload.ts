@@ -1,6 +1,6 @@
 /** Read what the confirmation-card endpoints send back. Anything unreadable becomes null. */
 
-import type { BudgetCardOutcome } from '@/lib/action-submission/budget-outcome'
+import type { BudgetCardOutcome } from '@/lib/ads-budget-card/outcome'
 import type { AddCreativeCardDetail } from '@/lib/ads-creative-card/display'
 import type { VideoUploadCardDetail } from '@/lib/ads-strategy/video-upload-card'
 import type { CardStatus } from '@/lib/confirmation-card/view'

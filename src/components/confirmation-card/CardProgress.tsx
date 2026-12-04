@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import type { BudgetCardOutcome } from '@/lib/action-submission/budget-outcome'
+import type { BudgetCardOutcome } from '@/lib/ads-budget-card/outcome'
 import { BUDGET_OUTCOME_CHIP, budgetOutcomeClass } from './card-display'
 
 /** `check` = the answer never came back, so the page is asking the server what happened. */

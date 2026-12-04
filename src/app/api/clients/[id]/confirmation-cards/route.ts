@@ -12,7 +12,7 @@ import {
 import { parseIssueBody, publicError } from '@/lib/confirmation-card/http'
 import { addCreativeListExtrasByRunId } from '@/lib/ads-creative-card/hold-display'
 import { pausedDraftResultLines } from '@/lib/ads-strategy/paused-draft-submit'
-import { budgetOutcomes, type BudgetCardOutcome } from '@/lib/action-submission/budget-outcome'
+import { budgetOutcomes, type BudgetCardOutcome } from '@/lib/ads-budget-card/outcome'
 import { videoUploadDetailsByRunId, type VideoUploadCardDetail } from '@/lib/ads-strategy/video-upload-card'
 import type { AddCreativeCardDetail } from '@/lib/ads-creative-card/display'
 import type { ConfirmationCardView } from '@/lib/confirmation-card'
