@@ -5,16 +5,25 @@
 // P0.1a 只实现 FacebookReelAdapter(Oztop);加新平台 = 多注册个 adapter,主体不改。
 
 import { randomUUID } from 'node:crypto'
+import { ZodError } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase'
 import type { PublishAdapter, PublishTarget, PublishedRef } from '../types'
 import { scanRedlineHits } from '../worker-guard'
 import { sanitizeFailReason } from './publish-display'
 import { facebookReelAdapter } from './facebook-reel-adapter'
-import { buildReelPublishedEvent } from './reel-published-event'
+import { buildReelPublishedEvent, toUtcPublishedAt } from './reel-published-event'
+import {
+  missingReelSignalFields,
+  reasonFromZod,
+  recordReelContractFailure,
+} from './reel-event-contract-failure'
 import { sendInngestEvent } from '@/lib/workflows/inngest-event'
 import { REEL_AUTO_CHECK_KEYS, checklistPasses, humanKeysForReviewRef, validateContentChecklist } from '@/lib/social/content-review'
 import { buildReelFirstComment, buildReelPostCaption } from '@/lib/social/reel-publishing'
 import { ASSET_ONLY_NOT_PUBLISHABLE, isAssetOnly } from '../deliverable'
+import { CONSENT_REASON_ZH, consentVerdict } from '@/lib/factory/talent-consent'
+import { recheckReelFacts } from './promote/fact-recheck'
+import { loadSocialFactSource } from '@/lib/social/weekly-loop/fact-aliases'
 
 const MAX_PUBLISH_ATTEMPTS = 3
 const RETRY_BACKOFF_MIN = 10 // 失败退避基数(分钟)· 指数
@@ -31,7 +40,7 @@ interface PublishOptions {
 
 interface PublishOutcome {
   order_id: string
-  result: 'published' | 'failed' | 'skipped_existing' | 'no_candidate'
+  result: 'published' | 'drafted' | 'failed' | 'skipped_existing' | 'no_candidate'
   detail?: string
 }
 
@@ -177,6 +186,25 @@ async function markFailed(
 }
 
 // ── 处理一条 ──────────────────────────────────────────────────────────────────
+type FactOrder = { id: string; client_id: string; brief: unknown; output: unknown }
+
+/** Catalog fact re-check for a live publish (same rules as the weekly loop and go-public). */
+function liveFactRecheck(order: FactOrder, only?: 'first_comment') {
+  return recheckReelFacts({
+    loadFactSource: (cid, today) => loadSocialFactSource(supabaseAdmin, cid, today),
+    order,
+    now: new Date(),
+    only,
+  })
+}
+
+/** The reel is already public (recovery): record it either way, but only send a first comment that still matches the catalog. */
+async function firstCommentStillTrue(id: string, order: FactOrder): Promise<boolean> {
+  const facts = await liveFactRecheck(order, 'first_comment')
+  if (!facts.ok) console.error(`[publish-worker] ${id} 已公开,首评与团目录对不上或读不到目录,首评未发: ${facts.error}`)
+  return facts.ok
+}
+
 async function processOne(wo: Record<string, unknown>, opts: PublishOptions): Promise<PublishOutcome> {
   const id = String(wo['id'])
   const clientId = String(wo['client_id'])
@@ -199,6 +227,18 @@ async function processOne(wo: Record<string, unknown>, opts: PublishOptions): Pr
     await markFailed(id, attempts, 'approval checklist missing, incomplete, failed, or not measured', true)
     return { order_id: id, result: 'failed', detail: 'approval_checklist_incomplete' }
   }
+
+  // Only a live publish shows the reel to the public; drafts stay private. The consent gate is shared with
+  // the weekly loop and the go-public precheck (lib/factory/talent-consent.ts). The catalog fact re-check
+  // runs later, after the idempotency recovery (a reel that is already public must still be recorded).
+  if (!opts.draft) {
+    const consent = consentVerdict({ brief, output, use: 'facebook_organic' })
+    if (!consent.ok) {
+      await markFailed(id, attempts, `出镜授权不满足:${CONSENT_REASON_ZH[consent.reason]}`, true)
+      return { order_id: id, result: 'failed', detail: 'consent_blocked' }
+    }
+  }
+  const factOrder = { id, client_id: clientId, brief, output }
 
   const target = await resolveTarget(clientId)
   if (!target) {
@@ -235,13 +275,12 @@ async function processOne(wo: Record<string, unknown>, opts: PublishOptions): Pr
   if (priorRef && priorRef['provisional'] === true && priorRef['video_id']) {
     const recovered = await adapter.findExisting({ target, idempotencyTag: id }).catch(() => null)
     if (recovered) {
-      if (!opts.draft && adapter.ensureFirstComment && !recovered.first_comment_id) {
+      if (recovered.video_state === 'PUBLISHED' && !opts.draft && adapter.ensureFirstComment && !recovered.first_comment_id && await firstCommentStillTrue(id, factOrder)) {
         recovered.first_comment_id = await adapter.ensureFirstComment({
           target, videoId: String(recovered.video_id ?? priorRef['video_id']), idempotencyTag: id, message: firstComment.text,
         })
       }
-      await recordPublished(id, recovered, clientId, label)
-      return { order_id: id, result: 'skipped_existing', detail: 'recovered_after_interrupt' }
+      return settleConfirmed(id, recovered, clientId, label, attempts)
     }
     await supabaseAdmin
       .from('content_work_orders')
@@ -255,13 +294,12 @@ async function processOne(wo: Record<string, unknown>, opts: PublishOptions): Pr
   try {
     const existing = await adapter.findExisting({ target, idempotencyTag: id })
     if (existing) {
-      if (!opts.draft && adapter.ensureFirstComment && !existing.first_comment_id) {
+      if (existing.video_state === 'PUBLISHED' && !opts.draft && adapter.ensureFirstComment && !existing.first_comment_id && await firstCommentStillTrue(id, factOrder)) {
         existing.first_comment_id = await adapter.ensureFirstComment({
           target, videoId: String(existing.video_id ?? existing.post_id), idempotencyTag: id, message: firstComment.text,
         })
       }
-      await recordPublished(id, existing, clientId, label)
-      return { order_id: id, result: 'skipped_existing', detail: existing.post_id }
+      return settleConfirmed(id, existing, clientId, label, attempts)
     }
   } catch (e) {
     // 对账失败不发(宁可不发也不冒双发风险)
@@ -280,6 +318,15 @@ async function processOne(wo: Record<string, unknown>, opts: PublishOptions): Pr
   if (urlErr) {
     await markFailed(id, attempts, urlErr)
     return { order_id: id, result: 'failed', detail: 'bad_video_url' }
+  }
+
+  if (!opts.draft) {
+    const facts = await liveFactRecheck(factOrder)
+    if (!facts.ok) {
+      // Unreadable catalog = try again later; a real mismatch or a "needs a person" stays failed until the copy or catalog changes.
+      await markFailed(id, attempts, facts.error, facts.status !== 503)
+      return { order_id: id, result: 'failed', detail: 'fact_check_blocked' }
+    }
   }
 
   // 发布(draft 由 opts 控制:首测=草稿不公开)
@@ -310,15 +357,34 @@ async function processOne(wo: Record<string, unknown>, opts: PublishOptions): Pr
     return { order_id: id, result: 'failed', detail: 'publish_error' }
   }
 
-  // 硬事务:先落 published_ref + status(幂等锚,最优先)→ 再三落库(尽力,可后补)
-  await recordPublished(id, ref, clientId, label)
-  // 发布信号(me/factory.reel.published):发完喊一声给下游自动建广告。
-  // 只在真·PUBLISHED 的 facebook Reel 上喊(草稿不可 promote 成广告,绝不喊)。best-effort,不阻塞返回。
-  await emitReelPublishedEvent(id, ref, clientId)
-  return { order_id: id, result: 'published', detail: ref.permalink ?? ref.post_id }
+  return settleConfirmed(id, ref, clientId, label, attempts)
 }
 
-// published_ref 硬事务 + 三落库尽力而为(魏征 B9:三落库失败不回滚 published,片已发出回滚会致重发)
+/** Meta must say DRAFT or PUBLISHED. Anything else is a failure, not a publish. */
+async function settleConfirmed(
+  id: string,
+  ref: PublishedRef,
+  clientId: string,
+  label: string,
+  attempts: number,
+): Promise<PublishOutcome> {
+  if (ref.video_state !== 'PUBLISHED' && ref.video_state !== 'DRAFT') {
+    await markFailed(id, attempts, 'Meta 没有确认这条 Reel 是已公开还是草稿', true)
+    return { order_id: id, result: 'failed', detail: 'publish_state_unconfirmed' }
+  }
+  const receipt: PublishedRef = { ...ref, published_at: toUtcPublishedAt(ref.published_at) }
+  await recordPublished(id, receipt, clientId, label)
+  if (receipt.video_state === 'DRAFT') {
+    return { order_id: id, result: 'drafted', detail: receipt.permalink ?? receipt.post_id }
+  }
+  // 发布信号只在真·PUBLISHED 上喊。best-effort,不阻塞返回。
+  await emitReelPublishedEvent(id, receipt, clientId)
+  return { order_id: id, result: 'published', detail: receipt.permalink ?? receipt.post_id }
+}
+
+// published_ref 硬事务 + 三落库尽力而为。回执已经是 Meta 确认过的 DRAFT 或 PUBLISHED。
+// 工单 status 仍写 published:库里没有单独的草稿取值,转公开也要求 status=published 且 video_state=DRAFT。
+// 「已公开」只认 video_state=PUBLISHED(三本账、发布信号、发后读数都看这一戳)。
 async function recordPublished(
   id: string,
   ref: PublishedRef,
@@ -368,6 +434,19 @@ export async function projectPublishedReelExecutionItem(input: {
   return data.id
 }
 
+export function bookSummary(angle: string, channel: string, ref: PublishedRef): string {
+  const where = ref.permalink ?? ref.post_id
+  if (ref.video_state === 'PUBLISHED') {
+    return `【社媒｜工厂自动发布】Reel「${angle}」已发到 ${channel}。${where}`
+  }
+  if (ref.video_state === 'DRAFT') {
+    return `【社媒｜工厂自动发布】Reel「${angle}」草稿已上传到 ${channel}，未公开。${where}`
+  }
+  // settleConfirmed never books this state. The wording stays so a direct caller
+  // still cannot say the Reel was sent when Meta did not confirm it.
+  return `【社媒｜工厂自动发布】Reel「${angle}」已上传到 ${channel}，公开状态未确认。${where}`
+}
+
 // 三落库:CLAUDE.md 强约束——外部执行动作必落 fde_work_logs + execution_items + flywheel_actions + 归因链
 export async function writeThreeBooks(
   id: string,
@@ -376,6 +455,8 @@ export async function writeThreeBooks(
   angle: string,
 ): Promise<void> {
   const today = new Date().toISOString().slice(0, 10)
+  // Only a Meta-confirmed live Reel is a completed send. Draft and unknown are not.
+  const isLive = ref.video_state === 'PUBLISHED'
   const execMode = 'in_house'
   const vendor = 'meta_graph' // channel (same label as reel-measurement adapter), not customer: client_id is already on every row
 
@@ -384,15 +465,18 @@ export async function writeThreeBooks(
 
   // Each receipt is independent: a board failure must not suppress the work log.
   let execId: string | null = null
-  try {
-    execId = await projectPublishedReelExecutionItem({
-      clientId, existingItemId: null,
-      title: `【社媒 ${today}】工厂自动发布 Reel — ${angle}`,
-      description: `工厂自动发布 Reel「${angle}」→ ${channel}(${ref.permalink ?? ref.post_id})`,
-    })
-  } catch (error) {
-    const message = error && typeof error === 'object' && 'message' in error ? error.message : error
-    console.error(`[publish-worker] execution_items 落库失败 ${id}: ${sanitizeFailReason(String(message))}`)
+  // A draft still writes the flywheel row so the promote-to-public step can find it.
+  if (isLive) {
+    try {
+      execId = await projectPublishedReelExecutionItem({
+        clientId, existingItemId: null,
+        title: `【社媒 ${today}】工厂自动发布 Reel — ${angle}`,
+        description: `工厂自动发布 Reel「${angle}」→ ${channel}(${ref.permalink ?? ref.post_id})`,
+      })
+    } catch (error) {
+      const message = error && typeof error === 'object' && 'message' in error ? error.message : error
+      console.error(`[publish-worker] execution_items 落库失败 ${id}: ${sanitizeFailReason(String(message))}`)
+    }
   }
   {
     const { error } = await supabaseAdmin.from('flywheel_actions').insert({
@@ -409,10 +493,11 @@ export async function writeThreeBooks(
     if (error) console.error(`[publish-worker] flywheel_actions 落库失败 ${id}: ${error.message}`)
   }
   {
+    const summary = bookSummary(angle, channel, ref)
     const { error } = await supabaseAdmin.from('fde_work_logs').insert({
       client_id: clientId,
       log_date: today,
-      summary: `【社媒｜工厂自动发布】Reel「${angle}」已发到 ${channel}。${ref.permalink ?? ref.post_id}`,
+      summary,
       author_email: 'factory@magicengine.com.au',
     })
     if (error) console.error(`[publish-worker] fde_work_logs 落库失败 ${id}: ${error.message}`)
@@ -434,8 +519,15 @@ async function emitReelPublishedEvent(
   clientId: string,
 ): Promise<void> {
   if (ref.platform !== 'facebook' || ref.video_state !== 'PUBLISHED') return
-  if (!ref.video_id || !ref.page_id) return
   if (ref.event_ids && ref.event_ids.length > 0) return // 已喊过,幂等短路
+  if (!ref.video_id || !ref.page_id) {
+    await recordReelContractFailure(supabaseAdmin, {
+      clientId,
+      workOrderId,
+      reason: missingReelSignalFields(ref),
+    })
+    return
+  }
 
   try {
     const nowIso = new Date().toISOString()
@@ -457,9 +549,12 @@ async function emitReelPublishedEvent(
       .update({ published_ref: nextRef, updated_at: nowIso })
       .eq('id', workOrderId)
   } catch (e) {
-    console.error(
-      `[publish-worker] 发布信号 emit 失败(片已发出,待补发对账重发) ${workOrderId}: ${e instanceof Error ? e.message : e}`,
-    )
+    const contract = e instanceof ZodError ? reasonFromZod(e) : null
+    if (contract) {
+      await recordReelContractFailure(supabaseAdmin, { clientId, workOrderId, reason: contract })
+    }
+    const detail = contract ?? (e instanceof Error ? e.message : e)
+    console.error(`[publish-worker] 发布信号 emit 失败(片已发出,待补发对账重发) ${workOrderId}: ${detail}`)
   }
 }
 

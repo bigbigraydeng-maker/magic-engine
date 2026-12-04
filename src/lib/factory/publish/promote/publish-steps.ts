@@ -5,6 +5,7 @@
 // 租约与栅栏:抢占后授权状态一直保持 claimed,直到收尾写成 consumed(或失败时显式释放成 failed /
 // meta_published_db_pending);所有写入都带 attempt_id 栅栏,被别的请求接管就中止。
 
+import { isOnPlatformOrderStatus } from '@/lib/factory/platform-draft-status'
 import { sanitizeFailReason } from '../publish-display'
 import { asRecord, redlineSurface } from './guards'
 import { fenced, mutatePayload, readAuth, withAuth } from './payload-lock'
@@ -100,7 +101,7 @@ export async function writeOrder(deps: PromoteDeps, ctx: PromoteContext, facts: 
 async function writeOrderOnce(deps: PromoteDeps, ctx: PromoteContext, facts: PublishedFacts, requestId: string): Promise<Fail | null> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const fresh = await deps.store.loadOrder(ctx.order.id)
-    if (!fresh || fresh.status !== 'published') return fail(409, '工单状态在转公开过程中变了,请核对')
+    if (!fresh || !isOnPlatformOrderStatus(fresh.status)) return fail(409, '工单状态在转公开过程中变了,请核对')
     const cur = asRecord(fresh.published_ref)
     if (cur['video_state'] === 'PUBLISHED' && cur['promote_request_id'] === requestId) return null
     if (cur['video_state'] !== 'DRAFT') return fail(409, '工单已不是草稿状态,请核对')
@@ -126,6 +127,8 @@ export interface FinishInput {
   videoId: string
   firstComment: string
   rowId: string
+  /** Set when the first comment must not go out (e.g. it no longer matches the tour catalog); the rest of the finish still runs. */
+  commentBlockedReason?: string | null
 }
 
 export interface FinishOutcome {
@@ -137,6 +140,7 @@ export interface FinishOutcome {
 
 /** 首评在发出前无条件过红线(不论是新转公开还是已被人手公开的分支)。返回拦截原因或 null。 */
 async function firstCommentBlocked(deps: PromoteDeps, f: FinishInput): Promise<string | null> {
+  if (f.commentBlockedReason) return f.commentBlockedReason
   try {
     return await deps.scanRedline(f.clientId, f.masterBriefId, redlineSurface(f.firstComment))
   } catch (e) {
@@ -145,7 +149,7 @@ async function firstCommentBlocked(deps: PromoteDeps, f: FinishInput): Promise<s
 }
 
 async function sendFirstComment(deps: PromoteDeps, f: FinishInput, blocked: string | null): Promise<string | null> {
-  if (blocked) { deps.alert(`首评命中红线,未发送 order=${f.orderId}: ${blocked}`); return null }
+  if (blocked) { deps.alert(`${f.commentBlockedReason ? '首评没过团目录复核' : '首评命中红线'},未发送 order=${f.orderId}: ${blocked}`); return null }
   try {
     return await deps.meta.ensureFirstComment({ target: f.target, videoId: f.videoId, idempotencyTag: f.orderId, message: f.firstComment })
   } catch (e) {
@@ -170,7 +174,7 @@ async function rescanAfterPublish(deps: PromoteDeps, f: FinishInput): Promise<st
 async function markCommentPending(deps: PromoteDeps, orderId: string, pending: boolean): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const fresh = await deps.store.loadOrder(orderId)
-    if (!fresh || fresh.status !== 'published') return
+    if (!fresh || !isOnPlatformOrderStatus(fresh.status)) return
     const cur = asRecord(fresh.published_ref)
     if ((cur['first_comment_pending'] === true) === pending) return
     const next = { ...cur }

@@ -18,9 +18,10 @@
  *   - Ad Strategy Engine daily series (ad_daily_insights, health, digest):
  *                 ALL of the client's registered accounts —
  *                 `client_meta_ad_accounts` (2026-09-13, see note below)
- *   - Google Ads: platform_oauth_connections (provider='google_ads', status='active')
- *                 + GOOGLE_ADS_DEVELOPER_TOKEN / CLIENT_ID / CLIENT_SECRET /
- *                 REFRESH_TOKEN env
+ *   - Google Ads: clients.google_ads_customer_id (set in client settings; wins),
+ *                 else platform_oauth_connections (provider='google_ads',
+ *                 status='active') + GOOGLE_ADS_DEVELOPER_TOKEN / CLIENT_ID /
+ *                 CLIENT_SECRET / REFRESH_TOKEN env. Written under `ads.google.*`.
  *
  * 2026-09-13 multi-account fix: CTS runs a second Meta ad account
  * (act_2202695063810470, "CTStours 官方账户") that `meta_ad_account_id` never
@@ -47,12 +48,14 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
+import { partitionExternalDataPull } from '@/lib/clients/external-data-pull-allowlist'
 import { supabaseAdmin } from '@/lib/supabase'
 import { fetchGscSnapshot } from '@/lib/gsc/client'
 import { gscSiteUrlFromConfig } from '@/lib/gsc/connected-clients'
 import { fetchGa4Snapshot, fetchGa4PaidSearchMetrics } from '@/lib/ga4/client'
 import { getAdAccountInsightsResult, getAdCampaignInsights, MetaAdsInsights } from '@/lib/meta/client'
-import { fetchAccountInsights, loadGoogleAdsCreds } from '@/lib/google-ads/client'
+import { fetchAccountInsightsResult, loadGoogleAdsCreds } from '@/lib/google-ads/client'
+import { mergeGoogleAdsAccounts } from '@/lib/google-ads/creds-loader'
 import { SEO_METRIC_KEY, GA4_METRIC_KEY, ADS_METRIC_KEY } from '@/lib/flywheel/vocabulary'
 import { adsMetricKeysWrittenBy } from '@/lib/flywheel/metric-registry'
 import { MetaAdsAdapter } from '@/lib/flywheel/adapters/MetaAdsAdapter'
@@ -63,6 +66,9 @@ import { hasVideoColumns, syncAdDailyInsights, syncAdsetDailyInsights, syncCampa
 import { buildGrowthState } from '@/lib/ads-strategy/agents/patrol'
 import { reconcileAutonomyMode } from '@/lib/ads-strategy/autonomy/notify'
 import { probeClientCircuit, type ClientProbe } from '@/lib/ads-strategy/circuit-probe'
+import { runAdsCircuitBreaker } from '@/lib/ads-strategy/circuit-breaker/run'
+import { runCreativeStateDaily } from '@/lib/creative-state/daily'
+import { runScaleFallback } from '@/lib/ads-strategy/scale-fallback/run'
 import { resolveClientEvaluationDate } from '@/lib/ads-strategy/account-timezone'
 import { evaluateClientAdHealth } from '@/lib/ads-strategy/evaluate'
 import { sendAdHealthDigest } from '@/lib/ads-strategy/digest'
@@ -100,7 +106,13 @@ interface ClientResult {
   /** Google Ads sync emits metrics straight into flywheel_metrics — no
    *  snapshot table yet, so `metrics_written` mirrors the spend/impressions
    *  count instead of a `snapshot_id`. */
-  google_ads?: { success: boolean; metrics_written?: number; error?: string }
+  google_ads?: {
+    success: boolean
+    metrics_written?: number
+    error?: string
+    /** Service-level setup gap, not a failure of this client's pull. */
+    skipped?: 'credentials_missing'
+  }
   /** P21.K.1 campaign-level daily series → ad_daily_insights. */
   ad_daily?:  { success: boolean; rows_written?: number; backfilled?: boolean; error?: string }
   /** P21.K.7 ad-level daily series → ad_daily_insights (level='ad'). */
@@ -129,6 +141,12 @@ interface ClientResult {
    * 因为 HTTP 响应体 Render 直接丢掉（`render.yaml` 那条 curl 不留 body）。
    */
   circuit_probe?: ClientProbe | { error: string }
+  /** 异常只出暂停确认卡。paused 恒为 false：这一步不改广告。 */
+  circuit_breaker?: { paused: false; cards: number; alerts: number; error?: string }
+  /** 素材建议只出确认卡。wroteMeta 恒为 false：这一步不改预算、不改广告。 */
+  creative_state?: { cards: number; wroteMeta: false; error?: string }
+  /** 放量收回稳住只出确认卡。wroteMeta 恒为 false：不暂停、不加预算、不改预算。 */
+  scale_fallback?: { cards: number; wroteMeta: false; error?: string }
   /**
    * 2026-09-13: `ad_daily`/`ad_level` above stay the PRIMARY account's result
    * (unchanged shape, unchanged tallying). Any additional registered accounts
@@ -178,6 +196,24 @@ async function fireAdsDiagnosticsCompletedEvent(
   }
 }
 
+/** Unique client ids, then the allowlist. One client on several sources counts once. */
+function externalPullScope(ids: readonly string[]): { allowed: ReadonlySet<string>; skippedCount: number } {
+  const unique: string[] = []
+  const seen = new Set<string>()
+  for (const id of ids) {
+    if (typeof id !== 'string') continue
+    const key = id.trim().toLowerCase()
+    if (key.length === 0 || seen.has(key)) continue
+    seen.add(key)
+    unique.push(key)
+  }
+  const part = partitionExternalDataPull(unique, (id) => id)
+  return { allowed: new Set(part.kept), skippedCount: part.skippedCount }
+}
+
+/** See syncGoogleAds: same-local-day re-runs replace, daily runs accumulate. */
+const GOOGLE_ADS_DEDUPE_WINDOW_MS = 20 * 60 * 60 * 1000
+
 // ─── Route ───────────────────────────────────────────────────────────────────
 
 export async function GET(req: NextRequest) {
@@ -202,7 +238,7 @@ export async function GET(req: NextRequest) {
   const snapshotsReady = await snapshotTablesExist()
 
   // ── 1. Load connected Google connectors + Meta + Google Ads accounts in parallel
-  const [connResult, metaResult, googleAdsResult] = await Promise.all([
+  const [connResult, metaResult, googleAdsResult, googleAdsClientColResult] = await Promise.all([
     supabaseAdmin
       .from('client_connectors')
       .select('client_id, anchor, config')
@@ -212,15 +248,21 @@ export async function GET(req: NextRequest) {
       .from('clients')
       .select('id, name, domain, meta_ad_account_id')
       .not('meta_ad_account_id', 'is', null),
-    // Google Ads customer_id lives in platform_oauth_connections.account_id
-    // for now (PR #2 moves it to clients.google_ads_customer_id with a
-    // backwards-compatible fallback). Only 'active' connections sync.
+    // Legacy source of the Google Ads customer_id. Nothing writes
+    // provider='google_ads' rows today, so on its own this finds no one —
+    // kept as the fallback for any that do exist. Only 'active' rows sync.
     supabaseAdmin
       .from('platform_oauth_connections')
       .select('client_id, account_id')
       .eq('provider', 'google_ads')
       .eq('status', 'active')
       .not('account_id', 'is', null),
+    // Primary source: the number the FDE sets in client settings. Same
+    // precedence as resolveCustomerId() in lib/google-ads/creds-loader.ts.
+    supabaseAdmin
+      .from('clients')
+      .select('id, google_ads_customer_id')
+      .not('google_ads_customer_id', 'is', null),
   ])
 
   if (connResult.error) {
@@ -231,8 +273,31 @@ export async function GET(req: NextRequest) {
     )
   }
 
-  const connectors = connResult.data
-  const metaClients = (metaResult.data ?? []) as Array<{ id: string; name: string; domain: string | null; meta_ad_account_id: string }>
+  const metaRows = (metaResult.data ?? []) as Array<{
+    id: string
+    name: string
+    domain: string | null
+    meta_ad_account_id: string
+  }>
+  if (googleAdsClientColResult.error) {
+    console.warn(
+      '[cron] clients.google_ads_customer_id lookup failed (non-fatal):',
+      googleAdsClientColResult.error.message,
+    )
+  }
+  const googleAdsRows = mergeGoogleAdsAccounts(
+    (googleAdsClientColResult.data ?? []) as Array<{ id?: string; google_ads_customer_id?: string | null }>,
+    (googleAdsResult.data ?? []) as Array<{ client_id: string; account_id: string }>,
+  )
+  const pullScope = externalPullScope([
+    ...((connResult.data ?? []) as Array<{ client_id: string }>).map((row) => row.client_id),
+    ...metaRows.map((row) => row.id),
+    ...googleAdsRows.map((row) => row.client_id),
+  ])
+  const connectors = ((connResult.data ?? []) as ConnectorRow[]).filter((row) =>
+    pullScope.allowed.has(row.client_id.trim().toLowerCase()),
+  )
+  const metaClients = metaRows.filter((row) => pullScope.allowed.has(row.id.trim().toLowerCase()))
   // googleAdsResult.error is non-fatal (table may not exist in some envs) — log
   // and proceed with an empty list rather than failing the whole cron run.
   if (googleAdsResult.error) {
@@ -241,7 +306,9 @@ export async function GET(req: NextRequest) {
       googleAdsResult.error.message,
     )
   }
-  const googleAdsClients = (googleAdsResult.data ?? []) as Array<{ client_id: string; account_id: string }>
+  const googleAdsClients = googleAdsRows.filter((row) =>
+    pullScope.allowed.has(row.client_id.trim().toLowerCase()),
+  )
 
   // ── 2. Build per-client work map ───────────────────────────────────────────
   const workMap = new Map<string, ClientWork>()
@@ -287,7 +354,12 @@ export async function GET(req: NextRequest) {
   )
 
   if (work.length === 0) {
-    await cronRun.finish({ processed: 0, completed: 0, failed: 0 })
+    await cronRun.finish({
+      processed: 0,
+      completed: 0,
+      failed: 0,
+      summary: { skipped_by_allowlist: pullScope.skippedCount },
+    })
     return NextResponse.json({
       success:           true,
       message:           'No clients with connected data sources — nothing to sync',
@@ -630,6 +702,25 @@ export async function GET(req: NextRequest) {
       result.google_ads = await syncGoogleAds(client.client_id, client.google_ads_customer_id)
     }
 
+    if (client.meta_ad_account_id) {
+      result.circuit_breaker = await runAdsCircuitBreaker(supabaseAdmin, client.client_id).catch((e: unknown) => ({
+        paused: false as const,
+        cards: 0,
+        alerts: 0,
+        error: e instanceof Error ? e.message : String(e),
+      }))
+      result.creative_state = await runCreativeStateDaily(supabaseAdmin, client.client_id).catch((e: unknown) => ({
+        cards: 0,
+        wroteMeta: false as const,
+        error: e instanceof Error ? e.message : String(e),
+      }))
+      result.scale_fallback = await runScaleFallback(supabaseAdmin, client.client_id).catch((e: unknown) => ({
+        cards: 0,
+        wroteMeta: false as const,
+        error: e instanceof Error ? e.message : String(e),
+      }))
+    }
+
     results.push(result)
   }
 
@@ -638,7 +729,8 @@ export async function GET(req: NextRequest) {
   const ga4Synced       = results.filter(r => r.ga4?.success).length
   const metaSynced      = results.filter(r => r.meta?.success && !r.meta.skipped).length
   const metaIdle        = results.filter(r => r.meta?.skipped === 'no_active_ads').length
-  const googleAdsSynced = results.filter(r => r.google_ads?.success).length
+  const googleAdsSynced = results.filter(r => r.google_ads?.success && !r.google_ads.skipped).length
+  const googleAdsUnconfigured = results.filter(r => r.google_ads?.skipped === 'credentials_missing').length
   const adDailySynced   = results.filter(r => r.ad_daily?.success).length
   const adDailyRows     = results.reduce((sum, r) => sum + (r.ad_daily?.rows_written ?? 0), 0)
   const adLevelSynced   = results.filter(r => r.ad_level?.success).length
@@ -664,11 +756,15 @@ export async function GET(req: NextRequest) {
   // Collect per-client errors so postmortem is possible without Render logs.
   // Diagnostic only — no behavior change.
   const errors = results.flatMap(r => {
-    const out: Array<{ client_id: string; source: 'gsc'|'ga4'|'meta'|'google_ads'|'ad_daily'|'ad_level'|'adset_level'|'ad_health'|'ad_digest'|'ad_diagnostics'|'ads_growth_state'|'ad_daily_secondary'|'ad_config'|'circuit_probe'; error: string }> = []
+    const out: Array<{ client_id: string; source: 'gsc'|'ga4'|'meta'|'google_ads'|'google_ads_unconfigured'|'ad_daily'|'ad_level'|'adset_level'|'ad_health'|'ad_digest'|'ad_diagnostics'|'ads_growth_state'|'ad_daily_secondary'|'ad_config'|'circuit_probe'|'circuit_breaker'|'creative_state'|'scale_fallback'; error: string }> = []
     if (r.gsc?.success === false && r.gsc.error)               out.push({ client_id: r.client_id, source: 'gsc',        error: r.gsc.error })
     if (r.ga4?.success === false && r.ga4.error)               out.push({ client_id: r.client_id, source: 'ga4',        error: r.ga4.error })
     if (r.meta?.success === false && r.meta.error)             out.push({ client_id: r.client_id, source: 'meta',       error: r.meta.error })
     if (r.google_ads?.success === false && r.google_ads.error) out.push({ client_id: r.client_id, source: 'google_ads', error: r.google_ads.error })
+    // Not a failure (the GOOGLE_ADS_* env vars are a one-off service setup, and
+    // counting it would email "failed" every day until someone sets them), but
+    // it must still be readable in the run log rather than vanish.
+    if (r.google_ads?.skipped && r.google_ads.error) out.push({ client_id: r.client_id, source: 'google_ads_unconfigured', error: r.google_ads.error })
     if (r.ad_daily?.success === false && r.ad_daily.error)     out.push({ client_id: r.client_id, source: 'ad_daily',   error: r.ad_daily.error })
     if (r.ad_level?.success === false && r.ad_level.error)     out.push({ client_id: r.client_id, source: 'ad_level',   error: r.ad_level.error })
     if (r.adset_level?.success === false && r.adset_level.error) out.push({ client_id: r.client_id, source: 'adset_level', error: r.adset_level.error })
@@ -684,6 +780,15 @@ export async function GET(req: NextRequest) {
     // 跟 ad_level 一样 best-effort，不进 `failed`、不当邮件头条，但必须在这里出现。
     if (r.circuit_probe && 'error' in r.circuit_probe && r.circuit_probe.error) {
       out.push({ client_id: r.client_id, source: 'circuit_probe', error: r.circuit_probe.error })
+    }
+    if (r.circuit_breaker?.error) {
+      out.push({ client_id: r.client_id, source: 'circuit_breaker', error: r.circuit_breaker.error })
+    }
+    if (r.creative_state?.error) {
+      out.push({ client_id: r.client_id, source: 'creative_state', error: r.creative_state.error })
+    }
+    if (r.scale_fallback?.error) {
+      out.push({ client_id: r.client_id, source: 'scale_fallback', error: r.scale_fallback.error })
     }
     // 2026-09-13 (魏征 review): a secondary account's sync failure used to be
     // completely invisible — not in `failed`, not here, not console.error'd —
@@ -714,7 +819,7 @@ export async function GET(req: NextRequest) {
   // 常年 meta 报错盖住、没人注意到（2026-09-25 事故）。
   const headlineError =
     errors.find(e => e.source === 'ad_config') ??
-    errors.find(e => e.source !== 'ad_level' && e.source !== 'adset_level' && e.source !== 'ad_daily_secondary' && e.source !== 'circuit_probe')
+    errors.find(e => e.source !== 'google_ads_unconfigured' && e.source !== 'ad_level' && e.source !== 'adset_level' && e.source !== 'ad_daily_secondary' && e.source !== 'circuit_probe' && e.source !== 'circuit_breaker' && e.source !== 'creative_state' && e.source !== 'scale_fallback')
   const errorMessage = failed > 0 && headlineError
     ? `${headlineError.source}: ${headlineError.error}${errors.length > 1 ? ` (+${errors.length - 1} more)` : ''}`
     : undefined
@@ -735,7 +840,7 @@ export async function GET(req: NextRequest) {
     completed: results.length - failed,
     error: errorMessage,
     failed,
-    summary: { gsc_synced: gscSynced, ga4_synced: ga4Synced, meta_synced: metaSynced, meta_idle: metaIdle, google_ads_synced: googleAdsSynced, ad_daily_synced: adDailySynced, ad_daily_rows: adDailyRows, ad_level_synced: adLevelSynced, ad_level_rows: adLevelRows, ad_health_synced: adHealthSynced, ad_health_alerts: adHealthAlerts, video_columns_written: withVideo, errors, circuit_probe: circuitProbes },
+    summary: { gsc_synced: gscSynced, ga4_synced: ga4Synced, meta_synced: metaSynced, meta_idle: metaIdle, google_ads_synced: googleAdsSynced, google_ads_unconfigured: googleAdsUnconfigured, ad_daily_synced: adDailySynced, ad_daily_rows: adDailyRows, ad_level_synced: adLevelSynced, ad_level_rows: adLevelRows, ad_health_synced: adHealthSynced, ad_health_alerts: adHealthAlerts, video_columns_written: withVideo, errors, circuit_probe: circuitProbes, creative_state_cards: results.reduce((sum, row) => sum + (row.creative_state?.cards ?? 0), 0), scale_fallback_cards: results.reduce((sum, row) => sum + (row.scale_fallback?.cards ?? 0), 0), skipped_by_allowlist: pullScope.skippedCount },
   })
   return NextResponse.json({
     success:           true,
@@ -745,6 +850,7 @@ export async function GET(req: NextRequest) {
     meta_synced:       metaSynced,
     meta_idle:         metaIdle,
     google_ads_synced: googleAdsSynced,
+    google_ads_unconfigured: googleAdsUnconfigured,
     ad_daily_synced:   adDailySynced,
     ad_daily_rows:     adDailyRows,
     ad_level_synced:   adLevelSynced,
@@ -1101,11 +1207,13 @@ async function writeMetaObjectiveMetrics(
 /**
  * Sync Google Ads account-level metrics for one client.
  *
- * Writes 30-day aggregates straight into flywheel_metrics under the shared
- * `ads.account.*` namespace, discriminating by `source='google_ads_pullback'`
- * so a client with both Meta + Google Ads stays distinguishable. No snapshot
- * table yet — we'll add one when the prescription engine wants per-campaign
- * history (separate PR; out of scope for the skeleton).
+ * Writes 30-day aggregates into flywheel_metrics under `ads.google.*`, its own
+ * namespace. It used to share `ads.account.*` with Meta and rely on
+ * `source='google_ads_pullback'` to tell the two apart, but no reader of
+ * `ads.account.*` filters `source` — the first Google row would have been
+ * blended into Meta's tiles, health score, anomaly rules and attribution
+ * verdicts. No snapshot table yet — we'll add one when the prescription
+ * engine wants per-campaign history (separate PR; out of scope here).
  *
  * Returns `success: false` (not a throw) so a missing/expired token or a
  * single broken account doesn't kill the rest of the cron run.
@@ -1113,54 +1221,64 @@ async function writeMetaObjectiveMetrics(
 async function syncGoogleAds(
   clientId: string,
   customerId: string,
-): Promise<{ success: boolean; metrics_written?: number; error?: string }> {
+): Promise<NonNullable<ClientResult['google_ads']>> {
   try {
     const creds = loadGoogleAdsCreds(customerId)
     if (!creds) {
+      // Service-level setup gap, identical for every client: reported as a
+      // skip (with the reason) so it does not mark the client failed each day.
       return {
-        success: false,
+        success: true,
+        skipped: 'credentials_missing',
         error:
           'GOOGLE_ADS_* env vars missing — set DEVELOPER_TOKEN, CLIENT_ID, CLIENT_SECRET, REFRESH_TOKEN in Render env',
       }
     }
 
-    const insights = await fetchAccountInsights(creds, 30)
-    if (!insights) {
+    const fetched = await fetchAccountInsightsResult(creds, 30)
+    if (!fetched.ok) {
       return {
         success: false,
-        error:
-          'fetchAccountInsights returned null — check developer token approval status and customer_id',
+        error: `Google Ads API ${fetched.status ?? 'no response'}: ${fetched.reason}`,
       }
     }
+    const insights = fetched.insights
 
-    // No unique constraint on (client_id, metric_key, measured_at) for the
-    // `ads.account.*` namespace, so delete today's google_ads_pullback rows
-    // first to avoid stale dupes accumulating across cron retries.
-    const today      = new Date().toISOString().slice(0, 10)
-    const todayStart = `${today}T00:00:00.000Z`
-    const todayEnd   = `${today}T23:59:59.999Z`
+    // Each row is a rolling 30-day total, so two rows for one day are the same
+    // figure twice — and day buckets SUM count/currency metrics, which would
+    // show double. No unique constraint exists to stop that, so clear this
+    // client's recent rows first. The window is rolling rather than "today in
+    // UTC" because readers bucket in the client's timezone: an 06:00 NZ
+    // scheduled run and an afternoon manual re-run fall on different UTC days
+    // but the same local day. 20h keeps yesterday's scheduled row (24h apart).
+    const dedupeSince = new Date(Date.now() - GOOGLE_ADS_DEDUPE_WINDOW_MS).toISOString()
     // Derived from the registry, not hand-listed: the same map the write gate
     // reads, so a key can never be pulled here without being declared there.
     const adsMetricKeys = adsMetricKeysWrittenBy('google_ads_pullback')
-    await supabaseAdmin
+    const { error: clearError } = await supabaseAdmin
       .from('flywheel_metrics')
       .delete()
       .eq('client_id', clientId)
       .eq('source', 'google_ads_pullback')
       .in('metric_key', adsMetricKeys)
-      .gte('measured_at', todayStart)
-      .lte('measured_at', todayEnd)
-      .then(() => {}, () => {})
+      .gte('measured_at', dedupeSince)
+    if (clearError) {
+      // Inserting anyway would be the doubled figure this delete exists to prevent.
+      return { success: false, error: `could not clear earlier Google Ads rows: ${clearError.message}` }
+    }
 
     const measuredAt = new Date().toISOString()
+    // A ratio with a zero denominator is "not measurable", not 0. Written as 0
+    // it is indistinguishable from a real zero, and a cost-per-conversion of 0
+    // reads as the best possible result for a lower-is-better metric.
     const rows = [
-      { metric_key: ADS_METRIC_KEY.SPEND,       metric_value: insights.spend },
-      { metric_key: ADS_METRIC_KEY.IMPRESSIONS, metric_value: insights.impressions },
-      { metric_key: ADS_METRIC_KEY.CLICKS,      metric_value: insights.clicks },
-      { metric_key: ADS_METRIC_KEY.CTR,         metric_value: insights.ctr },
-      { metric_key: ADS_METRIC_KEY.CPC,         metric_value: insights.cpc },
-      { metric_key: ADS_METRIC_KEY.CONVERSIONS, metric_value: insights.conversions },
-      { metric_key: ADS_METRIC_KEY.CPA,         metric_value: insights.cpa },
+      { metric_key: ADS_METRIC_KEY.GOOGLE_SPEND,       metric_value: insights.spend },
+      { metric_key: ADS_METRIC_KEY.GOOGLE_IMPRESSIONS, metric_value: insights.impressions },
+      { metric_key: ADS_METRIC_KEY.GOOGLE_CLICKS,      metric_value: insights.clicks },
+      { metric_key: ADS_METRIC_KEY.GOOGLE_CONVERSIONS, metric_value: insights.conversions },
+      ...(insights.impressions > 0 ? [{ metric_key: ADS_METRIC_KEY.GOOGLE_CTR, metric_value: insights.ctr }] : []),
+      ...(insights.clicks > 0      ? [{ metric_key: ADS_METRIC_KEY.GOOGLE_CPC, metric_value: insights.cpc }] : []),
+      ...(insights.conversions > 0 ? [{ metric_key: ADS_METRIC_KEY.GOOGLE_CPA, metric_value: insights.cpa }] : []),
     ].map(m => ({
       client_id:    clientId,
       flywheel:     'ads' as const,

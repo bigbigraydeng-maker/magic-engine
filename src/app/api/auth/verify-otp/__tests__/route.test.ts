@@ -111,4 +111,20 @@ describe('POST /api/auth/verify-otp', () => {
 
     expect(mocks.resolveRedirectForSession.mock.calls[0][1]).toBe('/dashboard')
   })
+
+  // Browsers read `\` as `/` and drop tabs, so these leave the site once the
+  // register form does window.location.href = redirect.
+  it.each(['/\\evil.com', '/\t/evil.com', '/%5Cevil.com'])(
+    'never hands the off-site path %j to the redirect resolver',
+    async (next) => {
+      mocks.verifyOtp.mockResolvedValue({ data: {}, error: null })
+      mocks.resolveRedirectForSession.mockImplementation(async (_s: unknown, safePath: string) => safePath)
+
+      const res = await POST(request({ email: 'user@example.com', token: '123456', next }))
+      const body = await res.json()
+
+      expect(mocks.resolveRedirectForSession.mock.calls[0][1]).toBe('/dashboard')
+      expect(body.redirect).toBe('/dashboard')
+    },
+  )
 })

@@ -89,8 +89,9 @@ afterEach(() => {
 })
 
 describe('CrmWorkspaceShell', () => {
-  it('defaults to collapsed with empty storage', () => {
+  it('defaults to collapsed with empty storage', async () => {
     render(<CrmWorkspaceShell clientId={CLIENT}>body</CrmWorkspaceShell>)
+    await screen.findByRole('button', { name: '菜单' })
     expect(sidebarAttr()).toBe('closed')
     expect(styleText()).toContain('data-me-sidebar')
     expect(screen.getByRole('button', { name: '菜单' }).getAttribute('aria-expanded')).toBe(
@@ -111,6 +112,7 @@ describe('CrmWorkspaceShell', () => {
 
   it('toggles and persists the state', async () => {
     render(<CrmWorkspaceShell clientId={CLIENT}>body</CrmWorkspaceShell>)
+    await screen.findByRole('button', { name: '菜单' })
     fireEvent.click(screen.getByRole('button', { name: '菜单' }))
     await waitFor(() => {
       expect(sidebarAttr()).toBe('open')
@@ -124,8 +126,9 @@ describe('CrmWorkspaceShell', () => {
     expect(localStorage.getItem('me.crm.sidebarCollapsed')).toBe('1')
   })
 
-  it('links back to the ME dashboard with secondary styling', () => {
+  it('links back to the ME dashboard with secondary styling', async () => {
     render(<CrmWorkspaceShell clientId={CLIENT}>body</CrmWorkspaceShell>)
+    await screen.findByText('回 ME 主菜单')
     const link = screen.getByText('回 ME 主菜单').closest('a')
     expect(link?.getAttribute('href')).toBe('/dashboard')
     expect(link?.className ?? '').not.toContain('font-bold')
@@ -179,20 +182,26 @@ describe('CrmWorkspaceShell', () => {
       '回 ME 主菜单',
       '今天先联系',
       '全部客人',
+      '交给 AI',
+      '跟进进度',
       '付款总览',
       '销售进度',
       '到期日历',
       '邮件模板',
+      '发信统计',
+      '自动发信',
       '设置',
     ])
   })
 
-  it('shows 邮件模板 only when the feature is ready or I can configure it', async () => {
+  it('shows 邮件模板 and 自动发信 only when the feature is ready or I can configure it', async () => {
     const { unmount } = render(<CrmWorkspaceShell clientId={CLIENT}>body</CrmWorkspaceShell>)
     await waitFor(() => {
       expect(screen.getByText('今天先联系')).toBeTruthy()
     })
     expect(screen.queryByText('邮件模板')).toBeNull()
+    expect(screen.queryByText('自动发信')).toBeNull()
+    expect(screen.queryByText('发信统计')).toBeNull()
     unmount()
 
     resetCrmNavProbeCache()
@@ -204,23 +213,30 @@ describe('CrmWorkspaceShell', () => {
     expect(screen.getByText('邮件模板').closest('a')?.getAttribute('href')).toMatch(
       /\/crm\/templates$/,
     )
+    expect(screen.getByText('自动发信').closest('a')?.getAttribute('href')).toMatch(
+      /\/crm\/auto-letters$/,
+    )
+    expect(screen.getByText('发信统计').closest('a')?.getAttribute('href')).toMatch(/\/crm\/send-stats$/)
     second.unmount()
 
     resetCrmNavProbeCache()
     templatesBody = { featureState: 'x', canEditSettings: true }
     render(<CrmWorkspaceShell clientId={CLIENT}>body</CrmWorkspaceShell>)
+    // A global administrator gets the v2 nav (admin-only stage): 邮件模板 and friends live under 管理 there.
     await waitFor(() => {
-      expect(screen.getByText('邮件模板')).toBeTruthy()
+      expect(screen.getByRole('link', { name: '管理' })).toBeTruthy()
     })
+    expect(screen.getByRole('link', { name: 'AI 写的信' })).toBeTruthy()
   })
 
-  it('puts 邮件模板 and 设置 in the right-aligned group', async () => {
+  it('puts 邮件模板, 自动发信 and 设置 in the right-aligned group', async () => {
     templatesBody = { featureState: 'ready' }
     render(<CrmWorkspaceShell clientId={CLIENT}>body</CrmWorkspaceShell>)
     await waitFor(() => {
       expect(screen.getByText('邮件模板')).toBeTruthy()
     })
     expect(screen.getByText('邮件模板').closest('.ml-auto')).not.toBeNull()
+    expect(screen.getByText('自动发信').closest('.ml-auto')).not.toBeNull()
     expect(screen.getByText('设置').closest('.ml-auto')).not.toBeNull()
     expect(screen.getByText('今天先联系').closest('.ml-auto')).toBeNull()
   })
@@ -257,8 +273,35 @@ describe('CrmWorkspaceShell', () => {
     expect(screen.getByText('全部客人').getAttribute('aria-current')).toBeNull()
   })
 
-  it('uses the expected sizes and accessible focus styles', () => {
+  it('销售进度 keeps its own gate and highlight, independent of 自动发信', async () => {
+    // Bookings allowed, templates not ready: 销售进度 shows (highlighted on its page), 自动发信 stays hidden.
+    bookingsStatus = 200
+    navState.path = `${BASE}/sales-progress`
+    const first = render(<CrmWorkspaceShell clientId={CLIENT}>body</CrmWorkspaceShell>)
+    await waitFor(() => {
+      expect(screen.getByText('销售进度')).toBeTruthy()
+    })
+    expect(screen.getByText('销售进度').getAttribute('aria-current')).toBe('page')
+    expect(screen.getByText('销售进度').closest('a')?.getAttribute('href')).toMatch(/\/sales-progress$/)
+    expect(screen.queryByText('自动发信')).toBeNull()
+    first.unmount()
+
+    // Templates ready, bookings denied: 自动发信 shows (highlighted on its own page), 销售进度 stays hidden.
+    resetCrmNavProbeCache()
+    bookingsStatus = 403
+    templatesBody = { featureState: 'ready' }
+    navState.path = `${BASE}/crm/auto-letters`
     render(<CrmWorkspaceShell clientId={CLIENT}>body</CrmWorkspaceShell>)
+    await waitFor(() => {
+      expect(screen.getByText('自动发信')).toBeTruthy()
+    })
+    expect(screen.getByText('自动发信').getAttribute('aria-current')).toBe('page')
+    expect(screen.queryByText('销售进度')).toBeNull()
+  })
+
+  it('uses the expected sizes and accessible focus styles', async () => {
+    render(<CrmWorkspaceShell clientId={CLIENT}>body</CrmWorkspaceShell>)
+    await screen.findByText('今天先联系')
     const today = screen.getByText('今天先联系')
     expect(today.className).toContain('text-base')
     expect(today.className).toContain('px-4')

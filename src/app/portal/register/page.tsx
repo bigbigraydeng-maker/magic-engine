@@ -2,6 +2,7 @@ import Link from 'next/link'
 import { MeMark, MeMarkDefs } from '@/components/ui/me-mark'
 import RegisterMethods from './register-methods'
 import { isChinaPhoneSignupEnabled } from '@/lib/auth/china-phone-otp'
+import { isSafeInternalPath } from '@/lib/auth/safe-internal-path'
 
 const benefits = [
   {
@@ -46,9 +47,7 @@ interface Props {
 
 export default function RegisterPage({ searchParams }: Props) {
   const isAdsCheck = searchParams.tool === 'ads-check'
-  const validNext = searchParams.next?.startsWith('/') && !searchParams.next.startsWith('//')
-    ? searchParams.next
-    : undefined
+  const validNext = isSafeInternalPath(searchParams.next) ? searchParams.next : undefined
   const next = validNext ?? (isAdsCheck ? '/meta-ads-ai/mine' : '/dashboard')
   const fromProspect = next === '/prospect'
   const phoneSignupEnabled = isChinaPhoneSignupEnabled()

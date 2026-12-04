@@ -17,6 +17,8 @@ export type OrderType = 'variant_from_winner' | 'fresh_angle' | 'clip_generation
  * (statusMeta.ts,两者都有编译期穷举断言会报错兜底)。这是 CLAUDE.md「改 enum 必全仓
  * grep 同步」的着力点——以前是裸 string,没地方 grep。
  * 分段:M1 生产 → M2 审核 → M3 发布/归因 → 终态。
+ * 'platform_draft' 先只进类型和读侧:草稿已上传、未公开。旧行仍是 published + video_state=DRAFT。
+ * 放宽 CHECK、以及发布 worker 改写成这个状态,都不在这次。
  */
 export type WorkOrderStatus =
   // ⚠️ 'rendered' 已停止产出(2026-07-23):交付直接落 'in_review'。原先靠 factory-review-sweeper
@@ -24,7 +26,7 @@ export type WorkOrderStatus =
   //    保留此值仅为读取历史行,**不要再往里写**——写进去的工单不会出现在任何审片队列。
   | 'queued' | 'claimed' | 'producing' | 'rendered'          // M1/M2 生产
   | 'in_review' | 'review_rejected' | 'approved'             // 审核
-  | 'publishing' | 'publish_failed' | 'published' | 'measuring' | 'closed' // M3 发布/归因
+  | 'publishing' | 'publish_failed' | 'platform_draft' | 'published' | 'measuring' | 'closed' // M3
   | 'failed' | 'dead_letter' | 'archived' | 'superseded'     // 终态
 
 /** 打回分类(migration content_work_orders.reject_category CHECK) */
@@ -78,8 +80,18 @@ export interface WinnerSlice {
   cta_segment: Record<string, unknown>
   win_reason_tags: string[]
   cost_per_thruplay: number | null
+  /** 该赢家所在广告组自己结果种类的单次成本（winner-gate 只放有这个数的进来） */
+  cost_per_result: number
+  /** 结果种类（lead / messaging_started）；只在同一种里比单次成本 */
+  result_type: 'lead' | 'messaging_started'
   current_frequency: number | null
   status: string
+}
+
+/** 「别撞在跑赢家的题材」护栏用：全部 status=active 的赢家，不经确认闸 */
+export interface WinnerThemeGuard {
+  hook_segment: Record<string, unknown>
+  current_frequency: number | null
 }
 
 export interface BlocklistEntry {
@@ -116,7 +128,10 @@ export interface GateContext {
   /** 近 14 天全部工单 angle(含打回/归档,魏征 F4) */
   recentAngles: string[]
   blocklist: BlocklistEntry[]
+  /** 照赢家出片只能用这些：程序复核通过 + 有权的人点过认（winner-gate） */
   activeWinners: WinnerSlice[]
+  /** 题材防撞护栏（护栏 7）：全部 status=active 的赢家，不管认没认 */
+  winnerThemeGuards: WinnerThemeGuard[]
   /** factory_balance_ledger 结余;null = 查询失败 */
   balanceUsd: number | null
   /** 该 client 当日已建工单数 / 当日生成成本 */
@@ -233,9 +248,9 @@ export interface PublishedRef {
   first_comment_id?: string
   /**
    * 这条回执对应的是真·公开发布(PUBLISHED)还是草稿(DRAFT)。
-   * 由 adapter 按 draft 参数盖戳 —— publish-worker 只在 PUBLISHED 时才 emit 发布信号,
-   * 草稿绝不通知下游建广告(草稿不可 promote 成广告)。undefined = 来路不明(如 findExisting
-   * 补记),保守当作"不确定" —— 不 emit、不补发,等真查过 video_state 再说。
+   * 只认 Meta 回读到的 published 字段:true=PUBLISHED,false=DRAFT。
+   * publish-worker 只在 PUBLISHED 时才记成已公开并发读数。undefined = 没确认,
+   * 记失败并写明原因,不当已发布。
    */
   video_state?: 'DRAFT' | 'PUBLISHED'
   /**

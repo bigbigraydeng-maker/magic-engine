@@ -1,6 +1,14 @@
 'use client'
 
 import { useState, type ReactNode } from 'react'
+import { isOnPlatformOrderStatus, isUploadedUnpublishedDraft } from '@/lib/factory/platform-draft-status'
+
+export interface ReelGoPublicFactCheck {
+  verdict: string
+  catalog_version: number | null
+  problems: string[]
+  note: string | null
+}
 
 export interface ReelGoPublicPreview {
   preview_token: string
@@ -9,6 +17,27 @@ export interface ReelGoPublicPreview {
   caption: string
   first_comment: string
   mode: string
+  fact_check?: ReelGoPublicFactCheck | null
+}
+
+/** Reads the optional pre-publish catalog check from a preview response; anything malformed is dropped. */
+export function readFactCheck(value: unknown): ReelGoPublicFactCheck | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const row = value as Record<string, unknown>
+  if (typeof row.verdict !== 'string') return null
+  const problems = Array.isArray(row.problems) ? row.problems.filter((p): p is string => typeof p === 'string') : []
+  return {
+    verdict: row.verdict,
+    catalog_version: typeof row.catalog_version === 'number' ? row.catalog_version : null,
+    problems,
+    note: typeof row.note === 'string' ? row.note : null,
+  }
+}
+
+function factCheckLine(check: ReelGoPublicFactCheck): string {
+  if (check.verdict === 'pass') return `团目录核对:通过(目录第 ${check.catalog_version ?? '?'} 版)`
+  if (check.verdict === 'not_applicable') return '团目录核对:不适用,这位客户没有已发布的团目录'
+  return `团目录核对:${check.verdict === 'fail' ? '对不上' : '要人核对'}`
 }
 
 export function ReelGoPublicPreviewPanel({
@@ -42,6 +71,13 @@ export function ReelGoPublicPreviewPanel({
           <dd className="whitespace-pre-wrap break-words">{preview.first_comment}</dd>
         </div>
       </dl>
+      {preview.fact_check && (
+        <div className="text-xs text-slate-700">
+          <p>{factCheckLine(preview.fact_check)}</p>
+          {preview.fact_check.problems.map((line, i) => <p key={i} className="text-red-700">{line}</p>)}
+          {preview.fact_check.note && <p className="text-slate-500">{preview.fact_check.note}</p>}
+        </div>
+      )}
       {isCommentOnly ? (
         <p className="text-xs text-amber-800">这条已经公开了,这里只补发首评,不会再发布一次</p>
       ) : (
@@ -73,10 +109,10 @@ export function promoteEntry(o: {
     first_comment_pending?: boolean
   } | null
 }): 'promote' | 'comment' | null {
-  if (o.status !== 'published') return null
+  if (!isOnPlatformOrderStatus(o.status)) return null
   const published = o.published
   if (!published) return null
-  if (published.video_state === 'DRAFT') return 'promote'
+  if (isUploadedUnpublishedDraft(o.status, published.video_state)) return 'promote'
   if (published.video_state === 'PUBLISHED' && published.first_comment_pending === true) {
     return 'comment'
   }

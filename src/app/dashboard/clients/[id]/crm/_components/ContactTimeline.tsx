@@ -35,8 +35,10 @@ import {
  */
 
 export interface TimelineEntry {
-  kind: 'touch' | 'stage' | 'message'
+  kind: 'touch' | 'stage' | 'message' | 'click'
   at: string
+  /** kind 'click': which tracked mail link the guest opened, e.g. "目录". Never counts as what they last said. */
+  clickLabel?: string
   // touch
   channel?: string | null
   direction?: 'inbound' | 'outbound'
@@ -73,6 +75,8 @@ export interface TimelineEntry {
   outcome?: string | null
   travelWindow?: string | null
   callbackAt?: string | null
+  /** 这通电话客人没出声（语音信箱 / 对方没说话）。 */
+  noTalk?: boolean
   competitor?: string | null
   /** 这通电话的 AI 分析（只读展示 + 人工复核）。 */
   callAnalysis?: CallAnalysisData
@@ -180,6 +184,12 @@ const VERDICT_ROW: Record<string, { icon: string; text: string; tone: 'stop' | '
   dnc_cleared: {
     icon: '🔓',
     text: '有人判断上面那次是误判，把他放回了名单 —— 现在可以正常联系',
+    tone: 'clear',
+  },
+  // 只别打电话（PM 2026-11-09）：只关电话，所以不用「停了他」的红色那一档。
+  do_not_call: {
+    icon: '📵',
+    text: '就是这一句让系统关了电话 —— 从这天起不再给他打电话，邮件 / 私信照常',
     tone: 'clear',
   },
 }
@@ -301,6 +311,7 @@ function summarise(
 function verdictOf(e: TimelineEntry): (typeof VERDICT_ROW)[string] | undefined {
   if (e.outcome === 'dnc_cleared') return VERDICT_ROW.dnc_cleared
   if (e.outcome === 'do_not_contact' || e.dncFlag) return VERDICT_ROW.do_not_contact
+  if (e.outcome === 'do_not_call') return VERDICT_ROW.do_not_call
   return undefined
 }
 
@@ -423,6 +434,7 @@ function TouchRow({ e, clientId }: { e: TimelineEntry; clientId: string }) {
   const icon = CHANNEL_ICON[e.channel ?? ''] ?? '•'
   const name = CHANNEL_NAME[e.channel ?? ''] ?? e.channel ?? '接触'
   const chips = [
+    e.noTalk && '语音信箱，没说上话',
     e.tour && (e.staffNote ? `员工记录里提到：${e.tour}` : `广告表单里点过：${humanizeFormCode(e.tour) ?? e.tour}`),
     e.travelWindow && `${e.travelWindow} 走`,
     e.competitor && `提到 ${e.competitor}`,
@@ -494,7 +506,16 @@ function TouchRow({ e, clientId }: { e: TimelineEntry; clientId: string }) {
   )
 }
 
+function ClickRow({ e }: { e: TimelineEntry }) {
+  return (
+    <p className="text-xs text-me-charcoal/55" data-testid="timeline-click">
+      🔗 客人点了邮件里的「{e.clickLabel}」 · {when(e.at)}
+    </p>
+  )
+}
+
 function Row({ e, clientId }: { e: TimelineEntry; clientId: string }) {
+  if (e.kind === 'click') return <ClickRow e={e} />
   if (e.kind === 'message') return <MessageRow e={e} />
   if (e.kind === 'stage') return <StageRow e={e} />
   return <TouchRow e={e} clientId={clientId} />

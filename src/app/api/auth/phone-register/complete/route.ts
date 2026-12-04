@@ -7,11 +7,10 @@ import { getUserPermissions } from '@/lib/auth/whitelist'
 import { resolveRedirectForSession } from '@/lib/auth/resolve-redirect'
 import { resolveSelfServeLanding } from '@/lib/auth/self-serve-routing'
 import { isChinaPhoneSignupEnabled } from '@/lib/auth/china-phone-otp'
+import { safeInternalPath } from '@/lib/auth/safe-internal-path'
 
 function safePath(value: unknown): string {
-  return typeof value === 'string' && value.startsWith('/') && !value.startsWith('//')
-    ? value
-    : '/dashboard'
+  return safeInternalPath(value, '/dashboard')
 }
 
 function sanitizeDomain(value: unknown): string | null {

@@ -13,6 +13,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
+import { filterRowsWithClientId } from '@/lib/clients/external-data-pull-allowlist'
 import { supabaseAdmin } from '@/lib/supabase'
 import { startCronRun } from '@/lib/cron/run-logger'
 import {
@@ -25,7 +26,50 @@ import {
 export const dynamic = 'force-dynamic'
 export const maxDuration = 900
 
-export async function GET(req: NextRequest) {
+const sum = (results: ClientRunResult[], pick: (r: ClientRunResult) => number | undefined): number =>
+  results.reduce((total, r) => total + (pick(r) ?? 0), 0)
+
+/** Totals across clients for the run record (each client's own numbers are in `results`). */
+function totals(results: ClientRunResult[]) {
+  const failed = results.filter(r => !r.ok).length
+  // A client whose scan did not complete (Meta rejected the post list, token
+  // refused, Page not verified…) is a failed run, not a "completed" one — the
+  // run log is what the health check and the to-do lane read, so recording it as
+  // completed hides a run that read nothing (2026-09-10..22: CTS, every run).
+  const failureNote = failed > 0
+    ? results.filter(r => !r.ok).map(r => `${r.client_id}: ${(r.error ?? 'unknown').slice(0, 160)}`).join(' | ')
+    : undefined
+  return {
+    failed,
+    failureNote,
+    publicReplies: sum(results, r => r.public_replies),
+    privateReplies: sum(results, r => r.private_replies),
+    hidden: sum(results, r => r.hidden),
+    // What the machine sent by itself (live) and what it only worked out (dry run).
+    autoAnswer: {
+      public_replies: sum(results, r => r.auto_answer_public_replies),
+      dms_sent: sum(results, r => r.auto_answer_dms),
+      dm_failures: sum(results, r => r.auto_answer_dm_failures),
+      dry_run_plans: sum(results, r => r.auto_answer_dry_run_plans),
+    },
+  }
+}
+
+/** Every enabled client's config, or the read error. */
+async function loadEnabledConfigs(): Promise<{ configs: CommentConfig[]; error: string | null }> {
+  const { data, error } = await supabaseAdmin
+    .from('social_comment_config')
+    // '*' rather than a column list: auto_answer_mode is read when the column
+    // exists and reads as 'off' when it does not, so this job keeps running
+    // whichever of the code and its migration reaches production first.
+    .select('*')
+    .eq('enabled', true)
+  if (error) return { configs: [], error: error.message }
+  return { configs: filterRowsWithClientId((data ?? []) as CommentConfig[]), error: null }
+}
+
+/** The refusal for a caller that is not the scheduler, or null when the caller may run the job. */
+function refuseCaller(req: NextRequest): NextResponse | null {
   const cronSecret = process.env.CRON_SECRET
   if (!cronSecret) {
     return NextResponse.json({ error: 'Server misconfiguration: CRON_SECRET not set' }, { status: 500 })
@@ -33,6 +77,12 @@ export async function GET(req: NextRequest) {
   if (req.headers.get('authorization') !== `Bearer ${cronSecret}`) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
+  return null
+}
+
+export async function GET(req: NextRequest) {
+  const refusal = refuseCaller(req)
+  if (refusal) return refusal
 
   const cronRun = await startCronRun('social-comment-autoreply')
 
@@ -41,17 +91,11 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ success: true, killed: true, message: 'Kill switch active — no replies sent' })
   }
 
-  const { data, error } = await supabaseAdmin
-    .from('social_comment_config')
-    .select('client_id, fb_page_id, auto_reply_praise, auto_reply_question, auto_reply_complaint, auto_hide_spam, private_reply_enabled, lookback_days, max_replies_per_run, pinned_post_ids')
-    .eq('enabled', true)
-
+  const { configs, error } = await loadEnabledConfigs()
   if (error) {
-    await cronRun.finish({ failed: 1, error: error.message })
-    return NextResponse.json({ error: `Failed to load configs: ${error.message}` }, { status: 500 })
+    await cronRun.finish({ failed: 1, error })
+    return NextResponse.json({ error: `Failed to load configs: ${error}` }, { status: 500 })
   }
-
-  const configs = (data ?? []) as CommentConfig[]
   if (configs.length === 0) {
     await cronRun.finish({ processed: 0 })
     return NextResponse.json({ success: true, clients_processed: 0, message: 'No clients enabled', results: [] })
@@ -62,24 +106,13 @@ export async function GET(req: NextRequest) {
     results.push(await processClientComments(config))
   }
 
-  const failed = results.filter(r => !r.ok).length
-  const publicReplies = results.reduce((s, r) => s + (r.public_replies ?? 0), 0)
-  const privateReplies = results.reduce((s, r) => s + (r.private_replies ?? 0), 0)
-  const hidden = results.reduce((s, r) => s + (r.hidden ?? 0), 0)
-
-  // A client whose scan did not complete (Meta rejected the post list, token
-  // refused, Page not verified…) is a failed run, not a "completed" one — the
-  // run log is what the health check and the to-do lane read, so recording it as
-  // completed hides a run that read nothing (2026-09-10..22: CTS, every run).
-  const failureNote = failed > 0
-    ? results.filter(r => !r.ok).map(r => `${r.client_id}: ${(r.error ?? 'unknown').slice(0, 160)}`).join(' | ')
-    : undefined
+  const { failed, failureNote, publicReplies, privateReplies, hidden, autoAnswer } = totals(results)
 
   await cronRun.finish({
     processed: results.length,
     completed: results.length - failed,
     failed,
-    summary: { public_replies: publicReplies, private_replies: privateReplies, hidden, results },
+    summary: { public_replies: publicReplies, private_replies: privateReplies, hidden, auto_answer: autoAnswer, results },
     ...(failureNote ? { error: failureNote } : {}),
   })
 
@@ -89,6 +122,7 @@ export async function GET(req: NextRequest) {
     public_replies: publicReplies,
     private_replies: privateReplies,
     hidden,
+    auto_answer: autoAnswer,
     failed,
     results,
   })

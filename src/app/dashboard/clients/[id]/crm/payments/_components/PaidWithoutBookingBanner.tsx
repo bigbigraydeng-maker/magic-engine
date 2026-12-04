@@ -34,7 +34,7 @@ export function PaidWithoutBookingBanner(
     <div role="note" className={WARNING_CLASS}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <p>
-          {`⚠ 另有 ${total} 位客人已付款（定金 / 全款 / 即将出行），但还没有订单，付款在这页看不到。`}
+          {`⚠ 另有 ${total} 位客人已付款（定金 / 全款 / 即将出行 / 已出行归来），但还没有订单，付款在这页看不到。`}
         </p>
         <button
           type="button"

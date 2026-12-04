@@ -9,15 +9,27 @@
  * replied to twice even if two cron runs overlap or a later step fails.
  *
  * Send gate: before a public reply or private reply, `routeComment` must return
- * a greeting or FAQ. Price, complaint, refund, booking change, praise that is
- * not a greeting or FAQ, unknown, or a routing throw is recorded for the
+ * a greeting, FAQ or genuine praise. Price, complaint, refund, booking change,
+ * unknown, or a routing throw is recorded for the
  * existing human queue and does not call Meta. Spam the classifier marks with
  * shouldHide is still hidden, as before. If classification throws, nothing is
  * hidden or sent — the comment waits for a person.
  *
- * DM-first: when a send is allowed, the DM goes out before the public reply, so
- * the public "we've messaged you" wording is only used when the DM actually
- * landed (otherwise a no-DM public variant is used — never a false claim).
+ * No private message with auto-answer off: when a send is allowed, only the
+ * public reply goes out, in its "no DM" wording. The private-reply call this
+ * path used to make posted to a Graph edge that never delivered a message, so
+ * that wording is all any customer has ever seen; "off" keeps it exactly so.
+ *
+ * Auto-answer: the paragraphs above describe a client whose auto_answer_mode is
+ * 'off'. In 'live' every comment that is not spam is planned by
+ * comment-auto-answer.ts instead (complaints, refunds and booking changes are
+ * still left to a person) and sent: one private message first, then the public
+ * reply. In 'dry_run' whatever "off" replies to is still replied to exactly as
+ * in "off"; only the comments "off" would leave to a person get a plan, which
+ * is stored on the row and not sent.
+ *
+ * A comment that is one of our own stored public replies is never acted on, in
+ * any mode (second lock behind the "written by the Page" check).
  *
  * A send that is attempted but fails is recorded as reply_status='failed' with
  * an error_message and retried on a later run (bounded by MAX_ATTEMPTS) — a
@@ -25,22 +37,27 @@
  */
 
 import { supabaseAdmin } from '@/lib/supabase'
-import { getMetaTokenForClient } from '@/lib/meta/token-manager'
-import { fetchPagePosts, fetchPageReels, type HalvingStats } from '@/lib/meta/page-posts'
+import { fetchPostText, type PostText } from '@/lib/meta/page-posts'
 import { authorizeConfiguredPage } from '@/lib/meta/page-sync-authorization'
-import { fetchAdStoryIds } from '@/lib/meta/ads-posts'
-import { fetchPostCommentsResult, replyToComment, sendPrivateReply, hideComment, PageComment } from '@/lib/meta/comments'
-import {
-  isPersistableFailure,
-  isStillSkipped,
-  loadPostSkips,
-  mergeSkip,
-  savePostSkips,
-  type PostSkip,
-} from './comment-post-skips'
+import { replyToComment, hideComment, pageHasReplied, PageComment } from '@/lib/meta/comments'
+import { belongsToPage, collectPostIds, scanComments, type CommentScan, type PostIdScan } from './comment-scan'
 import { classifyComment, CommentDecision, CommentCategory } from './comment-classifier'
 import { ReplyContext } from './comment-guardrails'
 import { routeComment, type CommentIntent } from './comment-routing'
+import { draftTourAnswer } from './comment-tour-draft'
+import { loadSocialFactSource, type SocialFactSource } from './weekly-loop/fact-aliases'
+import {
+  effectiveAutoAnswerMode,
+  isEmptyPlan,
+  PAGE_ALREADY_REPLIED_FLAG,
+  TOUR_DRAFT_FLAG,
+  TOUR_NAME_FLAG_PREFIX,
+  type ActiveAutoAnswerMode,
+  type AutoAnswerPlan,
+} from './comment-auto-answer'
+import { prepareAutoAnswer, recordDryRun, sendPlanned } from './comment-auto-answer-run'
+
+export { belongsToPage, TOUR_DRAFT_FLAG, TOUR_NAME_FLAG_PREFIX }
 
 export interface CommentConfig {
   client_id: string
@@ -53,6 +70,8 @@ export interface CommentConfig {
   lookback_days: number
   max_replies_per_run: number
   pinned_post_ids?: string[] | null
+  /** 'off' | 'dry_run' | 'live'. Missing or unknown reads as 'off' (see comment-auto-answer.ts). */
+  auto_answer_mode?: string | null
 }
 
 export interface ClientRunResult {
@@ -64,6 +83,16 @@ export interface ClientRunResult {
   private_replies?: number
   hidden?: number
   needs_human?: number
+  /** needs_human comments that got a catalog-grounded draft for a person to send. */
+  drafts?: number
+  /** Auto-answer (live): public replies the machine posted by itself. Also counted in public_replies. */
+  auto_answer_public_replies?: number
+  /** Auto-answer (live): private messages that landed. Also counted in private_replies. */
+  auto_answer_dms?: number
+  /** Auto-answer (live): private messages Meta did not accept. */
+  auto_answer_dm_failures?: number
+  /** Auto-answer (dry run): answers that were worked out and stored, not sent. */
+  auto_answer_dry_run_plans?: number
   failed?: number
   error?: string
   /** Page these numbers belong to — the to-do lane needs it to name the Page. */
@@ -99,6 +128,28 @@ export function isKilled(): boolean {
   return process.env.SOCIAL_COMMENT_AUTOREPLY_KILL === '1'
 }
 
+/** Stops catalog-grounded drafting only (set SOCIAL_COMMENT_TOUR_DRAFT_KILL=1). Replies are unaffected. */
+export function isTourDraftKilled(): boolean {
+  return process.env.SOCIAL_COMMENT_TOUR_DRAFT_KILL === '1'
+}
+
+/**
+ * Per-run memo for drafting: the catalog is read at most once per run, and a
+ * post's text at most once per post. Both are loaded lazily — a run with no
+ * question comments reads neither.
+ */
+interface DraftScratch {
+  clientId: string
+  pageToken: string
+  today: string
+  facts?: Promise<SocialFactSource>
+  posts: Map<string, Promise<PostText | null>>
+}
+
+function newDraftScratch(clientId: string, pageToken: string): DraftScratch {
+  return { clientId, pageToken, today: new Date().toISOString().slice(0, 10), posts: new Map() }
+}
+
 async function pageGate(
   clientId: string,
   configuredPageId: string,
@@ -108,6 +159,61 @@ async function pageGate(
   if (auth.skipped === 'page_not_verified') return { ok: false, error: `page_not_verified: ${auth.reason}` }
   if (auth.skipped === 'no_meta_token') return { ok: false, error: 'no Meta token configured' }
   return { ok: false, error: 'could not resolve Page access token' }
+}
+
+interface Tally {
+  public_replies: number; private_replies: number; hidden: number; needs_human: number; failed: number; drafts: number
+  auto_answer_public_replies: number; auto_answer_dms: number; auto_answer_dm_failures: number; auto_answer_dry_run_plans: number
+}
+
+/** Claim and handle each candidate in turn, counting what happened. */
+async function answerCandidates(
+  candidates: PageComment[],
+  config: CommentConfig,
+  ctxBase: CommentContext,
+  pageToken: string,
+): Promise<Tally> {
+  const tally: Tally = {
+    public_replies: 0, private_replies: 0, hidden: 0, needs_human: 0, failed: 0, drafts: 0,
+    auto_answer_public_replies: 0, auto_answer_dms: 0, auto_answer_dm_failures: 0, auto_answer_dry_run_plans: 0,
+  }
+  const scratch = newDraftScratch(config.client_id, pageToken)
+  for (const comment of candidates) {
+    const claim = await claimComment(comment, config)
+    if (!claim) continue // another run/pass owns it, or not retryable
+    const outcome = await processClaimedComment(comment, claim, config, ctxBase, pageToken, scratch)
+    tally.public_replies += outcome.publicReplied ? 1 : 0
+    tally.private_replies += outcome.dmSent ? 1 : 0
+    tally.hidden += outcome.hidden ? 1 : 0
+    tally.needs_human += outcome.needsHuman ? 1 : 0
+    tally.failed += outcome.failed ? 1 : 0
+    tally.drafts += outcome.drafted ? 1 : 0
+    tally.auto_answer_public_replies += outcome.auto === 'live' && outcome.publicReplied ? 1 : 0
+    tally.auto_answer_dms += outcome.auto === 'live' && outcome.dmSent ? 1 : 0
+    tally.auto_answer_dm_failures += outcome.autoDmFailed ? 1 : 0
+    tally.auto_answer_dry_run_plans += outcome.auto === 'dry_run' ? 1 : 0
+  }
+  return tally
+}
+
+function runResult(config: CommentConfig, posts: PostIdScan, scan: CommentScan, newComments: number, tally: Tally): ClientRunResult {
+  return {
+    client_id: config.client_id,
+    // 令牌被拒时这一轮并没有真的跑完 —— 记成 ok 就是那种「报告一切正常、
+    // 其实什么都没读到」的静默失败
+    ok: !scan.tokenInvalid,
+    page_id: config.fb_page_id,
+    posts_scanned: posts.postIds.size,
+    list_halvings: posts.postStats.halvings + posts.reelStats.halvings,
+    list_page_size: Math.min(posts.postStats.finalLimit, posts.reelStats.finalLimit),
+    posts_skipped: scan.skipped,
+    posts_unreadable: scan.unreadable,
+    permission_denied_count: scan.permissionDenied.length,
+    permission_denied_sample: scan.permissionDenied.slice(0, 5),
+    new_comments: newComments,
+    ...tally,
+    ...(scan.tokenInvalid ? { token_invalid: scan.tokenInvalid, error: `Meta token rejected: ${scan.tokenInvalid}` } : {}),
+  }
 }
 
 /** Process one client's recent comments end-to-end. Never throws — returns a result. */
@@ -132,119 +238,25 @@ export async function processClientComments(config: CommentConfig): Promise<Clie
     // page's recent posts (up to 100) regardless of when they were published,
     // then reply only to comments newer than the cutoff.
     const cutoff = Date.now() - config.lookback_days * 86_400_000
-    // Scan recent feed posts + Reels (whose comments live on the video object,
-    // not the /published_posts representation) + any pinned evergreen posts.
-    const postStats: HalvingStats = { halvings: 0, finalLimit: 100 }
-    const reelStats: HalvingStats = { halvings: 0, finalLimit: 100 }
-    const [recent, reels] = await Promise.all([
-      fetchPagePosts(config.fb_page_id, pageToken, 100, { stats: postStats }),
-      fetchPageReels(config.fb_page_id, pageToken, 100, { stats: reelStats }),
-    ])
-    // 🔴 用 fullId（`<page_id>_<post_id>`），不是拆过的 postId。
-    //    /comments 边上给裸 id，Graph 会把它当成老式 singular status 对象，
-    //    直接回 #12「该端点自 v2.4 起已下线」—— 2026-08-15 生产日志里那批
-    //    每半小时重复一次的 400 就是这么来的。Reels 的 fullId 就是视频 id，
-    //    两边可以一视同仁。
-    const postIds = new Set([...recent.map(p => p.fullId), ...reels.map(r => r.fullId)])
-    for (const pid of config.pinned_post_ids ?? []) if (pid) postIds.add(pid)
-    // Boosted posts/Reels carry paid-delivery comments on the ad's story object,
-    // which the organic endpoints undercount. Pull those story ids via the Ads API.
-    // The ads API needs the user token, not the Page token; without one (a
-    // client connected only through OAuth) boosted-post comments are skipped.
-    const userToken = ctxBase.adAccountId ? await getMetaTokenForClient(clientId) : null
-    if (ctxBase.adAccountId && userToken) {
-      const storyIds = await fetchAdStoryIds(ctxBase.adAccountId, userToken).catch(() => [])
-      // 广告账户里会混进**别人主页**的素材（老广告、合作方主页）。用本主页的
-      // token 去读它们，Meta 一律回 #10 —— 那不是我们缺权限，是根本不该问。
-      for (const sid of storyIds) if (belongsToPage(sid, config.fb_page_id)) postIds.add(sid)
+    const target = {
+      clientId, pageId: config.fb_page_id, pinnedPostIds: config.pinned_post_ids ?? [], adAccountId: ctxBase.adAccountId,
+      // With auto-answer off the comment read is exactly the request it has always been.
+      withParent: effectiveAutoAnswerMode(config.auto_answer_mode) !== 'off',
     }
+    const posts = await collectPostIds(target, pageToken)
+    const scan = await scanComments(target, pageToken, posts.postIds, cutoff)
 
-    const now = new Date()
-    const skips = new Map<string, PostSkip>()
-    for (const s of await loadPostSkips(supabaseAdmin, clientId)) skips.set(s.post_id, s)
-    const scan = { skipped: 0, unreadable: 0, permissionDenied: [] as string[] }
-    let tokenInvalid: string | undefined
-    // 名单没变就不写库 —— 每 30 分钟一次无意义的 UPDATE 没有任何收益
-    let skipsChanged = false
-
-    const comments: PageComment[] = []
-    for (const postId of Array.from(postIds)) {
-      if (isStillSkipped(skips.get(postId), now)) {
-        scan.skipped++
-        continue
-      }
-      const r = await fetchPostCommentsResult(postId, config.fb_page_id, pageToken, 100)
-      if (r.ok) {
-        // 读通了就把旧标记撤掉 —— 权限补上 / 帖子恢复后不该还挂着
-        if (skips.delete(postId)) skipsChanged = true
-        comments.push(...r.comments.filter(c => !c.isFromPage && new Date(c.createdAt).getTime() >= cutoff))
-        continue
-      }
-      if (r.failure.reason === 'token_invalid') {
-        // 令牌本身被拒 —— 剩下的帖子问一遍也是同一个答案，这一轮到此为止
-        tokenInvalid = r.failure.message
-        break
-      }
-      if (!isPersistableFailure(r.failure)) continue
-      scan.unreadable++
-      if (r.failure.reason === 'permission_denied' && belongsToPage(postId, config.fb_page_id)) {
-        scan.permissionDenied.push(postId)
-      }
-      skips.set(postId, mergeSkip(skips.get(postId), postId, r.failure, now))
-      skipsChanged = true
-    }
-    if (skipsChanged) await savePostSkips(supabaseAdmin, clientId, Array.from(skips.values()))
-
-    const candidates = (await filterProcessable(comments)).slice(0, config.max_replies_per_run)
-
-    const tally = { public_replies: 0, private_replies: 0, hidden: 0, needs_human: 0, failed: 0 }
-    for (const comment of candidates) {
-      const claim = await claimComment(comment, config)
-      if (!claim) continue // another run/pass owns it, or not retryable
-      const outcome = await processClaimedComment(comment, claim, config, ctxBase, pageToken)
-      tally.public_replies += outcome.publicReplied ? 1 : 0
-      tally.private_replies += outcome.dmSent ? 1 : 0
-      tally.hidden += outcome.hidden ? 1 : 0
-      tally.needs_human += outcome.needsHuman ? 1 : 0
-      tally.failed += outcome.failed ? 1 : 0
-    }
-
-    return {
-      client_id: clientId,
-      // 令牌被拒时这一轮并没有真的跑完 —— 记成 ok 就是那种「报告一切正常、
-      // 其实什么都没读到」的静默失败
-      ok: !tokenInvalid,
-      page_id: config.fb_page_id,
-      posts_scanned: postIds.size,
-      list_halvings: postStats.halvings + reelStats.halvings,
-      list_page_size: Math.min(postStats.finalLimit, reelStats.finalLimit),
-      posts_skipped: scan.skipped,
-      posts_unreadable: scan.unreadable,
-      permission_denied_count: scan.permissionDenied.length,
-      permission_denied_sample: scan.permissionDenied.slice(0, 5),
-      new_comments: candidates.length,
-      ...tally,
-      ...(tokenInvalid ? { token_invalid: tokenInvalid, error: `Meta token rejected: ${tokenInvalid}` } : {}),
-    }
+    const candidates = (await filterProcessable(scan.comments, clientId)).slice(0, config.max_replies_per_run)
+    const tally = await answerCandidates(candidates, config, ctxBase, pageToken)
+    return runResult(config, posts, scan, candidates.length, tally)
   } catch (err) {
     return { client_id: clientId, ok: false, error: err instanceof Error ? err.message : 'unknown' }
   }
 }
 
-/**
- * Is this post id one of OUR Page's objects?
- *
- * Page feed posts and ad story ids look like `<page_id>_<post_id>`; Reels and
- * videos are a bare numeric id and only ever reach us from this Page's own
- * endpoints, so they count as ours.
- */
-export function belongsToPage(postId: string, pageId: string): boolean {
-  return !postId.includes('_') || postId.startsWith(`${pageId}_`)
-}
+export interface CommentContext extends ReplyContext { clientId: string; adAccountId: string | null }
 
-interface CommentContext extends ReplyContext { clientId: string; adAccountId: string | null }
-
-async function loadClientContext(clientId: string): Promise<CommentContext> {
+export async function loadClientContext(clientId: string): Promise<CommentContext> {
   const { data } = await supabaseAdmin
     .from('clients')
     .select('name, domain, meta_ad_account_id')
@@ -263,12 +275,34 @@ async function loadClientContext(clientId: string): Promise<CommentContext> {
 interface ExistingRow { comment_id: string; reply_status: string; attempts: number }
 
 /**
+ * Of these comment ids, the ones that are public replies WE posted for this
+ * client (their id is stored as some row's public_reply_id).
+ */
+export async function ownReplyIds(clientId: string, commentIds: readonly string[]): Promise<Set<string>> {
+  const ours = new Set<string>()
+  if (commentIds.length === 0) return ours
+  const { data } = await supabaseAdmin
+    .from('social_comment_engagements')
+    .select('public_reply_id')
+    .eq('client_id', clientId)
+    .in('public_reply_id', [...commentIds])
+  for (const r of (data ?? []) as Array<{ public_reply_id: string | null }>) {
+    if (r.public_reply_id) ours.add(r.public_reply_id)
+  }
+  return ours
+}
+
+/**
  * Pre-filter: keep comments with no row, or a retryable 'failed' row
  * (attempts < MAX). Terminal / in-flight rows are excluded so we never
  * reclassify or resend them. This is only a cheap pre-pass — claimComment()
  * performs the real atomic lock.
+ *
+ * A comment that is one of our own stored replies is dropped here, whatever
+ * the mode: the "written by the Page" check upstream depends on Meta naming
+ * the author, and this does not.
  */
-async function filterProcessable(comments: PageComment[]): Promise<PageComment[]> {
+async function filterProcessable(comments: PageComment[], clientId: string): Promise<PageComment[]> {
   if (comments.length === 0) return []
   const ids = comments.map(c => c.commentId)
   const { data } = await supabaseAdmin
@@ -277,8 +311,10 @@ async function filterProcessable(comments: PageComment[]): Promise<PageComment[]
     .in('comment_id', ids)
   const byId = new Map<string, ExistingRow>()
   for (const r of (data ?? []) as ExistingRow[]) byId.set(r.comment_id, r)
+  const ours = await ownReplyIds(clientId, ids)
 
   return comments.filter(c => {
+    if (ours.has(c.commentId)) return false
     const row = byId.get(c.commentId)
     if (!row) return true
     return row.reply_status === 'failed' && (row.attempts ?? 0) < MAX_ATTEMPTS
@@ -342,7 +378,12 @@ async function claimComment(comment: PageComment, config: CommentConfig): Promis
   return updated ? { rowId: row.id, attempts: nextAttempts } : null
 }
 
-interface Outcome { publicReplied: boolean; dmSent: boolean; hidden: boolean; needsHuman: boolean; failed: boolean }
+interface Outcome {
+  publicReplied: boolean; dmSent: boolean; hidden: boolean; needsHuman: boolean; failed: boolean; drafted?: boolean
+  /** Set when an auto-answer mode handled the comment. */
+  auto?: ActiveAutoAnswerMode
+  autoDmFailed?: boolean
+}
 
 function categoryAllowed(category: CommentCategory, config: CommentConfig): boolean {
   if (category === 'praise') return config.auto_reply_praise
@@ -357,6 +398,7 @@ const GREETING_OR_FAQ: ReadonlySet<CommentIntent> = new Set([
   'faq_itinerary',
   'faq_visa',
   'faq_signup',
+  'praise',
 ])
 
 export type CommentAutoReplyBlock = 'not_greeting_or_faq' | 'routing_error'
@@ -393,6 +435,60 @@ function handoffDecision(decision: CommentDecision, block: CommentAutoReplyBlock
   return { ...decision, needsHuman: true, shouldHide: false, guardrailFlags: flags }
 }
 
+function withDraft(decision: CommentDecision, tourName: string): CommentDecision {
+  const flags = decision.guardrailFlags.filter((f) => f !== TOUR_DRAFT_FLAG && !f.startsWith(TOUR_NAME_FLAG_PREFIX))
+  return {
+    ...decision,
+    guardrailFlags: [...flags, TOUR_DRAFT_FLAG, `${TOUR_NAME_FLAG_PREFIX}${tourName}`],
+    replySource: 'catalog_draft',
+  }
+}
+
+/** Human-only intents never get a draft, whatever the classifier called the comment. */
+const NO_DRAFT_INTENTS: ReadonlySet<CommentIntent> = new Set(['price', 'complaint', 'refund', 'booking_change'])
+
+/**
+ * A reply draft grounded in the client's published tour catalog, or null.
+ * Null for every doubt: no catalog, post not about one sellable tour, price /
+ * complaint / refund / booking wording, model failure, or a draft that says
+ * more than the catalog does. Never throws and never calls a Meta write.
+ */
+async function tryTourDraft(
+  comment: PageComment,
+  ctx: ReplyContext,
+  scratch: DraftScratch,
+): Promise<{ reply: string; tourName: string } | null> {
+  try {
+    if (isTourDraftKilled()) return null
+    if (NO_DRAFT_INTENTS.has(routeComment({ category: 'question', comment_text: comment.message }).intent)) return null
+
+    scratch.facts ??= loadSocialFactSource(supabaseAdmin, scratch.clientId, scratch.today)
+    const facts = await scratch.facts
+    if (!facts.ok) return null
+
+    let postRead = scratch.posts.get(comment.postId)
+    if (!postRead) {
+      postRead = fetchPostText(comment.postId, scratch.pageToken)
+      scratch.posts.set(comment.postId, postRead)
+    }
+    const post = await postRead
+    if (!post) return null
+
+    const result = await draftTourAnswer({
+      commentText: comment.message,
+      authorFirstName: ctx.authorFirstName,
+      post,
+      tours: facts.tours,
+      aliasesByTourId: facts.aliasesByTourId,
+      today: scratch.today,
+    })
+    return result.ok ? { reply: result.reply, tourName: result.tourName } : null
+  } catch (err) {
+    console.error('[autoreply-engine] tour draft failed; leaving the comment to a person:', err instanceof Error ? err.message : 'unknown')
+    return null
+  }
+}
+
 /** Classification threw. Do not hide and do not guess a reply. */
 function classifierErrorDecision(): CommentDecision {
   return {
@@ -408,93 +504,207 @@ function classifierErrorDecision(): CommentDecision {
   }
 }
 
-/** Classify a claimed comment, act (DM-first), and finalise its row. */
+interface AutoAnswerArgs {
+  mode: ActiveAutoAnswerMode
+  comment: PageComment
+  claim: Claim
+  config: CommentConfig
+  decision: CommentDecision
+  gate: CommentAutoReplyGate
+  ctx: ReplyContext
+  scratch: DraftScratch
+}
+
+export const AUTO_ANSWER_HELD_FLAG = 'auto_answer_held'
+
+const NOTHING_SENT = { status: 'pending', hidden: false, dmSent: false, publicReplyId: null, publicText: null } as const
+
+/**
+ * The old gate would have replied, but the plan says "leave it to a person":
+ * in live the old replies are never sent, so the row waits instead.
+ */
+async function holdForPerson(a: AutoAnswerArgs): Promise<Outcome> {
+  const held = { ...a.decision, needsHuman: true, shouldHide: false, guardrailFlags: [...a.decision.guardrailFlags, AUTO_ANSWER_HELD_FLAG] }
+  await finalise(a.claim.rowId, held, NOTHING_SENT)
+  return { publicReplied: false, dmSent: false, hidden: false, needsHuman: true, failed: false }
+}
+
+/** Dry run: store the plan, send nothing. Recorded as "off" would have recorded it, so the human queue does not move. */
+async function storeDryRun(a: AutoAnswerArgs, plan: AutoAnswerPlan): Promise<Outcome> {
+  const asBefore = a.gate.send ? a.decision : handoffDecision(a.decision, a.gate.block)
+  const stored = await recordDryRun(a.claim.rowId, plan, asBefore)
+  return {
+    publicReplied: false, dmSent: false, hidden: false, failed: false,
+    needsHuman: asBefore.needsHuman, drafted: stored.storedCatalogDraft, auto: 'dry_run',
+  }
+}
+
+/**
+ * Live: send the plan. If the Page has already replied under this comment (a
+ * person got there first), nothing is sent. Only a definite "yes" stops the
+ * send here: a brand-new comment with a reply from another customer whose
+ * author Meta does not name must still be answered.
+ */
+async function sendLive(a: AutoAnswerArgs, plan: AutoAnswerPlan): Promise<Outcome> {
+  const pageId = a.config.fb_page_id
+  if (!isEmptyPlan(plan) && (await pageHasReplied(a.comment.commentId, pageId, a.scratch.pageToken)) === true) {
+    const answered = { ...a.decision, needsHuman: false, shouldHide: false, guardrailFlags: [...a.decision.guardrailFlags, PAGE_ALREADY_REPLIED_FLAG] }
+    await finalise(a.claim.rowId, answered, { ...NOTHING_SENT, status: 'skipped' })
+    return { publicReplied: false, dmSent: false, hidden: false, needsHuman: false, failed: false, auto: 'live' }
+  }
+
+  const target = { rowId: a.claim.rowId, commentId: a.comment.commentId, pageId }
+  const sent = await sendPlanned(target, plan, a.decision, a.scratch)
+  if (sent.publicReplyId || sent.dmSent) {
+    await recordFlywheel(a.comment, a.config, a.decision, { publicReplyId: sent.publicReplyId, dmSent: sent.dmSent, hidden: false })
+  }
+  return {
+    publicReplied: sent.publicReplyId !== null, dmSent: sent.dmSent, hidden: false,
+    needsHuman: sent.needsHuman, failed: sent.status === 'failed', auto: 'live', autoDmFailed: sent.dmFailed,
+  }
+}
+
+/**
+ * Auto-answer for one claimed comment: store the plan (dry run) or send it
+ * (live). A dry run never calls Meta.
+ *
+ * Null means the comment is left to a person AND the old gate would not have
+ * replied either, so the caller's handoff path records it as it always did.
+ */
+async function autoAnswerClaimed(a: AutoAnswerArgs): Promise<Outcome | null> {
+  const subject = { postId: a.comment.postId, message: a.comment.message, isReply: Boolean(a.comment.parentId) }
+  const prepared = await prepareAutoAnswer(subject, a.decision, a.ctx, {
+    allowDm: a.config.private_reply_enabled,
+    allowPublicPraise: a.config.auto_reply_praise,
+    allowPublicQuestion: a.config.auto_reply_question,
+    catalogKilled: isTourDraftKilled(),
+  }, a.scratch)
+  if (prepared.kind === 'handoff') return a.gate.send ? holdForPerson(a) : null
+  return a.mode === 'dry_run' ? storeDryRun(a, prepared.plan) : sendLive(a, prepared.plan)
+}
+
+/** Classify the comment. If the classifier throws: nothing is hidden or sent, the row waits for a person, null. */
+async function classifyOrQueue(comment: PageComment, claim: Claim, ctx: ReplyContext): Promise<CommentDecision | null> {
+  try {
+    return await classifyComment(comment.message, ctx, seedFrom(comment.commentId))
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'unknown'
+    console.error('[autoreply-engine] classifyComment failed; not hiding or sending:', message)
+    await finalise(claim.rowId, classifierErrorDecision(), NOTHING_SENT)
+    return null
+  }
+}
+
+/** Spam the classifier marked for hiding. Same path as before the reply gate. */
+async function hideSpam(
+  comment: PageComment,
+  claim: Claim,
+  config: CommentConfig,
+  decision: CommentDecision,
+  pageToken: string,
+): Promise<Outcome> {
+  const hidden = config.auto_hide_spam ? await hideComment(comment.commentId, pageToken) : false
+  await finalise(claim.rowId, decision, {
+    status: hidden ? 'hidden' : 'skipped', hidden, dmSent: false, publicReplyId: null, publicText: null,
+  })
+  return { publicReplied: false, dmSent: false, hidden, needsHuman: false, failed: false }
+}
+
+/**
+ * Not a greeting, FAQ or genuine praise (or routing failed): nothing is sent,
+ * the row joins the needs_human queue. A question may still get a
+ * catalog-grounded DRAFT, which sits on the row for a person to send.
+ */
+async function handOff(
+  comment: PageComment,
+  claim: Claim,
+  decision: CommentDecision,
+  block: CommentAutoReplyBlock,
+  ctx: ReplyContext,
+  scratch: DraftScratch,
+): Promise<Outcome> {
+  const handoff = handoffDecision(decision, block)
+  const draft = block === 'not_greeting_or_faq' && decision.category === 'question'
+    ? await tryTourDraft(comment, ctx, scratch)
+    : null
+  await finalise(claim.rowId, draft ? withDraft(handoff, draft.tourName) : handoff, {
+    ...NOTHING_SENT, publicText: draft ? draft.reply : null,
+  })
+  return { publicReplied: false, dmSent: false, hidden: false, needsHuman: true, failed: false, drafted: draft !== null }
+}
+
+/**
+ * The reply "off" has always sent: the public reply in its "no DM" wording,
+ * and no private message. This is deliberate. The private-reply call that used
+ * to sit here never delivered anything (wrong Graph edge), so this is what
+ * every customer has seen so far, and a client whose switch is off must see no
+ * change when the transport is fixed. Private messages are sent by live only.
+ */
+async function replyAsOff(
+  comment: PageComment,
+  claim: Claim,
+  config: CommentConfig,
+  decision: CommentDecision,
+  pageToken: string,
+): Promise<Outcome> {
+  // Category disabled → record classification, take no send action.
+  if (!categoryAllowed(decision.category, config)) {
+    await finalise(claim.rowId, decision, { ...NOTHING_SENT, status: decision.needsHuman ? 'pending' : 'skipped' })
+    return { publicReplied: false, dmSent: false, hidden: false, needsHuman: decision.needsHuman, failed: false }
+  }
+
+  const publicText = decision.publicReply
+  const publicReplyId = publicText ? await replyToComment(comment.commentId, publicText, pageToken) : null
+  const publicFailed = Boolean(publicText) && publicReplyId === null
+  const status = publicReplyId ? 'replied'
+    : publicFailed ? 'failed'
+    : decision.needsHuman ? 'pending'
+    : 'skipped'
+
+  await finalise(claim.rowId, decision, {
+    status, hidden: false, dmSent: false, publicReplyId,
+    publicText: publicReplyId ? publicText : null,
+    error: publicFailed ? 'replyToComment returned null (check pages_manage_engagement scope / rate limit)' : undefined,
+  })
+  if (publicReplyId) await recordFlywheel(comment, config, decision, { publicReplyId, dmSent: false, hidden: false })
+
+  return { publicReplied: publicReplyId !== null, dmSent: false, hidden: false, needsHuman: decision.needsHuman, failed: status === 'failed' }
+}
+
+/** Classify a claimed comment, act, and finalise its row. */
 async function processClaimedComment(
   comment: PageComment,
   claim: Claim,
   config: CommentConfig,
   ctxBase: CommentContext,
   pageToken: string,
+  scratch: DraftScratch,
 ): Promise<Outcome> {
   const ctx: ReplyContext = {
     clientName: ctxBase.clientName,
     siteUrl: ctxBase.siteUrl,
     authorFirstName: firstName(comment.fromName),
   }
-  let decision: CommentDecision
-  try {
-    decision = await classifyComment(comment.message, ctx, seedFrom(comment.commentId))
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'unknown'
-    console.error('[autoreply-engine] classifyComment failed; not hiding or sending:', message)
-    await finalise(claim.rowId, classifierErrorDecision(), {
-      status: 'pending', hidden: false, dmSent: false, publicReplyId: null, publicText: null,
-    })
-    return { publicReplied: false, dmSent: false, hidden: false, needsHuman: true, failed: false }
-  }
+  const decision = await classifyOrQueue(comment, claim, ctx)
+  if (!decision) return { publicReplied: false, dmSent: false, hidden: false, needsHuman: true, failed: false }
+  if (decision.shouldHide) return hideSpam(comment, claim, config, decision, pageToken)
 
-  // Spam the classifier marked for hiding. Same path as before the reply gate.
-  if (decision.shouldHide) {
-    const hidden = config.auto_hide_spam ? await hideComment(comment.commentId, pageToken) : false
-    await finalise(claim.rowId, decision, {
-      status: hidden ? 'hidden' : 'skipped', hidden, dmSent: false, publicReplyId: null, publicText: null,
-    })
-    return { publicReplied: false, dmSent: false, hidden, needsHuman: false, failed: false }
-  }
-
-  // Greeting/FAQ only. Praise, price, complaint, refund, unknown, and routing
-  // errors are not replied to or DM'd — they join the existing needs_human queue.
+  // Greeting, FAQ or genuine praise only. Price, complaint, refund, unknown, and
+  // routing errors are not replied to or DM'd — they join the needs_human queue.
   const gate = assessCommentAutoReply(comment.message, decision.category)
-  if (!gate.send) {
-    await finalise(claim.rowId, handoffDecision(decision, gate.block), {
-      status: 'pending', hidden: false, dmSent: false, publicReplyId: null, publicText: null,
-    })
-    return { publicReplied: false, dmSent: false, hidden: false, needsHuman: true, failed: false }
+
+  // Live plans every remaining comment. A dry run plans only what "off" would
+  // leave to a person: whatever "off" already replies to keeps being replied to,
+  // exactly as in "off". Null from the planner means "leave it to a person",
+  // which is the handoff path below, unchanged.
+  const autoMode = effectiveAutoAnswerMode(config.auto_answer_mode)
+  if (autoMode === 'live' || (autoMode === 'dry_run' && !gate.send)) {
+    const auto = await autoAnswerClaimed({ mode: autoMode, comment, claim, config, decision, gate, ctx, scratch })
+    if (auto) return auto
   }
 
-  // Category disabled → record classification, take no send action.
-  if (!categoryAllowed(decision.category, config)) {
-    await finalise(claim.rowId, decision, {
-      status: decision.needsHuman ? 'pending' : 'skipped', hidden: false, dmSent: false, publicReplyId: null, publicText: null,
-    })
-    return { publicReplied: false, dmSent: false, hidden: false, needsHuman: decision.needsHuman, failed: false }
-  }
-
-  // DM-first, so the public "we've messaged you" wording is only used if it landed.
-  let dmSent = false
-  if (decision.privateReply && config.private_reply_enabled) {
-    dmSent = await sendPrivateReply(comment.commentId, decision.privateReply, pageToken)
-  }
-  const publicText = (dmSent && decision.publicReplyAfterDm) ? decision.publicReplyAfterDm : decision.publicReply
-
-  let publicReplyId: string | null = null
-  let publicFailed = false
-  if (publicText) {
-    publicReplyId = await replyToComment(comment.commentId, publicText, pageToken)
-    publicFailed = publicReplyId === null
-  }
-
-  const status = publicReplyId ? 'replied'
-    : dmSent ? 'dm_sent'
-    : publicFailed ? 'failed'
-    : decision.needsHuman ? 'pending'
-    : 'skipped'
-
-  await finalise(claim.rowId, decision, {
-    status, hidden: false, dmSent, publicReplyId,
-    publicText: publicReplyId ? publicText : null,
-    error: publicFailed ? 'replyToComment returned null (check pages_manage_engagement scope / rate limit)' : undefined,
-  })
-
-  if (publicReplyId || dmSent) await recordFlywheel(comment, config, decision, { publicReplyId, dmSent, hidden: false })
-
-  return {
-    publicReplied: publicReplyId !== null,
-    dmSent,
-    hidden: false,
-    needsHuman: decision.needsHuman,
-    failed: status === 'failed',
-  }
+  if (!gate.send) return handOff(comment, claim, decision, gate.block, ctx, scratch)
+  return replyAsOff(comment, claim, config, decision, pageToken)
 }
 
 interface FinaliseResult {
@@ -529,10 +739,10 @@ async function finalise(rowId: string, decision: CommentDecision, r: FinaliseRes
   if (error) console.error('[autoreply-engine] finalise update failed:', error.message)
 }
 
-async function recordFlywheel(
-  comment: PageComment,
-  config: CommentConfig,
-  decision: CommentDecision,
+export async function recordFlywheel(
+  comment: Pick<PageComment, 'commentId'>,
+  config: Pick<CommentConfig, 'client_id'>,
+  decision: Pick<CommentDecision, 'category'>,
   result: { publicReplyId: string | null; dmSent: boolean; hidden: boolean },
 ): Promise<void> {
   await supabaseAdmin.from('flywheel_actions').insert({
@@ -550,14 +760,14 @@ async function recordFlywheel(
   }).then(() => {}, () => { /* non-fatal */ })
 }
 
-function firstName(fullName: string | null): string | undefined {
+export function firstName(fullName: string | null): string | undefined {
   if (!fullName) return undefined
   const first = fullName.trim().split(/\s+/)[0]
   return first || undefined
 }
 
 /** Deterministic small seed from a comment id, to rotate praise fallback templates. */
-function seedFrom(commentId: string): number {
+export function seedFrom(commentId: string): number {
   let h = 0
   for (let i = 0; i < commentId.length; i++) h = (h + commentId.charCodeAt(i)) % 997
   return h

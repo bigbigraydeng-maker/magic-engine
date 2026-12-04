@@ -21,6 +21,7 @@ export type Segment =
   | 'replied'          // 客户回了，还没人接话
   | 'callback_due'     // 约好的时间到了
   | 'new_untouched'    // 进线了，没人联系过
+  | 'reading_site'     // 近 7 天从我们邮件进官网，看了 2 个以上团页面或又回来看手册，之后没人跟
   | 'clicked_link'     // 点开了我们邮件里的某个链接，之后没人跟
   | 'handoff_sop'      // 联系不上超过 3 天，交给自动跟进
   | 'retry_channel'    // 打过一次没人接
@@ -32,8 +33,9 @@ export type Segment =
 import { resolveTravelDate, isDueToWake } from './travel-date'
 import { detectReturningLead, returningReason, type ReturningLead } from './returning-lead'
 // 「别再联系」的判据全仓只有一份 —— 这里要的是「什么时候被人推翻过」。
-import { withoutClearedDnc } from './dnc'
+import { withoutClearedDnc, saidDoNotCall } from './dnc'
 import { isVoicemailOrSilentCall } from './customer-spoke'
+import { SOURCE as SITE_CALLBACK_SOURCE } from './site-actions/source'
 
 export type Temperature = 'hot' | 'warm' | 'cold' | 'off'
 
@@ -72,6 +74,13 @@ export const SEGMENT_ACTION_META: Record<Segment, SegmentActionMeta> = {
   new_untouched: {
     label: '新客人，还没打过',
     howTo: '刚留下资料，人还热着。越早打通越容易成 —— 先打里面最新的。',
+    batch: 'call_one_by_one',
+  },
+  reading_site: {
+    // 开场白不提他看了哪个团（在线手册设计 §5：客人会觉得被盯着）。员工心里知道就行 ——
+    // 卡片下面那行原因写着他看了哪几个团。
+    label: '正在看手册',
+    howTo: '这几天他自己在官网翻我们的手册和团页面，之后没人联系过他。今天打给他，开口说「想跟您聊聊 2027 年的团，您有没有比较中意的？」—— 别说「看到您在看某某团」。',
     batch: 'call_one_by_one',
   },
   clicked_link: {
@@ -262,6 +271,40 @@ export interface ContactLike {
   hasPhone?: boolean
   hasEmail?: boolean
   hasMessenger?: boolean
+  /**
+   * 近 7 天他从我们邮件里的链接进了客户官网之后看了什么（真人点击，扫描器不算）。
+   * 读路径算好传进来（link-tracking/site-reading-prod）；不传 = 没有这个信息，规则 3.5 不触发。
+   */
+  siteReading?: SiteReading | null
+}
+
+/** 近 7 天在官网看了什么。`tours` 是看过的团名（去重），`brochureVisits` 是隔开半天以上算一次的手册访问次数。 */
+export interface SiteReading {
+  tours: string[]
+  brochureVisits: number
+  lastAt: string
+  /**
+   * His latest human click / page view on a link in a mail WE sent (CRM mailbox, not Mailchimp), up to 60 days back.
+   * Counts as "he clicked our link" for the clicked-link group, same as a Mailchimp click (PM 11-27: guests who opened
+   * the 2027 catalogue we sent were never put back on the staff list).
+   */
+  lastClickAt?: string
+}
+
+/** 「正在看手册」的门槛：看了 2 个以上团页面，或者隔了半天以上又回来看手册。 */
+export function isReadingSite(r: SiteReading | null | undefined): r is SiteReading {
+  return !!r && (r.tours.length >= 2 || r.brochureVisits >= 2)
+}
+
+/** 卡片下面那行：只给员工看，说清他看了什么（团名最多列 3 个）。 */
+export function siteReadingReason(r: SiteReading): string {
+  const parts: string[] = []
+  if (r.tours.length > 0) {
+    const shown = r.tours.slice(0, 3).join('、')
+    parts.push(r.tours.length > 3 ? `看了 ${shown} 等 ${r.tours.length} 个团` : `看了 ${shown}`)
+  }
+  if (r.brochureVisits >= 2) parts.push(`${r.brochureVisits} 次回来翻手册`)
+  return `这几天在官网${parts.join('，')}，之后没人联系过他`
 }
 
 export interface SegmentResult {
@@ -305,6 +348,14 @@ export interface SegmentResult {
    */
   phoneUnusable?: boolean
   /**
+   * 客人说过「不要电话」（触点 `outcome='do_not_call'`，没被 `dnc_cleared` 推翻）。
+   *
+   * **跟 `phoneUnusable` 是两件事**：那个的下游按「号码是坏的」解读（号码划线、
+   * 「问他要新号」、「（打不通）」）。这里号码是好的，只是客人不让打 —— 只关电话，
+   * 邮件 / Messenger / WhatsApp 照常。全面拒绝（别再联系）不靠这个字段，那种人直接 excluded。
+   */
+  doNotCall: boolean
+  /**
    * 这一段**本来**想用哪个渠道 —— 还没按「他能不能被联系到」降级之前的那个。
    *
    * `dayRow` 的冻结合并要用它：号码今天修好了要把电话放回来，如果拿
@@ -326,6 +377,8 @@ export interface SegmentResult {
 export const SEGMENT_META: Record<Segment, { temperature: Temperature; priority: number }> = {
   replied:            { temperature: 'hot',  priority: 1 },
   callback_due:       { temperature: 'hot',  priority: 2 },
+  // 他这几天自己在翻手册 —— 比两周前点过一次链接强得多，排在「回话了 / 该回电」之后、新客人之前。
+  reading_site:       { temperature: 'hot',  priority: 3 },
   new_untouched:      { temperature: 'warm', priority: 4 },
   // 点过我们邮件里的链接 —— 比「打过没人接」强得多的再打理由:他自己刚看过。
   // 排在新客人之后:今天刚进线的人比两周前点过链接的更烫。
@@ -649,6 +702,45 @@ export const TOURISM_PLAYBOOK: IndustryPlaybook = {
   clickWindowMs: 60 * 86_400_000,
 }
 
+/** 员工笔记紧跟着一通没打通的电话（这么多时间之内）= 在记那通没打通的电话，不算已经联系上。 */
+const NOTE_AFTER_FAILED_CALL_MS = 10 * 60_000
+
+/**
+ * 现在还欠着的那个回电约定；没有就是 null。
+ *
+ *  · 取「最近的一条」而不是最早的 —— 同一个人可能被改约过几次，该按最后一次约定打。
+ *  · 丢掉早于 14 天的 —— 那种约定几乎必然是留言解析漏了年份（CTS 线上出现过「1118 天前」）。
+ *  · 约定时间之后员工已经在电话上联系上他（打通的电话或笔记，不是没打通 / 「没人接」；发邮件不算回了电）= 这个约定做完了
+ *    （CTS 2026-11-30 Tessa：到点后记了「一听是 CTS 就挂」，第二周还显示该回电）。
+ *  · 约定记下之后员工又记了「这次不去」= 约定作废（CTS 2026-11-30 Lisa）。
+ */
+export function openDueCallback(tps: TouchpointLike[], nowMs: number): string | null {
+  const failedCalls = tps.filter((t) => t.channel === 'phone' && t.unansweredCall).map((t) => ts(t.occurredAt))
+  const describesFailedCall = (t: TouchpointLike): boolean =>
+    t.source === 'me_manual' && failedCalls.some((c) => c <= ts(t.occurredAt) && ts(t.occurredAt) - c <= NOTE_AFTER_FAILED_CALL_MS)
+  const contactedAt = Math.max(
+    0,
+    ...tps
+      .filter(
+        (t) =>
+          t.channel === 'phone' && t.direction === 'outbound' && !t.engagement && !t.automated && !t.action && !t.unansweredCall &&
+          t.outcome !== 'no_answer' && !describesFailedCall(t),
+      )
+      .map((t) => ts(t.occurredAt)),
+  )
+  const declinedAt = Math.max(0, ...tps.filter((t) => t.outcome === 'not_interested_now').map((t) => ts(t.occurredAt)))
+  return (
+    tps
+      .filter((t) => {
+        if (!t.callbackAt) return false
+        const at = ts(t.callbackAt)
+        return at <= nowMs && nowMs - at <= STALE_CALLBACK_MS && contactedAt < at && declinedAt <= ts(t.occurredAt)
+      })
+      .map((t) => t.callbackAt as string)
+      .sort((a, b) => ts(b) - ts(a))[0] ?? null
+  )
+}
+
 /**
  * 一个人属于哪一段。
  *
@@ -697,6 +789,7 @@ export function segmentContact(
   const lastClick = Math.max(
     0,
     ...tps.filter((t) => t.engagement === 'click').map((t) => ts(t.occurredAt)),
+    ts(contact.siteReading?.lastClickAt),
   )
   const clickPending =
     lastClick > 0 && nowMs - lastClick <= CLICK_WINDOW_MS && lastOutbound < lastClick
@@ -735,7 +828,10 @@ export function segmentContact(
     contact.hasEmail !== undefined ||
     contact.hasMessenger !== undefined
   const phoneIsDead = phoneLineIsDead(tps)
-  const reach = phoneIsDead && reachKnown ? { ...contact, hasPhone: false } : contact
+  // 「只别打电话」：号码是好的，但客人不让打 —— 跟坏号一样只关掉电话这一路。
+  // 从触点自己算（同 `phoneLineIsDead`），不靠调用方传进来。
+  const doNotCall = saidDoNotCall(tps)
+  const reach = (phoneIsDead || doNotCall) && reachKnown ? { ...contact, hasPhone: false } : contact
 
   const make = (segment: Segment, reason: string, ch: SegmentResult['suggestedChannel'], dueAt: string | null = null) => ({
     segment,
@@ -745,6 +841,7 @@ export function segmentContact(
     wantedChannel: ch,
     // 只有「库里有号码但打不通」才算 —— 压根没号码的人不该说成「号打不通」。
     phoneUnusable: phoneIsDead && contact.hasPhone === true,
+    doNotCall,
     dueAt,
     lastTouchAt,
   })
@@ -797,6 +894,21 @@ export function segmentContact(
   if (phoneIsDead && reachKnown && contact.hasEmail !== true && contact.hasMessenger !== true) {
     return make('excluded', '号码不通，又没有邮箱和 Messenger —— 补个联系方式才能继续跟', 'none')
   }
+  if (doNotCall && reachKnown && contact.hasEmail !== true && contact.hasMessenger !== true) {
+    return make('excluded', '只别打电话，又没有邮箱和 Messenger —— 补个联系方式才能继续跟', 'none')
+  }
+
+  // 2a) 客人在官网上自己约了回电时间（site-actions/callback-request）：排最前，理由和到点时间按他选的来。
+  //     否则名单当天写「客户来消息了」，员工今天就打，而客人约的是下周三晚上（子牙复审 2026-11-17 P1-1）；
+  //     也不要求我们先联系过——只收过系统自动发的目录的客人，约了回电同样该排最前（魏征复审 P1-3）。
+  if (lastInbound > lastOutbound) {
+    const asked = messages.find((t) => t.direction === 'inbound' && ts(t.occurredAt) === lastInbound && t.source === SITE_CALLBACK_SOURCE && t.callbackAt)
+    if (asked?.callbackAt) {
+      return { ...make('replied', '客人在官网自己约了回电时间，按他选的时间打', 'phone', asked.callbackAt), priority: 0.5 }
+    }
+  }
+
+  const dueCallback = openDueCallback(tps, nowMs)
 
   // 2) 客户回了话，还没人接。三个条件缺一不可：
   //    · 我们确实先联系过（lastOutbound > 0）—— 否则从没人碰过的新 lead
@@ -810,28 +922,24 @@ export function segmentContact(
     if (returning) {
       return { ...make('replied', returningReason(returning, now), 'phone'), priority: 0.5, returning }
     }
+    // 他身上还挂着一个到点没打通的回电约定（约定时间在他这次来消息之后）：说出来，别让约定被盖掉
+    // （CTS 2026-11-30 Beverly：周五晚回拨过一次，周日约好的回电从名单上看不见了）。
+    if (dueCallback && ts(dueCallback) > lastInbound) {
+      return { ...make('replied', '约好的回电还没打通，约好之前客人又来过消息', 'phone', dueCallback), priority: 0.5 }
+    }
     return make('replied', `客户来消息了，已经等了 ${humanGap(nowMs - lastInbound)}`, 'phone')
   }
 
-  // 3) 约好的时间到了
-  //
-  // 两处都要防：
-  //  · 取「最近的一条」而不是最早的 —— 同一个人可能被改约过几次，
-  //    该按最后一次约定打，而不是翻出半年前那次。
-  //  · 丢掉早于 14 天的 —— 那种约定几乎必然是留言解析漏了年份。
-  //    CTS 线上 23 条 callback_at 全部落在 30 天以前，最早 2023-07-07，
-  //    名单上显示成「该回电了 · 1118 天前」。入库侧已经拦了，这里再拦一次，
-  //    让存量坏数据不必等清洗就先不出现在名单上。
-  const dueCallback = tps
-    .map((t) => t.callbackAt)
-    .filter((c): c is string => {
-      if (!c) return false
-      const at = ts(c)
-      return at <= nowMs && nowMs - at <= STALE_CALLBACK_MS
-    })
-    .sort((a, b) => ts(b) - ts(a))[0]
+  // 3) 约好的时间到了（判据见 openDueCallback）
   if (dueCallback) {
     return make('callback_due', '之前约好这个时间回电', 'phone', dueCallback)
+  }
+
+  // 3.5) 这几天他自己在官网翻我们的手册 / 团页面，之后没有真人联系过他。
+  //      排在「以后才走」之前：跟点链接一样，一句几周前说的话抵不过他现在正在看。
+  const reading = contact.siteReading
+  if (isReadingSite(reading) && lastOutbound < ts(reading.lastAt)) {
+    return make('reading_site', siteReadingReason(reading), 'phone')
   }
 
   // 4) 客户说过「要等到什么时候再联系」（旅游剧本 = 出行时间）。
@@ -1043,7 +1151,7 @@ export function segmentCounts(
 ): Record<Segment, number> {
   const out: Record<Segment, number> = {
     replied: 0, callback_due: 0, new_untouched: 0, handoff_sop: 0,
-    clicked_link: 0, retry_channel: 0, stale_conversation: 0,
+    reading_site: 0, clicked_link: 0, retry_channel: 0, stale_conversation: 0,
     nurture_future: 0, excluded: 0, not_enquiry_suspect: 0,
   }
   for (const c of contacts) out[segmentContact(c, now, playbook).segment]++

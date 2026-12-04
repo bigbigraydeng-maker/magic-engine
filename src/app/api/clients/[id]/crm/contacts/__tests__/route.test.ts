@@ -10,7 +10,7 @@
  * 按调用顺序吐罐头行。不需要真的实现 PostgREST。
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
 vi.mock('@/lib/auth/client-access', () => ({
@@ -101,6 +101,11 @@ let rpcCalls: Array<Record<string, unknown>> = []
 /** `clients.leads_config` 的假返回（view=priority 用它认「自己人」邮箱域名）。 */
 let clientsLeadsConfig: unknown = null
 let identityRows: Row[] = []
+/** `contact_stage_events` / `client_pipeline_stages` 的假返回；个别测试按需改。 */
+let stageEventRows: Row[] = []
+let stageRowsOverride: Row[] | null = null
+/** `ad_strategy_configs` 的假返回（合格客人阶段）；默认没设。 */
+let qualifiedConfig: { data: unknown; error: { message: string } | null } = { data: null, error: null }
 
 /**
  * 假 builder。链式方法都返回自己，`then` 让它可 await。
@@ -140,8 +145,14 @@ function fakeDb(table: string) {
       rec.range = [from, to]
       return builder
     },
+    gte: () => builder,
+    limit: () => builder,
     maybeSingle: () =>
-      Promise.resolve(table === 'clients' ? { data: { leads_config: clientsLeadsConfig }, error: null } : { data: null, error: null }),
+      Promise.resolve(
+        table === 'clients' ? { data: { leads_config: clientsLeadsConfig }, error: null }
+          : table === 'ad_strategy_configs' ? qualifiedConfig
+            : { data: null, error: null },
+      ),
     then: (resolve: (v: unknown) => unknown) => {
       if (table === 'contacts') {
         // count 查询（head）只回 count；取页查询回行。
@@ -153,7 +164,8 @@ function fakeDb(table: string) {
           : CONTACTS
         return resolve({ data, count: null, error: null })
       }
-      if (table === 'client_pipeline_stages') return resolve({ data: STAGES, error: null })
+      if (table === 'client_pipeline_stages') return resolve({ data: stageRowsOverride ?? STAGES, error: null })
+      if (table === 'contact_stage_events') return resolve({ data: stageEventRows, error: null })
       if (table === 'contact_identities') return resolve({ data: identityRows, error: null })
       if (table === 'contact_touchpoints') {
         // 排序用的「最新触点」扫描没有 .in('contact_id', …)；取页用的有。
@@ -169,6 +181,21 @@ function fakeDb(table: string) {
   return builder
 }
 
+/** 把某张表的读取卡住不返回，用来看别的查询是不是已经发出。返回放行函数。 */
+function holdTable(held: string): () => void {
+  let release!: () => void
+  const ready = new Promise<void>((resolve) => { release = resolve })
+  ;(supabaseAdmin.from as ReturnType<typeof vi.fn>).mockImplementation((table: string) => {
+    const builder = fakeDb(table)
+    if (table === held) {
+      const then = builder.then as (resolve: (v: unknown) => unknown) => unknown
+      builder.then = (resolve: (v: unknown) => unknown) => ready.then(() => then(resolve))
+    }
+    return builder
+  })
+  return release
+}
+
 async function get(clientId: string, qs = '') {
   const req = new NextRequest(`http://localhost/api/clients/${clientId}/crm/contacts${qs}`)
   const res = await GET(req, { params: { id: clientId } })
@@ -177,6 +204,8 @@ async function get(clientId: string, qs = '') {
 
 beforeEach(() => {
   identityRows = []
+  stageEventRows = []
+  stageRowsOverride = null
   resetBriefCacheForTests()
   recorded = []
   scanRows = null
@@ -216,6 +245,22 @@ describe('GET contacts — 分页形状', () => {
     expect(body).toHaveProperty('columns')
     expect(body).not.toHaveProperty('totalContacts')
     expect(body).not.toHaveProperty('contacts')
+  })
+
+  it('「AI 跟进中」镜像列有值 → 分页行带 aiTakeover: true（全部客人名单小标）', async () => {
+    const original = CONTACTS[0].ai_takeover_since
+    CONTACTS[0].ai_takeover_since = '2026-11-10T01:59:33.874Z'
+    try {
+      const { body } = await get('client-a', '?page=1&perPage=100')
+      const items = body.items as Array<{ contactId: string; aiTakeover?: boolean }>
+      expect(items.find((r) => r.contactId === 'a1')?.aiTakeover).toBe(true)
+      expect(items.filter((r) => r.contactId !== 'a1').every((r) => r.aiTakeover === false)).toBe(true)
+      const cols = recorded.filter((r) => r.table === 'contacts').map((r) => r.columns ?? '')
+      expect(cols.some((c) => c.includes('ai_takeover_since'))).toBe(true)
+    } finally {
+      if (original === undefined) delete CONTACTS[0].ai_takeover_since
+      else CONTACTS[0].ai_takeover_since = original
+    }
   })
 
   it('阶段营销动作无效时与阶段接口一样回退到 suppress', async () => {
@@ -344,6 +389,21 @@ describe('GET contacts — 分页形状', () => {
       expect(recorded.filter((r) => r.table === 'contact_touchpoints' && r.ins.some(([c]) => c === 'contact_id'))).toHaveLength(1)
     })
 
+    it('这一页还在读时，「谁在看官网」已经发出查询（不排在最后）', async () => {
+      rpcRows = [{ id: 'a1', total: 3 }]
+      const release = holdTable('contacts')
+      const request = get('client-a', '?page=1&perPage=100')
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        const clicks = recorded.find((r) => r.table === 'crm_email_link_clicks')
+        expect(clicks?.eqs).toContainEqual(['client_id', 'client-a'])
+      } finally {
+        release()
+      }
+      expect((await request).status).toBe(200)
+      expect(recorded.filter((r) => r.table === 'crm_email_link_clicks')).toHaveLength(1)
+    })
+
     it('函数还没装上（报错）→ 退回老路径，页面照样 200 且按触点排序', async () => {
       rpcRows = null
       scanRows = [{ contact_id: 'a1', occurred_at: '2026-10-14T01:00:00.000Z' }]
@@ -457,35 +517,68 @@ describe('GET contacts — 筛选落到 SQL', () => {
   })
 })
 
+describe('GET contacts — view=priority 顶上「已报价的客人」那一行', () => {
+  const QUALIFIED = { data: { qualified_stage_keys: ['quoted', 'gone_stage'] }, error: null }
+  afterEach(() => { qualifiedConfig = { data: null, error: null } })
+
+  it('没筛选时带上数字和可筛的阶段（只留阶段表里有的），按本客户读', async () => {
+    qualifiedConfig = QUALIFIED
+    const { body } = await get('cts', '?view=priority')
+    expect(body.qualified).toMatchObject({ stageKeys: ['quoted'] })
+    const read = recorded.find((r) => r.table === 'ad_strategy_configs')
+    expect(read?.eqs).toContainEqual(['client_id', 'cts'])
+  })
+
+  it('筛了阶段或在搜索：不带这个字段（数字只算得出一部分）', async () => {
+    qualifiedConfig = QUALIFIED
+    expect('qualified' in (await get('cts', '?view=priority&stage=quoted')).body).toBe(false)
+    expect('qualified' in (await get('cts', '?view=priority&q=stan')).body).toBe(false)
+  })
+
+  it('客户没设合格阶段、设的不是数组、或读失败：字段是 null，名单照常出', async () => {
+    for (const cfg of [{ data: null, error: null }, { data: { qualified_stage_keys: 'quoted' }, error: null }, { data: null, error: { message: 'down' } }]) {
+      qualifiedConfig = cfg
+      const { status, body } = await get('cts', '?view=priority')
+      expect(status).toBe(200)
+      expect(body.qualified).toBeNull()
+      expect(Array.isArray(body.sections)).toBe(true)
+    }
+  })
+})
+
 describe('GET contacts — view=priority（WP3 R5 接线）', () => {
-  it('数据库批次函数可用时，使用同客户的完整触点且不再发分页触点请求', async () => {
-    ;(supabaseAdmin.rpc as ReturnType<typeof vi.fn>).mockImplementation(async (name: string, args: Record<string, unknown>) => {
-      expect(name).toBe('crm_priority_touchpoint_batch')
-      expect(args).toEqual({ p_client_id: 'cts', p_offset: 0 })
-      return { data: STALE_TOUCHES.map(({ summary: _summary, ...touch }) => ({ ...touch, created_at: touch.occurred_at })), error: null }
-    })
+  it('整批触点按本客户读取、排序稳定，且不再调用数据库批次函数', async () => {
     const { status, body } = await get('cts', '?view=priority&open=hot,cold')
     expect(status).toBe(200)
     const rows = (body.sections as Array<{ items: Array<{ contactId: string }> | null }>).flatMap((s) => s.items ?? [])
     expect(rows.some((row) => row.contactId === 'a3')).toBe(true)
-    expect(recorded.some((r) => r.table === 'contact_touchpoints')).toBe(false)
+    // 2026-11-15 线上实测批次函数没有更快，已不再调用（见 priority-touchpoints.ts）。
+    const rpcNames = (supabaseAdmin.rpc as ReturnType<typeof vi.fn>).mock.calls.map(([name]) => name)
+    expect(rpcNames).not.toContain('crm_priority_touchpoint_batch')
+    const scans = recorded.filter((r) => r.table === 'contact_touchpoints' && r.ins.length === 0)
+    expect(scans.length).toBeGreaterThan(0)
+    for (const scan of scans) {
+      expect(scan.eqs).toContainEqual(['client_id', 'cts'])
+      expect(scan.orders.map(([col]) => col)).toEqual(['occurred_at', 'id'])
+      expect(scan.columns).toContain('created_at')
+    }
   })
 
-  it('批次读取保留补记时间，最近手记按创建时间显示', async () => {
+  it('整批读取保留补记时间，最近手记按创建时间显示', async () => {
     const createdAt = new Date().toISOString()
-    ;(supabaseAdmin.rpc as ReturnType<typeof vi.fn>).mockResolvedValue({ data: [{
+    scanRows = [{
       id: 'backdated-note', contact_id: 'a2', channel: 'phone', direction: 'outbound',
       occurred_at: '2020-01-01T00:00:00Z', created_at: createdAt,
       raw: 'Recent entry', metadata: {}, source: 'me_manual',
-    }], error: null })
+    }]
     const { body } = await get('cts', '?view=priority')
     expect(body.recentNotes).toEqual(expect.arrayContaining([expect.objectContaining({ contactId: 'a2', at: createdAt })]))
-    // PR #3427 起，最近手记会按触点 id 单独读一次自己的摘要（批次函数不带 summary）。
-    // 允许的只有这一条：按 id 精确取、限定本客户；不许再出现整表扫描式的触点查询。
+    // 最近手记按触点 id 单独读一次自己的摘要（整批读取不带 summary）；其余触点查询只能是本客户的整批读取。
     const touchQueries = recorded.filter((r) => r.table === 'contact_touchpoints')
-    expect(touchQueries).toHaveLength(1)
-    expect(touchQueries[0].ins.map(([col]) => col)).toEqual(['id'])
-    expect(touchQueries[0].eqs).toContainEqual(['client_id', 'cts'])
+    const byId = touchQueries.filter((r) => r.ins.length > 0)
+    expect(byId).toHaveLength(1)
+    expect(byId[0].ins.map(([col]) => col)).toEqual(['id'])
+    for (const q of touchQueries) expect(q.eqs).toContainEqual(['client_id', 'cts'])
   })
 
   it('按电话搜索时兼容本地格式，并将触点查询限制到命中的联系人', async () => {
@@ -549,6 +642,38 @@ describe('GET contacts — view=priority（WP3 R5 接线）', () => {
       expect(timing).toContain(`${step};dur=`)
     }
     expect(timing).not.toMatch(/cts|@/)
+  })
+
+  it('整批触点还没读完时，「谁在看官网」和今天的阶段变更已经发出查询（不排在名单后面）', async () => {
+    const release = holdTable('contact_touchpoints')
+    const request = get('cts', '?view=priority')
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      const clicks = recorded.find((r) => r.table === 'crm_email_link_clicks')
+      expect(clicks?.eqs).toContainEqual(['client_id', 'cts'])
+      const events = recorded.find((r) => r.table === 'contact_stage_events')
+      expect(events?.eqs).toContainEqual(['client_id', 'cts'])
+    } finally {
+      release()
+    }
+    expect((await request).status).toBe(200)
+    // 提前发出不等于多读一次。
+    for (const table of ['crm_email_link_clicks', 'contact_stage_events', 'client_pipeline_stages']) {
+      expect(recorded.filter((r) => r.table === table)).toHaveLength(1)
+    }
+    expect(recorded.filter((r) => r.table === 'clients' && r.columns === 'leads_config, country')).toHaveLength(1)
+  })
+
+  it('今天才被推进到「不再联系」阶段的人留在原位（提前读阶段变更不改结果）', async () => {
+    stageRowsOverride = [{ stage_key: 'quoted', label: '已付定金', marketing_action: 'suppress', is_terminal: false }]
+    const hotIds = async () => {
+      const { body } = await get('cts', '?view=priority&open=hot,cold')
+      const hot = (body.sections as Array<{ key: string; items: Array<{ contactId: string }> | null }>).find((s) => s.key === 'hot')
+      return (hot?.items ?? []).map((row) => row.contactId)
+    }
+    expect(await hotIds()).not.toContain('a1')
+    stageEventRows = [{ contact_id: 'a1', from_stage: null, created_at: new Date().toISOString() }]
+    expect(await hotIds()).toContain('a1')
   })
 
   it('联系人还在读取时，并行开始补全资料和摘要查询', async () => {

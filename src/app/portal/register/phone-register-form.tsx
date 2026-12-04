@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { createBrowserClient } from '@supabase/ssr'
 import { normalizeChinaPhone } from '@/lib/auth/china-phone'
+import { isSafeInternalPath } from '@/lib/auth/safe-internal-path'
 
 const INPUT_CLS = 'mt-1.5 h-12 w-full rounded-xl border-[1.5px] border-me-charcoal/14 bg-white px-3 text-sm text-me-charcoal outline-none transition focus:border-me-ochre focus:shadow-[0_0_0_3px_rgba(196,145,46,.12)]'
 const LABEL_CLS = 'text-xs font-bold uppercase tracking-[0.12em] text-me-charcoal/55'
@@ -121,7 +122,7 @@ export default function PhoneRegisterForm({ next, zh }: { next: string; zh: bool
         setError(messages[result.code ?? ''] ?? (zh ? '工作区设置失败，请保持登录后重试。' : 'Workspace setup failed. Stay signed in and retry.'))
         return
       }
-      if (!result.redirect || !result.redirect.startsWith('/') || result.redirect.startsWith('//')) {
+      if (!isSafeInternalPath(result.redirect)) {
         setError(zh ? '工作区已创建，请重新登录进入。' : 'Workspace created. Sign in again to continue.')
         return
       }

@@ -9,7 +9,7 @@
  */
 
 import React, { useCallback, useEffect, useState } from 'react'
-import type { LiveAdset, LiveAccountView, LiveTodayView } from '@/lib/ads-strategy/heartbeat/live-view'
+import { liveAccountEmptyLine, type LiveAdset, type LiveAccountView, type LiveTodayView } from '@/lib/ads-strategy/heartbeat/live-view'
 
 function fmtTime(iso: string): string {
   return new Intl.DateTimeFormat('zh-CN', {
@@ -44,7 +44,7 @@ function AccountBlock({ acc, part }: { acc: LiveAccountView; part: 'today' | 'ne
         </p>
       )}
       {acc.readState !== 'unreadable' && rows.length === 0 && (
-        <p className="mt-1 text-sm text-gray-500">{part === 'today' ? '现在没有状态为「投放中」的广告组。' : '今天没有新建或重建的广告组。'}</p>
+        <p className="mt-1 text-sm text-gray-500">{liveAccountEmptyLine(part, acc.reason)}</p>
       )}
       {rows.length > 0 && (
         <table className="mt-1 w-full text-sm">
@@ -100,7 +100,7 @@ export default function LiveTodayPanel({ clientId, part }: { clientId: string; p
       {error && <p className="mt-2 text-sm text-red-700">{error}</p>}
       {view && (
         <>
-          <p className="mt-1 text-xs text-gray-400">读取时间 {fmtTime(view.readAtIso)}（60 秒内重复刷新不会重读 Meta）</p>
+          <p className="mt-1 text-xs text-gray-400">读取时间 {fmtTime(view.readAtIso)}（120 秒内重复刷新不会重读 Meta）</p>
           {view.accounts.length === 0 && <p className="mt-2 text-sm text-gray-500">没有可读取的正式广告账户（被隐藏的旧账户不在这里看）。</p>}
           {view.accounts.map(acc => <AccountBlock key={acc.adAccountId} acc={acc} part={part} />)}
         </>

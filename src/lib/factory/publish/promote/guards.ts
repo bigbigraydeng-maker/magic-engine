@@ -10,6 +10,8 @@ import {
   humanKeysForReviewRef,
   validateContentChecklist,
 } from '@/lib/social/content-review'
+import { isOnPlatformOrderStatus, isUploadedUnpublishedDraft } from '@/lib/factory/platform-draft-status'
+import { CONSENT_REASON_ZH, consentVerdict } from '@/lib/factory/talent-consent'
 import type { PublishTarget } from '../../types'
 import { portFor } from './platform-port'
 import { asRecord, nonEmptyString } from './record'
@@ -62,13 +64,15 @@ export function computeFingerprint(input: {
   description: string
   firstComment: string
   approvedAt: string
+  catalogVersion?: number | null
 }): string {
-  const payload = [
+  const payload: (string | number)[] = [
     input.videoId,
     normalizeForCompare(input.description),
     normalizeForCompare(input.firstComment),
     input.approvedAt,
   ]
+  if (typeof input.catalogVersion === 'number') payload.push(input.catalogVersion)
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex')
 }
 
@@ -106,14 +110,15 @@ function checkTarget(target: PublishTarget | null): PrecheckResult | null {
   return failure ? { ok: false, ...failure } : null
 }
 
-/** 工单状态:已发布、Reel 处于 DRAFT、且带 master_brief_id。 */
+/** 工单状态:已在平台上的草稿(旧 published+DRAFT,或 platform_draft)、且带 master_brief_id。 */
 function checkOrderState(order: PromoteOrder): PrecheckResult | null {
-  if (order.status !== 'published') {
+  if (!isOnPlatformOrderStatus(order.status)) {
     return { ok: false, status: 409, error: '工单状态不是已发布,不能转公开' }
   }
 
   const publishedRef = asRecord(order.published_ref)
-  if (publishedRef['video_state'] !== 'DRAFT') {
+  const videoState = typeof publishedRef['video_state'] === 'string' ? publishedRef['video_state'] : null
+  if (!isUploadedUnpublishedDraft(order.status, videoState)) {
     return { ok: false, status: 409, error: '只有草稿(DRAFT)状态的 Reel 才能转公开' }
   }
   if (!nonEmptyString(order.master_brief_id)) {
@@ -145,6 +150,13 @@ function checkChecklists(order: PromoteOrder): PrecheckResult | null {
     return { ok: false, status: 409, error: '审片清单缺失、未完成或未通过,不能转公开' }
   }
   return null
+}
+
+/** On-camera consent (shared gate). Fail-closed: anything not clearly allowed is refused. */
+function checkConsent(order: PromoteOrder): PrecheckResult | null {
+  const verdict = consentVerdict({ brief: order.brief, output: order.output, use: 'facebook_organic' })
+  if (verdict.ok) return null
+  return { ok: false, status: 409, error: `出镜授权不满足,不能转公开:${CONSENT_REASON_ZH[verdict.reason]}` }
 }
 
 /** 流量记录:必须恰好一条,否则无法确定转哪一条。 */
@@ -200,6 +212,9 @@ export function checkOrderPrechecks(input: {
 
   const checklistFailure = checkChecklists(order)
   if (checklistFailure) return checklistFailure
+
+  const consentFailure = checkConsent(order)
+  if (consentFailure) return consentFailure
 
   const rowsFailure = checkRows(rows)
   if (rowsFailure) return rowsFailure
