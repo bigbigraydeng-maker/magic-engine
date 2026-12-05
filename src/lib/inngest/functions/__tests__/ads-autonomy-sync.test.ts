@@ -454,6 +454,47 @@ describe('撤回之后改成要人批的那一行（PM 2026-12-06）', () => {
     expect(row?.from_mode).toBe('require_approval')
   })
 
+  const holdMeta = {
+    undo_hold: {
+      prior_mode: 'auto_approve', source_run_id: 'run-src', undo_run_id: 'run-undo',
+      held_at: '2026-12-06T00:00:00.000Z', held_by: 'kernel:ads.undo_auto_action',
+    },
+  }
+
+  it('设置面板改成「只观察」（目标是要人批）→ 照常调写入函数，不当成被撤回锁住', async () => {
+    const { sb, receipts, rpc } = fakeSupabase({
+      config: { autonomy_mode: 'observe', updated_at: '2026-12-07T00:00:00+00:00', autonomy_mode_updated_by: 'pm@example.test' },
+      policies: { 'ads.cut_unit_budget': 'require_approval' },
+      policyMeta: { 'ads.cut_unit_budget': holdMeta },
+      rpcOutcome: () => 'unchanged',
+    })
+    await run(sb)
+    const call = rpc.mock.calls.find((c) => (c[1] as Record<string, unknown>).p_action_key === 'ads.cut_unit_budget')
+    expect((call?.[1] as Record<string, unknown> | undefined)?.p_mode).toBe('require_approval')
+    expect(receipts.find((r) => r.action_key === 'ads.cut_unit_budget')?.skipped_reason).not.toBe('locked_by_undo_hold')
+  })
+
+  it('🔴 上一次因撤回限制跳过的回执不算「已同步」：限制解除后同一版设置再跑一次会真的同步', async () => {
+    const updatedAt = '2026-12-07T00:00:00+00:00'
+    const priorReceipts: PriorReceipt[] = listAdsActionKeys().map((key) => ({
+      action_key: key,
+      source_updated_at: updatedAt,
+      skipped_reason: key === 'ads.cut_unit_budget' ? 'locked_by_undo_hold' : null,
+      synced_at: updatedAt,
+      to_mode: targetModeFor(key, 'bounded_auto'),
+    }))
+    const { sb, rpc } = fakeSupabase({
+      config: { autonomy_mode: 'bounded_auto', updated_at: updatedAt, autonomy_mode_updated_by: 'pm@example.test' },
+      policies: { 'ads.cut_unit_budget': 'require_approval' },
+      priorReceipts,
+      rpcOutcome: () => 'updated',
+    })
+    await run(sb)
+    const touched = rpc.mock.calls.map((call) => String((call[1] as Record<string, unknown>).p_action_key))
+    expect(touched).toEqual(['ads.cut_unit_budget'])
+    expect((rpc.mock.calls[0][1] as Record<string, unknown>).p_mode).toBe('auto_approve')
+  })
+
   it('标记形状不对（没有 prior_mode）就不认，照常同步', async () => {
     const { sb, rpc } = fakeSupabase({
       config: { autonomy_mode: 'bounded_auto', updated_at: '2026-12-07T00:00:00+00:00', autonomy_mode_updated_by: 'pm@example.test' },

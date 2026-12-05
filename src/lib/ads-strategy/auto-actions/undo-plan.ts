@@ -44,9 +44,18 @@ export type UndoPlan =
     readonly adAccountId: string
     readonly expectedNowStatus: 'PAUSED'
     readonly restoreStatus: 'ACTIVE'
+    /**
+     * 暂停那会儿这个组的日预算（分；组上没有日预算 = null）。重开前平台上必须还是这个数，
+     * 不然暂停期间有人调高了预算，重开会比 AI 暂停之前花得多（复审 2026-12-06）。
+     * 只有列表展示时可以是 'unchecked'；申请、批准、执行三处都必须读到真值。
+     */
+    readonly budgetAtPause: { readonly cents: number | null } | 'unchecked'
   }
 
 export type UndoPlanResult = { ok: true; plan: UndoPlan } | { ok: false; reason: string }
+
+/** 暂停那会儿的日预算：读到了（可能是 null = 组上没日预算）/ 读不到 / 列表展示不读。 */
+export type PausedBudgetFact = { readonly cents: number | null } | 'missing' | 'unchecked'
 
 /** 平台上这个对象此刻的样子。读不到就是 null。 */
 export interface LiveTarget {
@@ -110,7 +119,12 @@ function budgetPlan(run: RawRunRow, apply: Record<string, unknown>, entityId: st
 /**
  * 从源动作记录算出撤回计划。`liveUndoCount` = 针对这条源动作、已经在撤或撤成的撤回数。
  */
-export function planUndo(run: RawRunRow, steps: readonly RawStepRow[], liveUndoCount: number): UndoPlanResult {
+export function planUndo(
+  run: RawRunRow,
+  steps: readonly RawStepRow[],
+  liveUndoCount: number,
+  pausedBudget: PausedBudgetFact = 'unchecked',
+): UndoPlanResult {
   const block = sourceBlock(run, steps)
   if (block) return { ok: false, reason: block }
   if (liveUndoCount > 0) return { ok: false, reason: '这条已经撤回过，或者撤回正在等确认' }
@@ -121,11 +135,12 @@ export function planUndo(run: RawRunRow, steps: readonly RawStepRow[], liveUndoC
   const apply = obj(stepOf(steps, 'apply')?.output)
   if (run.action_key !== 'ads.pause_unit') return budgetPlan(run, apply, entityId, account)
   if (apply.prior_effective_status !== 'ACTIVE') return { ok: false, reason: '暂停之前它就不在投，撤回等于不做' }
+  if (pausedBudget === 'missing') return { ok: false, reason: '读不到暂停那会儿这个组的日预算，不知道重开会花多少，没有撤' }
   return {
     ok: true,
     plan: {
       kind: 'resume', sourceRunId: run.id, sourceKey: 'ads.pause_unit', level: 'adset',
-      entityId, adAccountId: account, expectedNowStatus: 'PAUSED', restoreStatus: 'ACTIVE',
+      entityId, adAccountId: account, expectedNowStatus: 'PAUSED', restoreStatus: 'ACTIVE', budgetAtPause: pausedBudget,
     },
   }
 }
@@ -139,9 +154,11 @@ export function liveBlock(plan: UndoPlan, live: LiveTarget | null): string | nul
       ? null
       : '改完之后预算被动过（现在不是当时改成的数），为了不覆盖新的决定，没有撤'
   }
-  return live.status === plan.expectedNowStatus
+  if (live.status !== plan.expectedNowStatus) return '改完之后状态被动过（现在不是暂停），为了不覆盖新的决定，没有撤'
+  if (plan.budgetAtPause === 'unchecked') return '没有核对暂停那会儿的日预算，没有撤'
+  return live.dailyBudgetCents === plan.budgetAtPause.cents
     ? null
-    : '改完之后状态被动过（现在不是暂停），为了不覆盖新的决定，没有撤'
+    : '暂停期间这个组的日预算被动过，重开会跟 AI 暂停之前花得不一样，没有撤'
 }
 
 /**
@@ -156,8 +173,13 @@ export function undoInput(plan: UndoPlan, cycleDate: string): Record<string, unk
     ...(plan.level === 'campaign' ? { campaign_id: plan.entityId } : { adset_id: plan.entityId }),
     ...(plan.kind === 'budget'
       ? { expected_now_cents: plan.expectedNowCents, restore_cents: plan.restoreCents }
-      : { restore_status: plan.restoreStatus }),
+      : { restore_status: plan.restoreStatus, ...resumeBudgetInput(plan.budgetAtPause) }),
   }
+}
+
+/** 撤回暂停：暂停那会儿的日预算也进输入（PM 批的是这一份）；组上没日预算就不带。 */
+function resumeBudgetInput(fact: { readonly cents: number | null } | 'unchecked'): Record<string, number> {
+  return fact !== 'unchecked' && fact.cents !== null ? { expected_now_cents: fact.cents } : {}
 }
 
 /** 执行时：内核输入里写的，跟源记录现在算出来的，是不是同一件事。不是就停。 */
@@ -168,5 +190,7 @@ export function inputMatchesPlan(input: Readonly<Record<string, unknown>>, plan:
   if (plan.kind === 'budget') {
     return input.expected_now_cents === plan.expectedNowCents && input.restore_cents === plan.restoreCents
   }
-  return input.restore_status === plan.restoreStatus
+  if (plan.budgetAtPause === 'unchecked') return false
+  const budget = plan.budgetAtPause.cents === null ? undefined : plan.budgetAtPause.cents
+  return input.restore_status === plan.restoreStatus && input.expected_now_cents === budget
 }
