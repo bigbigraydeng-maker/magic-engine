@@ -64,6 +64,17 @@ describe('原话说圣诞后再打', () => {
     expect(t.callbackAt).toBeNull()
   })
 
+  it.each([
+    'Follow up Friday, wants to travel after Christmas',
+    'call her Friday re trip after Christmas',
+  ])('圣诞后说的是出行，回电照旧：%s', (n) => {
+    expect(groundCallbackAt(n, '2026-11-26T20:00:00Z', { now: new Date('2026-11-23T01:48:00Z'), timeZone: 'Pacific/Auckland' })).not.toBeNull()
+  })
+
+  it('一月记的「call after new year」不拿当年十二月当界线', () => {
+    expect(groundCallbackAt('call after new year, ring on 22 Feb', '2027-02-21T20:00:00Z', { now: new Date('2027-01-19T20:00:00Z'), timeZone: 'Pacific/Auckland' })).not.toBeNull()
+  })
+
   it('没提节日的回电照旧', () => {
     expect(groundCallbackAt('call her tomorrow', bad, { now: new Date('2026-11-23T01:48:00Z'), timeZone: 'Pacific/Auckland' })).not.toBeNull()
   })
@@ -72,6 +83,13 @@ describe('原话说圣诞后再打', () => {
 describe('原话「她不想去」', () => {
   it('兜底值按这次不去读', () => {
     expect(reclassifyStoredOutcome('spoke', 'she does not want to go to china')).toBe('not_interested_now')
+  })
+
+  it.each([
+    'She is keen to book, but her husband does not want to go.',
+    "Wants Japan instead, doesn't want to go to China",
+  ])('不是整句的不动：%s', (n) => {
+    expect(reclassifyStoredOutcome('spoke', n)).toBe('spoke')
   })
 
   it('后面带条件的不动', () => {

@@ -90,6 +90,11 @@ export interface RecordTouchpointInput {
    * 里读出的时间；「别再联系」/ 坏号码仍然优先。不传 = 照旧只看解析结果。
    */
   callbackAt?: string | null
+  /**
+   * Extra metadata keys merged into the touchpoint (e.g. `automated: true` plus a receipt for
+   * system-written notes). Spread FIRST, so it can never overwrite the fixed keys below.
+   */
+  extraMetadata?: Record<string, unknown>
 }
 
 export interface RecordTouchpointResult {
@@ -155,6 +160,7 @@ export async function recordManualTouchpoint(
         summary: parsed.summary,
         raw: note,
         metadata: {
+          ...(input.extraMetadata ?? {}),
           ...refusalMetadata(parsed),
           travel_window: parsed.travel_window,
           tour_interest: parsed.tour_interest,

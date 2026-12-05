@@ -92,12 +92,13 @@ export default function MessengerPage() {
     <div className="mx-auto max-w-2xl px-4 py-6 sm:py-8">
       <header className="mb-5">
         <Link
+          data-crm-back
           href={`/dashboard/clients/${clientId}`}
           className="text-sm text-me-charcoal/40 hover:text-me-charcoal"
         >
           ← 返回客户
         </Link>
-        <h1 className="mt-2 text-2xl font-black text-me-charcoal">客户消息</h1>
+        <h1 data-crm-legacy-title className="mt-2 text-2xl font-black text-me-charcoal">客户消息</h1>
         <p className="mt-1 text-sm leading-relaxed text-me-charcoal/45">
           Facebook 私信每小时自动同步 · AI 读完整段对话，写好需求卡和一条英文回复草稿。
           <span className="font-semibold text-me-charcoal/60">草稿永远不会自己发出去，要你按发送。</span>

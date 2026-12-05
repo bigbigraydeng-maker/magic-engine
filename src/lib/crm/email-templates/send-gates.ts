@@ -48,6 +48,8 @@ export type GateReason =
   | 'unsubscribe_unverifiable'
   | 'frequency_cap'
   | 'frequency_unverifiable'
+  | 'booked_elsewhere'
+  | 'booked_unverifiable'
   | 'internal_error'
 
 export const GATE_MESSAGES: Record<GateReason, string> = {
@@ -75,6 +77,8 @@ export const GATE_MESSAGES: Record<GateReason, string> = {
   unsubscribe_unverifiable: '暂时查不到他有没有退订邮件，先别发，稍后再试。',
   frequency_cap: '他最近收到的邮件已达上限。',
   frequency_unverifiable: '暂时数不清他这周收了几封，先别发，稍后再试。',
+  booked_elsewhere: '这位客人可能已经在另一条记录上订团了，这封没有发出。',
+  booked_unverifiable: '暂时查不到他有没有在别的记录订团，先别发，稍后再试。',
   internal_error: '系统内部出错，这封没有发出。',
 }
 

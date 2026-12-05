@@ -18,6 +18,8 @@ interface Payload {
 export const REASON_LABELS: Record<string, string> = {
   frequency_cap: '最近收到的邮件已达上限',
   frequency_unverifiable: '数不清他收了几封',
+  booked_elsewhere: '可能在别的记录订过团',
+  booked_unverifiable: '查不到有没有订过团',
   content_blocked: '文字踩了红线',
   placeholder_left: '留有没填的占位符',
   link_host_not_allowed: '链接域名不在白名单',

@@ -97,3 +97,38 @@
 - 证据：生产库 `cron_run_logs`，`job_name like 'seo%' or like 'gsc%'` 的 `max(started_at)` 与近 7 天次数（2026-11-24 取数）；`seo_meta_log` 总数 / `max(created_at)` / 近 7 天新增与 `checked_at`；PR https://github.com/bigbigraydeng-maker/magic-engine/pull/3915（「已知限制」一段）；`docs/ledger/2026-11-23-dataforseo-serp-real-domain-and-city-code.md`（verify_by 2026-12-01）。
 - 建议的规则或检查：①周循环恢复前，先让 `rank-check` 在只能还原到网站一级时返回「看不出是哪一页」，不要直接判 `other_own_page` 去拦；②恢复后第一轮，单独数一次 `other_own_page` 拦了几页，和 W40–W46 的平均比，明显变多就是这个原因；③11-17 那条的①（该来的回执没来要报警）到今天仍没有机制在做，这是第 2 周。
 - 与现有手册关系：印证本候选区 11-17 最后一条（新数字：第 2 轮周循环没跑，数据缺口从约 3 天到 10 天）；补充 playbook-seo-general.md 第六节（跳转链接只能还原到网站一级），新增「这个限制会让周循环多拦页」。
+
+## 2026-12-01 · 周循环恢复第一轮照旧一页没上线：能跑到的 7 轮全部零上线，9 个名额里 7 个在生成前就失败
+- 层级：客户·CTS（单客户候选）
+- 发生了什么：W49（11-30）是 W47、W48 停跑后的第一轮，6 步回执全部 `completed`，`applied=[]`、`logged_rows=0`、`auto_applied=0`；W41–W46 加 W49 共 7 轮零上线，`seo_meta_log` 仍是 65 行，最后一行 2026-09-28。9 个候选里 7 个在生成前失败：受保护页 1（`china-visa-guide-for-new-zealanders`）、数据文件里找不到 2（`xian-city-wall-travel-guide`、`visa-requirements`，前几轮就在）、没有关键词数据 2、没有本页专属关键词 2。过闸的 2 个：`liziba-station-chongqing-guide` 第 3 次只凭判官分数被拦（W45 0.89、W46 0.70、W49 0.69，仍没有理由）；另一个见下一条。台账卡 `2026-10-29-cts-meta-cycle-generator-sees-original`（验收「至少 1 页上线」，`verify_by` 11-03）过期 4 周仍是 `decided`。
+- 证据：生产库 `cron_run_logs` `job_name like 'seo-meta-cycle-step%'`、`started_at` 2026-11-30，`step3-prescribed` 的 `summary.failures[]` 与 `step4-applied` 的 `summary.proposals[]`；`seo_meta_log` 总数 / `max(created_at)`（2026-12-01 取数）；`docs/ledger/2026-10-29-cts-meta-cycle-generator-sees-original.md`。
+- 建议的规则或检查：同本候选区 10-29 第 1、2 条与 11-10 第 3、4 条（零产出报人工、注定失败的页不占名额、同页只凭分数连拦就转人工）。这些建议本轮回执里仍看不到生效。
+- 与现有手册关系：印证本候选区 10-29 第 1、2 条、11-03 第 1 条、11-10 第 3、4 条（新数字：第 7 轮零上线、W49 7/9、判官第 3 次、台账卡过期 4 周）。
+
+## 2026-12-01 · 「这一页能不能改」的前置检查比真正改的那一步松：花完关键词和搜索结果查询才发现改不进去
+- 层级：通用·候选（共用代码；目前只有 CTS 一个页面的实例）
+- 发生了什么：W49 `terracotta-warriors-history` 过了第 3 步全部闸门（本轮过闸的 2 页之一，月搜 140，另一页是 20），到第 4 步预演时返回 `slug_not_in_file`，新旧标题描述全空，事实核对「没检查，预演先失败」。代码里前置检查 `canEditSlug` 只看「某个数据文件里有没有这个 slug」；真正替换时还要在 slug 附近找到可改的标题和描述字段。该页源文件里具体缺什么，本次没核实。
+- 证据：生产库 `cron_run_logs` `job_name='seo-meta-cycle-step4-applied'`，W49 `summary.proposals[1]`（2026-12-01 取数）；`src/lib/seo-meta/cycle/apply-adapter.ts:170-188`；`src/lib/seo-meta/cts-meta-pr.ts` 的 `buildSlugIndex` 与 `replaceMetaForSlug`。
+- 建议的规则或检查：前置检查改成「拿占位标题描述试替换一次」（同一个 `replaceMetaForSlug`），失败就在花钱之前跳过并写明缺哪个字段；加回归测试「slug 在文件里但没有可改字段 → 前置检查返回不可改」。
+- 与现有手册关系：新增。补充本候选区 11-03 第 1 条（能提前判出来的失败要在选候选时排除）。
+
+## 2026-12-01 · 搜索结果跳转链接修复在生产见效；11-24 预计的「误拦变多」恢复首轮没有出现
+- 层级：通用·候选（共用的搜索结果读取代码；周循环部分只有 CTS 一轮数据）
+- 发生了什么：行业 AI 可见度的谷歌搜索快照每周 78 行，修复前 11-02 / 11-09 / 11-16 三周含跳转链接的行是 35 / 35 / 37，城市名报错每周 37 行；修复后 11-23、11-30 两周两项都是 0。本候选区 11-24 第 2 条预计周循环恢复后「排名的是自家另一页」拦截会变多，W49 实际 0 页因此被拦。样本只有一轮、过闸 2 页，不能说「排名归属判断没受影响」：只能还原到网站一级的限制仍在 PR 里写着，本次没有单独核实它在周循环里怎么表现。
+- 证据：生产库 `industry_ai_visibility_snapshots`，`platform='google_serp'`、`week_of>='2026-11-01'`，按周数 `serp_organic_top10` 含 `/goto?url=` 的行与 `error_message ilike '%location_name%'` 的行；`cron_run_logs` W49 `step3-prescribed` 的 `failures[].reason`（2026-12-01 取数）；PR https://github.com/bigbigraydeng-maker/magic-engine/pull/3915；`docs/ledger/2026-11-23-dataforseo-serp-real-domain-and-city-code.md`。
+- 建议的规则或检查：每周对搜索结果快照做一次机器检查：含谷歌跳转链接的行数 >0 或同一种接口报错占比突然上升 → 报开发待办（这次格式变了三周以上没人被通知，是 11-23 做别的事时才发现的）。继续观察 2 到 3 轮周循环再决定 11-24 第 2 条的建议要不要保留。
+- 与现有手册关系：印证 playbook-seo-general.md 第六节（跳转链接 / 城市编号，新数字：修复前后对比）；部分修正本候选区 11-24 第 2 条（预计的现象首轮未出现，尚不能撤销）。
+
+## 2026-12-01 · 一部分客户的谷歌搜索数据停拉以后，每天的回执只写「客户 1 家」，看不出停了谁、停在哪天
+- 层级：通用·候选（共用的拉取名单；涉及多个客户的同一次变更）
+- 发生了什么：2026-11-24 04:01 UTC，非 CTS 的 6 条 GSC 连接记录在同一时刻变成 `not_connected`（7 分钟后提交了「外部数据默认只拉 CTS」的改动，PR 3928，11-26 合并）。`gsc-page-daily`、`gsc-query-page-daily` 派单客户数从 11-14 的 6 变成 11-24 起的 1，回执里没有跳过数或原因；窗口内原本有数据的 4 个非 CTS 客户，两张日表最后一天停在 11-11。关键词周快照的回执有 `skipped_by_allowlist=9`；Oztop 最后一份是 11-23，11-30 早上的 SEO 周报仍列出它的首页词数（当时快照还在 8 天宽限内，没标过期；按代码下一期应标过期，未实测）。同期 CTS 的缺口已补齐：两张日表 11-08 到 11-28 逐天都有（回答 11-17 第②点）。本次没有查这次停拉的授权记录，只记现象。
+- 证据：生产库 `client_connectors`（`anchor='gsc'`，看 `status` / `updated_at`）；`cron_run_logs` 两个任务 11-09 起的 `summary.clients`；`gsc_page_daily`、`gsc_query_page_daily` 按客户取 `day>='2026-11-08'`；`keyword_snapshots` 按客户取 `max(snapshot_date)`；`keyword-snapshots-weekly` 与 `weekly-seo-report` 最新回执（2026-12-01 取数）；PR https://github.com/bigbigraydeng-maker/magic-engine/pull/3928；`src/lib/gsc/connected-clients.ts`；`src/lib/weekly-report/build.ts` 的 `SEO_STALE_AFTER_DAYS`。
+- 建议的规则或检查：①派单回执除了「派了几家」还写「跳过几家、原因」（停用名单 / 连接断开）；②判任何非 CTS 客户的 SEO 效果前先查数据最后一天，停拉期间一律记「没测成」，不记「没变化」；③恢复拉取时核一次缺口有没有补回（现有补拉按代码覆盖 16 个月，停拉客户上未实测）。
+- 与现有手册关系：补充本候选区 11-17（停跑要能被发现）；印证 playbook-seo-general.md 第十四节的三态分写（没测成 ≠ 没变化）。
+
+## 2026-12-01 · 没人做的清单卡现在反过来堵住新清单：本周一张新卡都没出
+- 层级：客户·CTS（单客户候选；名额上限是共用清单程序的）
+- 发生了什么：11-30 `seo-weekly-list` 回执 `completed`，`inserted=0`、`withheld=wip_cap`、`open_before=8`、`verify_pending=8`、`verified_pass=0`。这 8 张就是 11-16 的 5 张和 11-23 的 3 张，全部仍是 `pending`。此前 24 张里已有 16 张到期作废。
+- 证据：生产库 `cron_run_logs` `job_name='seo-weekly-list'` 2026-11-30 `summary.per_client[]`；`execution_items` `steps_json->>'loop'='seo_goal_v1'` 按创建周与状态分组（2026-12-01 取数）。
+- 建议的规则或检查：因名额满而不出新卡时，回执和今日待办要带上「占名额的卡有几张、最老几天、负责人是谁（没有就写没有）」；连续 ≥2 周 `inserted=0 且 withheld=wip_cap` → 升给 PM。
+- 与现有手册关系：印证本候选区 11-24 第 1 条（新数字：本周 0 新增、8 张占满名额）。

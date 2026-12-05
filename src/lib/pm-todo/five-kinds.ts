@@ -229,6 +229,8 @@ export const LANE_OF_KIND: Record<ManualItemKind, TodoLane> = {
   ads_config_unreadable: 'dev', // 广告回拉读不出广告设置，字段没对齐或临时故障，都是我们的活
   ads_agent_sync_stale: 'dev', // 广告 Agent 后台同步太久没成功：开发排查，不占客户操作
   ads_agent_daily_pull_gap: 'dev', // 每日回拉里日结果/体检局部失败：开发排查
+  ad_signal_window_at_risk: 'decide', // 回报 Meta 的任务停了、有丢数据截止日：多半是额度用完，升不升级是钱的决定
+  ad_signal_window_check_failed: 'dev',
   ads_daily_spend_over_cap_notice: 'decide', // 花费超日上限只读提醒，不自动暂停
   ads_circuit_breaker_pause: 'decide', // 异常只出暂停确认卡，等人点了才停
   ads_circuit_breaker_alert: 'decide', // 快照或花费太旧，只提醒，不出卡
@@ -324,6 +326,7 @@ export const BLIND_SPOT_NOTE: Partial<Record<ManualItemKind, string>> = {
   simaqian_patrol_failed: '口碑周巡没跑成，这周的评价回复草稿可能没出来',
   todo_items_unreadable: '人工待办今天整个没读出来 —— 下面的清单不全',
   lead_sheet_check_failed: '「线索进客户表格」的检查今天没跑成，表格缺没缺人看不出来',
+  ad_signal_window_check_failed: '「线索进展报回 Meta」有没有停的检查今天没跑成，停了可能没报出来',
   calendar_closure_check_failed: '日历到期事项巡检今天没跑成，带日期的验证事项可能没人查',
   calendar_closure_calendar_unreadable: '今天读不到 PM 日历，带日期的验证事项没人查',
   maliang_check_missing: '有成片出来后没做自检，「等你审片」可能没列全',

@@ -198,7 +198,7 @@ export function WelcomeLetterPanel({ clientId }: { clientId: string }): JSX.Elem
   const header = (
     <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
       <div>
-        <h1 className="font-display text-lg font-semibold">欢迎信自动发送</h1>
+        <h1 data-crm-legacy-title className="font-display text-lg font-semibold">欢迎信自动发送</h1>
         <p className="text-xs text-me-charcoal/60">新客人留资后第二天早上自动发一封欢迎信。看清楚再授权；撤销从下一封起生效。</p>
         <p className="mt-1 text-xs font-semibold text-me-charcoal/80" data-testid="trial-only-note">{TRIAL_ONLY_NOTE}</p>
       </div>

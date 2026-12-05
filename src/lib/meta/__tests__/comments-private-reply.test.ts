@@ -116,7 +116,140 @@ describe('sendPrivateReply', () => {
   it('an error body on a 200 is still a failure', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     vi.stubGlobal('fetch', respond(200, { error: { message: 'nope', code: 551 } }))
-    expect(await sendPrivateReply(COMMENT, 'Hello there', PAGE, TOKEN)).toEqual({ ok: false, error: 'HTTP 200 code 551: nope' })
+    expect(await sendPrivateReply(COMMENT, 'Hello there', PAGE, TOKEN)).toEqual({
+      ok: false,
+      error: 'HTTP 200 code 551: nope | text 11 chars',
+    })
+  })
+
+  // 2026-12-01: the first real price message was refused with nothing but
+  // "(#100) Invalid parameter" on record, so nobody could tell "this person
+  // cannot be messaged" from "this message was not accepted".
+  it('keeps whatever else Meta said about a refusal, and how long the refused message was', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const graphError = {
+      error: {
+        message: '(#100) Invalid parameter',
+        type: 'OAuthException',
+        code: 100,
+        error_subcode: 1893060,
+        error_user_title: 'Message not sent',
+        error_user_msg: `This message could not be delivered.\n  Request: /messages?access_token=${TOKEN}`,
+        error_data: { blame_field_specs: [['message', 'text']], url: `https://graph.facebook.com/x?access_token=${encodeURIComponent(TOKEN)}` },
+        is_transient: false,
+        fbtrace_id: 'AbC123xyz',
+      },
+    }
+    vi.stubGlobal('fetch', respond(400, graphError))
+
+    const result = await sendPrivateReply(COMMENT, 'Hello there', PAGE, TOKEN)
+
+    expect(result).toEqual({
+      ok: false,
+      error: [
+        'HTTP 400 code 100 subcode 1893060 OAuthException: (#100) Invalid parameter',
+        'user_title: Message not sent',
+        'user_msg: This message could not be delivered. Request: /messages?access_token=[token]',
+        'data: {"blame_field_specs":[["message","text"]],"url":"https://graph.facebook.com/x?access_token=[token]"}',
+        'transient: false',
+        'trace: AbC123xyz',
+        'text 11 chars',
+      ].join(' | '),
+    })
+    expect(JSON.stringify(log.mock.calls)).not.toContain(TOKEN)
+    expect(JSON.stringify(log.mock.calls)).not.toContain(encodeURIComponent(TOKEN))
+  })
+
+  it('the length on record is the length of the message that was refused', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.stubGlobal('fetch', respond(400, { error: { message: 'Invalid parameter', code: 100 } }))
+    const result = await sendPrivateReply(COMMENT, 'x'.repeat(331), PAGE, TOKEN)
+    expect(result).toEqual({ ok: false, error: 'HTTP 400 code 100: Invalid parameter | text 331 chars' })
+  })
+
+  it('fields Meta left out, sent empty, or sent as null add nothing', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const graphError = {
+      error: { message: 'nope', code: 551, error_user_title: '  ', error_user_msg: '', error_data: null, fbtrace_id: '' },
+    }
+    vi.stubGlobal('fetch', respond(400, graphError))
+    expect(await sendPrivateReply(COMMENT, 'Hello there', PAGE, TOKEN)).toEqual({
+      ok: false,
+      error: 'HTTP 400 code 551: nope | text 11 chars',
+    })
+  })
+
+  it('a long explanation is cut piece by piece, so the record stays bounded', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const graphError = {
+      error: {
+        message: 'm'.repeat(900),
+        code: 100,
+        error_user_title: 't'.repeat(900),
+        error_user_msg: 'u'.repeat(900),
+        error_data: { details: 'd'.repeat(900) },
+        fbtrace_id: 'f'.repeat(900),
+      },
+    }
+    vi.stubGlobal('fetch', respond(400, graphError))
+    const result = await sendPrivateReply(COMMENT, 'Hello there', PAGE, TOKEN)
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    const pieces = result.error.split(' | ')
+    expect(pieces).toEqual([
+      `HTTP 400 code 100: ${'m'.repeat(200)}`,
+      `user_title: ${'t'.repeat(120)}`,
+      `user_msg: ${'u'.repeat(240)}`,
+      `data: ${'{"details":"'}${'d'.repeat(240 - '{"details":"'.length)}`,
+      `trace: ${'f'.repeat(40)}`,
+      'text 11 chars',
+    ])
+    expect(result.error.length).toBeLessThan(950)
+  })
+
+  it('the token is removed before a piece is cut, so a cut can never leave part of it behind', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const graphError = {
+      error: {
+        message: 'Invalid parameter',
+        type: `OAuthException ${TOKEN}`,
+        code: 100,
+        // The bare token sits across each piece's cutting point.
+        error_user_title: `${'t'.repeat(110)}${TOKEN} after`,
+        error_user_msg: `${'u'.repeat(230)}${TOKEN} after`,
+        error_data: { note: `${'d'.repeat(225)}${TOKEN}` },
+        fbtrace_id: TOKEN,
+      },
+    }
+    vi.stubGlobal('fetch', respond(400, graphError))
+
+    const result = await sendPrivateReply(COMMENT, 'Hello there', PAGE, TOKEN)
+
+    expect(result).toEqual({
+      ok: false,
+      error: [
+        'HTTP 400 code 100 OAuthException [token]: Invalid parameter',
+        `user_title: ${'t'.repeat(110)}[token] af`,
+        `user_msg: ${'u'.repeat(230)}[token] af`,
+        `data: {"note":"${'d'.repeat(225)}[token`,
+        'trace: [token]',
+        'text 11 chars',
+      ].join(' | '),
+    })
+    if (result.ok) return
+    for (const leaked of [TOKEN, encodeURIComponent(TOKEN), 'EAAG', 'secret-page-token']) {
+      expect(result.error).not.toContain(leaked)
+      expect(JSON.stringify(log.mock.calls)).not.toContain(leaked)
+    }
+  })
+
+  it('an error that is not an object is still reported, without the extra pieces', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.stubGlobal('fetch', respond(400, { error: 'unsupported' }))
+    expect(await sendPrivateReply(COMMENT, 'Hello there', PAGE, TOKEN)).toEqual({
+      ok: false,
+      error: 'HTTP 400: {"error":"unsupported"} | text 11 chars',
+    })
   })
 })
 

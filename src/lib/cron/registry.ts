@@ -392,6 +392,12 @@ const CRON_REGISTRY_ENTRIES = [
   // 窗口外的整点也留一行运行记录（processed=0），它自己哪天停了才看得出来。
   // 🔴 schedule 不许手抄：唯一定义在 src/lib/inngest/functions/ads-tracking-launch-watch.ts 的 LAUNCH_WATCH_CRON。
   { service: 'inngest:cloud-ads-tracking-launch-watch', jobName: 'ads-tracking-launch-watch', schedule: '20 * * * *', logsRuns: true, scheduler: 'inngest', addedAt: '2026-10-20' },
+  // 出海客户池后台采集：每天新西兰 02:10 找公司、读它们自己的官网、合格的放进新表 prospect_pool。
+  // 开关 PROSPECT_POOL_ENABLED 默认关（没开只写一行 disabled 回执）；不发邮件、不填表单、不碰验证码。
+  // 🔴 schedule 不许手抄：唯一定义在 src/lib/prospecting/pool/types.ts 的 PROSPECT_POOL_CRON。
+  // 🔴 新增函数，部署后必须去 Inngest 后台 Sync 一次，否则安静地不跑。
+  // 故意不声明 outputTables：开关关着时它合法地一天不写池表。
+  { service: 'inngest:cloud-prospect-pool-collect', jobName: 'prospect-pool-collect', schedule: '10 2 * * *', logsRuns: true, scheduler: 'inngest', addedAt: '2026-12-03' },
   { service: 'inngest:cloud-calendar-closure-audit', jobName: 'calendar-closure-audit', schedule: '20 7 * * *', logsRuns: true, scheduler: 'inngest', addedAt: '2026-10-08' },
   { service: 'inngest:cloud-lead-sheet-sync-fanout', jobName: 'lead-sheet-sync', schedule: '20 * * * *', logsRuns: true, scheduler: 'inngest', addedAt: '2026-09-24' },
   { service: 'inngest:cloud-ai-visibility-weekly-fanout', jobName: 'ai-visibility-tracker-weekly', schedule: '0 6 * * 1', logsRuns: true, scheduler: 'inngest', addedAt: '2026-09-21' },
@@ -501,6 +507,11 @@ const CRON_REGISTRY_ENTRIES = [
   // 每一轮都写一行运行记录。默认只演练：CRM_DNC_REENGAGE_WRITE_CLIENTS 名单里的客户才真写。设计稿 docs/specs/2026-11-08-crm-ai-takeover-and-dnc-reengage-design-v0.md §3。
   // 🔴 schedule 不许手抄：唯一定义在 src/lib/inngest/functions/crm-dnc-reengage-sweep.ts 的 CRM_DNC_REENGAGE_CRON（去掉 TZ 前缀）。
   { service: 'inngest:cloud-crm-dnc-reengage-sweep', jobName: 'crm-dnc-reengage-sweep', schedule: '5 * * * *', logsRuns: true, scheduler: 'inngest', addedAt: '2026-11-08' },
+
+  // 广告线六站自测：每天新西兰 07:15 拿演示旅行社走一遍六站，推一行到 ME 自己人的 Telegram；回执在本表 summary。
+  // 只读写演示旅行社的假账户数据（每轮写完即删），不调广告平台、不外发客户。新函数，部署后要对 /api/inngest 重新 Sync。
+  // 🔴 schedule 不许手抄：唯一定义在 src/lib/inngest/functions/ads-line-selftest.ts 的 ADS_LINE_SELFTEST_CRON（去掉 TZ 前缀）。
+  { service: 'inngest:cloud-ads-line-selftest', jobName: 'ads-line-selftest', schedule: '15 7 * * *', logsRuns: true, scheduler: 'inngest', addedAt: '2026-12-04' },
 
   // Intraday spend samples for the close-of-day forecast. Every 10 minutes on the
   // existing frequent dispatcher. Read-only Meta insights. Does not change other schedules.

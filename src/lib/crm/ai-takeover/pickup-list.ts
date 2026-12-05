@@ -67,6 +67,9 @@ export interface WeeklyMail {
   blockedUntil: string | null
 }
 
+/** Stop starting new mail checks after this long: the route has 120 s, and a page that times out shows nothing. */
+const CHECK_TIME_BUDGET_MS = 75_000
+
 /** How many mail checks run at once. */
 const PARALLEL_CHECKS = 8
 
@@ -97,7 +100,7 @@ export async function loadPickupList(
   sb: SupabaseClient,
   clientId: string,
   deps: PickupListDeps,
-  opts: { now?: Date; dailyMax: number; cfg?: PickupConfig; askWords?: readonly string[] },
+  opts: { now?: Date; dailyMax: number; cfg?: PickupConfig; askWords?: readonly string[]; checkTimeBudgetMs?: number },
 ): Promise<PickupListRow[]> {
   const now = opts.now ?? new Date()
   const leads = await latestEnquiries(sb, clientId, now)
@@ -141,7 +144,8 @@ export async function loadPickupList(
   let ready = 0
   let checks = 0
   let i = 0
-  while (i < open.length && ready < room && checks < checkBudget) {
+  const stopAt = Date.now() + (opts.checkTimeBudgetMs ?? CHECK_TIME_BUDGET_MS)
+  while (i < open.length && ready < room && checks < checkBudget && Date.now() < stopAt) {
     const batch = open.slice(i, i + Math.min(PARALLEL_CHECKS, room - ready, checkBudget - checks))
     i += batch.length
     checks += batch.length
