@@ -74,6 +74,8 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
   const [weekReels, setWeekReels] = useState<{ publishHour: number; items: ReelListItem[] } | null>(null)
   const [checked, setChecked] = useState<Set<string>>(new Set())
   const [reelsError, setReelsError] = useState<string | null>(null)
+  // True only when this client's YouTube Shorts outlet is really connected; anything else keeps the card as it was.
+  const [youtube, setYoutube] = useState(false)
   // Only the latest list request may write state (a slow first read must not overwrite a newer one).
   const reelsSeq = useRef(0)
 
@@ -122,6 +124,20 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
     })()
     return () => { cancelled = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clientId])
+
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      try {
+        const res = await fetch(`/api/clients/${clientId}/youtube/outlet`)
+        const json: unknown = await res.json().catch(() => null)
+        if (!cancelled) setYoutube(res.ok && !!json && typeof json === 'object' && (json as { connected?: unknown }).connected === true)
+      } catch {
+        if (!cancelled) setYoutube(false)
+      }
+    })()
+    return () => { cancelled = true }
   }, [clientId])
 
   function toggle(id: string) {
@@ -215,6 +231,8 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
   const page = load.page
   // While the list is still loading the click would send no reels and read as "send none": wait for it.
   const reelsLoading = page.reel_scheduled === true && weekReels === null && reelsError === null
+  // Used only in click-publishes mode: a person's click reaches YouTube; scheduled go-public at the day's hour does not.
+  const youtubeNow = youtube && page.reel_go_public && page.reels.length > 0
   const checkedReelCount = weekReels
     ? weekReels.items.filter((item) => checked.has(item.work_order_id) && item.selectable && item.fingerprint).length
     : 0
@@ -269,6 +287,7 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
             />
           )}
           <p className="text-xs text-me-charcoal/70">勾上的视频会在各自那天 {weekReels?.publishHour ?? 18}:00 自动公开到主页；没勾的这一周不发。公开前可以在「已授权、还没公开」里撤回。</p>
+          {youtube && <p className="text-xs text-me-charcoal/70">到点自动公开的视频只发 Facebook，YouTube Shorts 不跟着发（到点时没人点）。</p>}
         </div>
       ) : (
         page.reel_go_public && page.reels.length > 0 && (
@@ -313,7 +332,7 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
         <div className="flex flex-wrap gap-2">
           {page.card && (
             <button type="button" disabled={busy || !page.card.confirm_enabled || reelsLoading} onClick={() => void send('confirm', page.card)} className="rounded-lg bg-me-ochre px-3 py-1.5 text-sm font-bold text-me-charcoal disabled:opacity-40">
-              {!page.reel_scheduled ? '同意这一周' : reelsError ? '同意这一周（只批 Story，视频这次不批）' : `同意这一周（视频 ${checkedReelCount} 条）`}
+              {!page.reel_scheduled ? (youtubeNow ? '同意这一周（视频发 Facebook + YouTube Shorts）' : '同意这一周') : reelsError ? '同意这一周（只批 Story，视频这次不批）' : `同意这一周（视频 ${checkedReelCount} 条）`}
             </button>
           )}
           {page.card && (

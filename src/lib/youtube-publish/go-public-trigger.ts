@@ -1,40 +1,107 @@
 /**
- * Called right after a person's go-public confirmation for a factory Reel has been claimed.
- * Queues the YouTube Shorts side of the same click. Never throws and never delays or changes the
- * Facebook side: whatever happens here, the caller carries on and only the YouTube receipt says why.
+ * The YouTube side of a Facebook go-public on a factory Reel (the promote action calls in through `PromoteYouTube`).
  *
- * Only clients with a YouTube channel bound get the event (the binding is that client's opt-in);
- * everyone else is a silent no-op.
+ * - A person confirmed and the Facebook side claimed this film's authorization → queue ONE YouTube go-public
+ *   request. That event is the only source of YouTube's one-time grant: bound to this work order, carrying who
+ *   clicked and when; its id is the click id, so the same click can never queue two runs.
+ * - A scheduled go-public ran at its time with nobody clicking → YouTube does not follow; one receipt says why.
+ *
+ * Never throws and never delays, changes or fails the Facebook side: every outcome is written into a YouTube
+ * receipt instead. Only clients whose YouTube outlet is truly connected (outlet.ts) are touched; a client with no
+ * channel bound is a silent no-op, one with a channel bound but no live authorization gets a "not sent" receipt.
  */
 
+import { randomUUID } from 'node:crypto'
 import { sendInngestEvent } from '@/lib/workflows/inngest-event'
-import { getClientChannelId } from './store'
+import type { PromoteClick, PromoteYouTube } from '@/lib/factory/publish/promote/types'
+import { readYouTubeOutlet, type YouTubeOutlet } from './outlet'
+import { insertReceipt, type ReceiptRow } from './store'
 import { YOUTUBE_GO_PUBLIC_REQUESTED_EVENT, type GoPublicEventData } from './workflow'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-export type GoPublicTriggerResult = 'queued' | 'no_channel' | 'invalid' | 'queue_failed'
+export type GoPublicTriggerResult = 'queued' | 'no_channel' | 'not_connected' | 'invalid' | 'queue_failed'
+export type ScheduledSkipResult = 'recorded' | 'no_channel' | 'invalid' | 'failed'
 
 export interface GoPublicTriggerDeps {
-  getChannelId: (clientId: string) => Promise<string | null>
+  outlet: (clientId: string) => Promise<YouTubeOutlet>
   send: typeof sendInngestEvent
+  saveReceipt: (row: ReceiptRow) => Promise<void>
+  log: (message: string) => void
 }
 
-const productionDeps: GoPublicTriggerDeps = { getChannelId: getClientChannelId, send: sendInngestEvent }
+const productionDeps: GoPublicTriggerDeps = {
+  outlet: (clientId) => readYouTubeOutlet(clientId),
+  send: sendInngestEvent,
+  saveReceipt: insertReceipt,
+  log: (message) => console.error(`[youtube-go-public] ${message}`),
+}
 
-export async function requestYouTubeGoPublic(
-  click: GoPublicEventData,
-  deps: GoPublicTriggerDeps = productionDeps,
-): Promise<GoPublicTriggerResult> {
+const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err)).slice(0, 200)
+
+type NotSent = Pick<ReceiptRow, 'status' | 'reason' | 'channelId'> & Partial<ReceiptRow>
+
+/** A "not sent" receipt for this film. Best effort: a failed write is logged, never thrown. */
+async function notSent(deps: GoPublicTriggerDeps, clientId: string, workOrderId: string, r: NotSent): Promise<boolean> {
+  try {
+    await deps.saveReceipt({ requestId: randomUUID(), clientId, stage: 'public_step', noPublish: true, workOrderId, ...r })
+    return true
+  } catch (err) {
+    deps.log(`receipt not written (${r.reason}) for work order ${workOrderId}: ${errText(err)}`)
+    return false
+  }
+}
+
+async function outletOrReceipt(deps: GoPublicTriggerDeps, clientId: string, workOrderId: string, extra: Partial<ReceiptRow>): Promise<YouTubeOutlet | null> {
+  try {
+    return await deps.outlet(clientId)
+  } catch (err) {
+    await notSent(deps, clientId, workOrderId, { status: 'failed', reason: 'queue_failed', channelId: 'unknown', ...extra, detail: { ...extra.detail, step: 'outlet_read', error: errText(err) } })
+    return null
+  }
+}
+
+export async function requestYouTubeGoPublic(click: GoPublicEventData, deps: GoPublicTriggerDeps = productionDeps): Promise<GoPublicTriggerResult> {
   if (!UUID.test(click.nonce) || !UUID.test(click.workOrderId) || !click.clickedBy || !Number.isFinite(Date.parse(click.clickedAt))) {
+    deps.log(`malformed click for work order ${String(click.workOrderId).slice(0, 40)}; not queued`)
     return 'invalid'
   }
+  const who = { authorizationNonce: click.nonce, authorizedBy: click.clickedBy }
+  const outlet = await outletOrReceipt(deps, click.clientId, click.workOrderId, who)
+  if (!outlet) return 'queue_failed'
+  if (!outlet.channelId) return 'no_channel'
+  if (!outlet.connected) {
+    await notSent(deps, click.clientId, click.workOrderId, { status: 'blocked', reason: 'outlet_not_connected', channelId: outlet.channelId, ...who })
+    return 'not_connected'
+  }
   try {
-    if (!(await deps.getChannelId(click.clientId))) return 'no_channel'
-    // The event id is the click id: the same click can never queue two runs.
     await deps.send({ id: `youtube-go-public:${click.nonce}`, name: YOUTUBE_GO_PUBLIC_REQUESTED_EVENT, data: { ...click } })
     return 'queued'
-  } catch {
+  } catch (err) {
+    await notSent(deps, click.clientId, click.workOrderId, { status: 'failed', reason: 'queue_failed', channelId: outlet.channelId, ...who, detail: { step: 'queue', error: errText(err) } })
     return 'queue_failed'
+  }
+}
+
+/** A scheduled go-public ran with nobody clicking: that is not this film's direct authorization, so YouTube stays put. */
+export async function recordScheduledNoClick(run: PromoteClick, deps: GoPublicTriggerDeps = productionDeps): Promise<ScheduledSkipResult> {
+  if (!UUID.test(run.workOrderId)) return 'invalid'
+  const detail = { facebookRequestId: run.requestId, weekCardGrantedBy: run.by, ranAt: run.at }
+  const outlet = await outletOrReceipt(deps, run.clientId, run.workOrderId, { detail })
+  if (!outlet) return 'failed'
+  if (!outlet.channelId) return 'no_channel'
+  const ok = await notSent(deps, run.clientId, run.workOrderId, { status: 'blocked', reason: 'scheduled_no_click', channelId: outlet.channelId, detail })
+  return ok ? 'recorded' : 'failed'
+}
+
+/** The production `PromoteYouTube` port (wired in promote/deps.ts). Both methods resolve, never reject. */
+export function createPromoteYouTube(deps: GoPublicTriggerDeps = productionDeps): PromoteYouTube {
+  return {
+    personConfirmed: async (click) => {
+      await requestYouTubeGoPublic({ clientId: click.clientId, nonce: click.requestId, workOrderId: click.workOrderId, clickedBy: click.by, clickedAt: click.at }, deps)
+    },
+    scheduledRan: async (run) => {
+      await recordScheduledNoClick(run, deps)
+    },
   }
 }

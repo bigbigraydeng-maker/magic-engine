@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
-import { requestYouTubeGoPublic } from '../go-public-trigger'
+import { createPromoteYouTube, recordScheduledNoClick, requestYouTubeGoPublic, type GoPublicTriggerDeps } from '../go-public-trigger'
+import { readYouTubeOutlet } from '../outlet'
 import { receiptText } from '../receipt-text'
+import type { ReceiptRow } from '../store'
 
+const CH = 'UCxxxxxxxxxxxxxxxxxxxxxx'
 const click = {
   clientId: 'c1',
   nonce: '11111111-1111-4111-8111-111111111111',
@@ -10,23 +13,66 @@ const click = {
   clickedAt: '2026-12-06T01:00:00.000Z',
 }
 
-describe('requestYouTubeGoPublic', () => {
-  it('queues one event whose id is the click id, carrying who clicked and when', async () => {
-    const send = vi.fn(async () => ({ event_ids: ['e1'] }))
-    expect(await requestYouTubeGoPublic(click, { getChannelId: async () => 'UC_x', send })).toBe('queued')
-    expect(send).toHaveBeenCalledWith({ id: `youtube-go-public:${click.nonce}`, name: 'youtube.go_public.requested', data: click })
+function harness(outlet: { connected: boolean; channelId: string | null } | Error, opts: { sendFails?: boolean; receiptFails?: boolean } = {}) {
+  const receipts: ReceiptRow[] = []
+  const logs: string[] = []
+  const send = vi.fn(async () => {
+    if (opts.sendFails) throw new Error('INNGEST_EVENT_SEND_FAILED:500')
+    return { event_ids: ['e1'] }
+  })
+  const deps: GoPublicTriggerDeps = {
+    outlet: async () => { if (outlet instanceof Error) throw outlet; return outlet },
+    send,
+    saveReceipt: async (r) => { if (opts.receiptFails) throw new Error('db down'); receipts.push(r) },
+    log: (m) => { logs.push(m) },
+  }
+  return { deps, send, receipts, logs }
+}
+
+describe('requestYouTubeGoPublic (person confirmed, authorization claimed)', () => {
+  it('connected outlet: queues one event whose id is the click id, carrying who clicked and when; no extra receipt', async () => {
+    const h = harness({ connected: true, channelId: CH })
+    expect(await requestYouTubeGoPublic(click, h.deps)).toBe('queued')
+    expect(h.send).toHaveBeenCalledTimes(1)
+    expect(h.send).toHaveBeenCalledWith({ id: `youtube-go-public:${click.nonce}`, name: 'youtube.go_public.requested', data: click })
+    expect(h.receipts).toEqual([])
   })
 
-  it('a client without a bound YouTube channel is a silent no-op', async () => {
-    const send = vi.fn()
-    expect(await requestYouTubeGoPublic(click, { getChannelId: async () => null, send })).toBe('no_channel')
-    expect(send).not.toHaveBeenCalled()
+  it('a client with no YouTube channel bound is a silent no-op (other clients stay exactly as they were)', async () => {
+    const h = harness({ connected: false, channelId: null })
+    expect(await requestYouTubeGoPublic(click, h.deps)).toBe('no_channel')
+    expect(h.send).not.toHaveBeenCalled()
+    expect(h.receipts).toEqual([])
   })
 
-  it('never throws: a queue or lookup failure is reported, the caller (Facebook) is untouched', async () => {
-    const boom = vi.fn(async () => { throw new Error('inngest down') })
-    expect(await requestYouTubeGoPublic(click, { getChannelId: async () => 'UC_x', send: boom })).toBe('queue_failed')
-    expect(await requestYouTubeGoPublic(click, { getChannelId: async () => { throw new Error('db') }, send: vi.fn() })).toBe('queue_failed')
+  it('channel bound but no live authorization for it: not queued, a receipt says so', async () => {
+    const h = harness({ connected: false, channelId: CH })
+    expect(await requestYouTubeGoPublic(click, h.deps)).toBe('not_connected')
+    expect(h.send).not.toHaveBeenCalled()
+    expect(h.receipts).toEqual([expect.objectContaining({
+      clientId: 'c1', channelId: CH, stage: 'public_step', status: 'blocked', reason: 'outlet_not_connected', noPublish: true,
+      workOrderId: click.workOrderId, authorizationNonce: click.nonce, authorizedBy: click.clickedBy,
+    })])
+  })
+
+  it('queue failure: never throws, written into a YouTube receipt', async () => {
+    const h = harness({ connected: true, channelId: CH }, { sendFails: true })
+    expect(await requestYouTubeGoPublic(click, h.deps)).toBe('queue_failed')
+    expect(h.receipts).toEqual([expect.objectContaining({ status: 'failed', reason: 'queue_failed', channelId: CH, noPublish: true, workOrderId: click.workOrderId })])
+    expect(h.receipts[0].detail).toMatchObject({ step: 'queue', error: expect.stringContaining('INNGEST_EVENT_SEND_FAILED') })
+  })
+
+  it('configuration unreadable: never throws, not queued, receipt with an unknown channel', async () => {
+    const h = harness(new Error('db'))
+    expect(await requestYouTubeGoPublic(click, h.deps)).toBe('queue_failed')
+    expect(h.send).not.toHaveBeenCalled()
+    expect(h.receipts).toEqual([expect.objectContaining({ status: 'failed', reason: 'queue_failed', channelId: 'unknown' })])
+  })
+
+  it('even the receipt write failing resolves quietly (only a log line)', async () => {
+    const h = harness({ connected: true, channelId: CH }, { sendFails: true, receiptFails: true })
+    await expect(requestYouTubeGoPublic(click, h.deps)).resolves.toBe('queue_failed')
+    expect(h.logs.join('\n')).toContain('receipt not written')
   })
 
   it.each([
@@ -35,9 +81,62 @@ describe('requestYouTubeGoPublic', () => {
     { clickedBy: '' },
     { clickedAt: 'yesterday' },
   ])('refuses a malformed click %j without sending', async (bad) => {
-    const send = vi.fn()
-    expect(await requestYouTubeGoPublic({ ...click, ...bad }, { getChannelId: async () => 'UC_x', send })).toBe('invalid')
-    expect(send).not.toHaveBeenCalled()
+    const h = harness({ connected: true, channelId: CH })
+    expect(await requestYouTubeGoPublic({ ...click, ...bad }, h.deps)).toBe('invalid')
+    expect(h.send).not.toHaveBeenCalled()
+  })
+})
+
+describe('recordScheduledNoClick (a scheduled go-public ran, nobody clicked)', () => {
+  const run = { clientId: 'c1', workOrderId: click.workOrderId, requestId: 'fb-req-1', by: 'pm@example.com', at: '2026-12-06T05:00:00.000Z' }
+
+  it('never queues YouTube; leaves one "scheduled, nobody clicked" receipt', async () => {
+    const h = harness({ connected: true, channelId: CH })
+    expect(await recordScheduledNoClick(run, h.deps)).toBe('recorded')
+    expect(h.send).not.toHaveBeenCalled()
+    expect(h.receipts).toEqual([expect.objectContaining({ status: 'blocked', reason: 'scheduled_no_click', channelId: CH, noPublish: true, workOrderId: run.workOrderId })])
+    expect(h.receipts[0].authorizedBy).toBeUndefined() // no YouTube authorization exists for this
+    expect(h.receipts[0].detail).toEqual({ facebookRequestId: 'fb-req-1', weekCardGrantedBy: 'pm@example.com', ranAt: run.at })
+  })
+
+  it('clients without a channel get nothing written', async () => {
+    const h = harness({ connected: false, channelId: null })
+    expect(await recordScheduledNoClick(run, h.deps)).toBe('no_channel')
+    expect(h.receipts).toEqual([])
+  })
+})
+
+describe('createPromoteYouTube (the port the promote action calls)', () => {
+  it('personConfirmed queues with the Facebook claim id as the click id', async () => {
+    const h = harness({ connected: true, channelId: CH })
+    await createPromoteYouTube(h.deps).personConfirmed({ clientId: 'c1', workOrderId: click.workOrderId, requestId: click.nonce, by: click.clickedBy, at: click.clickedAt })
+    expect(h.send).toHaveBeenCalledWith(expect.objectContaining({ id: `youtube-go-public:${click.nonce}`, data: click }))
+  })
+
+  it('scheduledRan never queues', async () => {
+    const h = harness({ connected: true, channelId: CH })
+    await createPromoteYouTube(h.deps).scheduledRan({ clientId: 'c1', workOrderId: click.workOrderId, requestId: 'r', by: 'a@b.c', at: click.clickedAt })
+    expect(h.send).not.toHaveBeenCalled()
+  })
+
+  it('neither method rejects, whatever breaks underneath', async () => {
+    const h = harness(new Error('db'), { receiptFails: true })
+    const port = createPromoteYouTube(h.deps)
+    await expect(port.personConfirmed({ clientId: 'c1', workOrderId: click.workOrderId, requestId: click.nonce, by: 'a', at: click.clickedAt })).resolves.toBeUndefined()
+    await expect(port.scheduledRan({ clientId: 'c1', workOrderId: click.workOrderId, requestId: 'r', by: 'a', at: click.clickedAt })).resolves.toBeUndefined()
+  })
+})
+
+describe('readYouTubeOutlet (truly connected = channel bound + live authorization for exactly that channel)', () => {
+  it.each([
+    { channel: null, active: [{ id: 'k1', account_id: CH }], want: { connected: false, channelId: null } },
+    { channel: CH, active: [], want: { connected: false, channelId: CH } },
+    { channel: CH, active: [{ id: 'k1', account_id: 'UCotherotherotherother12' }], want: { connected: false, channelId: CH } },
+    { channel: CH, active: [{ id: 'k0', account_id: 'UCotherotherotherother12' }, { id: 'k1', account_id: CH }], want: { connected: true, channelId: CH } },
+  ])('%j', async ({ channel, active, want }) => {
+    const listActive = vi.fn(async () => active)
+    expect(await readYouTubeOutlet('c1', { getChannelId: async () => channel, listActive })).toEqual(want)
+    if (!channel) expect(listActive).not.toHaveBeenCalled()
   })
 })
 
@@ -56,6 +155,12 @@ describe('receiptText', () => {
 
   it('explains a failed private upload with its own reason', () => {
     expect(r({ reason: 'staging_not_ready', detail: { stagingReason: 'channel_mismatch' } })).toContain('要频道主人重新授权')
+  })
+
+  it('the three "not sent" reasons of the click hook read in plain words', () => {
+    expect(r({ status: 'failed', reason: 'queue_failed' })).toContain('YouTube 这一下没排上')
+    expect(r({ reason: 'outlet_not_connected' })).toContain('YouTube 授权断了')
+    expect(r({ reason: 'scheduled_no_click' })).toContain('到点自动公开')
   })
 
   it('an unknown reason is still shown, never hidden', () => {

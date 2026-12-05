@@ -12,7 +12,8 @@ import { mutatePayload, readAuth, withAuth } from './payload-lock'
 import { resumeContext, runResumeConfirm, type ResumeContext } from './resume'
 import {
   CLAIM_LEASE_MS, PREVIEW_TTL_MS,
-  type PreviewData, type PreviewSlot, type PromoteDeps, type PromoteInput, type PromoteResult, type PromotedData, type TrafficRow,
+  type PreviewData, type PreviewSlot, type PromoteClick, type PromoteDeps, type PromoteInput, type PromoteResult, type PromotedData,
+  type PromoteYouTube, type TrafficRow,
 } from './types'
 
 type Fail = Extract<PromoteResult, { ok: false }>
@@ -116,16 +117,49 @@ export async function claim(deps: PromoteDeps, input: PromoteInput, t: ClaimTarg
 async function confirmStage(deps: PromoteDeps, input: PromoteInput, ctx: PromoteContext): Promise<PromoteResult> {
   const requestId = deps.uuid()
   const claimed = await claim(deps, input, claimTargetOf(ctx), { requestId, attemptId: requestId })
-  if ('ok' in claimed) return claimed
-  return executeClaimed(deps, ctx, claimed.payload, requestId)
+  if ('ok' in claimed) return claimed // preview, a failed claim or a used token never reach YouTube
+  try {
+    return await runClaimed(deps, ctx, claimed.payload, requestId)
+  } finally {
+    // This person's click on this film, after its authorization was claimed: YouTube follows once.
+    await tellYouTube(deps, 'personConfirmed', () => clickOf(ctx, claimed.payload, requestId))
+  }
+}
+
+/**
+ * The scheduled executor's entry (scheduled-action.ts claims under a week-card grant, nobody clicking).
+ * Facebook runs exactly as on the person-confirmed path; YouTube does not follow — at the scheduled time nobody
+ * clicked, which is not this film's direct authorization — and only a YouTube receipt says so.
+ */
+export async function executeClaimed(deps: PromoteDeps, ctx: PromoteContext, claimedPayload: Record<string, unknown>, requestId: string): Promise<PromoteResult> {
+  try {
+    return await runClaimed(deps, ctx, claimedPayload, requestId)
+  } finally {
+    await tellYouTube(deps, 'scheduledRan', () => clickOf(ctx, claimedPayload, requestId))
+  }
+}
+
+function clickOf(ctx: PromoteContext, claimedPayload: Record<string, unknown>, requestId: string): PromoteClick {
+  const auth = readAuth(claimedPayload)
+  return { clientId: ctx.order.client_id, workOrderId: ctx.order.id, requestId, by: auth.authorized_by ?? '', at: auth.claimed_at ?? '' }
+}
+
+/** YouTube side: called after Facebook, outcome ignored. Anything it throws is only logged; Facebook's result stands. */
+async function tellYouTube(deps: PromoteDeps, kind: keyof PromoteYouTube, click: () => PromoteClick): Promise<void> {
+  if (!deps.youtube) return
+  try {
+    await deps.youtube[kind](click())
+  } catch (e) {
+    try { deps.alert(`YouTube 侧没通知上(不影响 Facebook): ${sanitizeFailReason(e instanceof Error ? e.message : String(e))}`) } catch { /* logging must not break Facebook */ }
+  }
 }
 
 /**
  * Everything after a successful claim: call the platform (or sync an already-public reel), write the traffic
  * row then the order, the completion books, the first comment and the close-out. Shared by the person-confirmed
- * path above and the scheduled executor (scheduled-action.ts), which claims under a week-card grant instead.
+ * path above and the scheduled executor (through executeClaimed).
  */
-export async function executeClaimed(deps: PromoteDeps, ctx: PromoteContext, claimedPayload: Record<string, unknown>, requestId: string): Promise<PromoteResult> {
+async function runClaimed(deps: PromoteDeps, ctx: PromoteContext, claimedPayload: Record<string, unknown>, requestId: string): Promise<PromoteResult> {
   const facts = await decidePublished(deps, ctx, claimedPayload, requestId)
   if ('ok' in facts) return facts
   const trafficFail = await writeTraffic(deps, ctx, facts, requestId)

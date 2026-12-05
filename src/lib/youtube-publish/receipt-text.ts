@@ -38,6 +38,9 @@ const PUBLIC_REASON: Record<string, string> = {
   update_failed: 'YouTube 拒绝了改公开，没发',
   public_step_error: '后台出错，没发',
   go_public_error: '后台出错，没发',
+  queue_failed: 'Facebook 照常；YouTube 这一下没排上（后台队列出错），没发——告诉技术窗口补发这一条',
+  outlet_not_connected: 'Facebook 照常；YouTube 授权断了（频道还绑着，但没有对得上的有效授权），没发——要频道主人重新授权',
+  scheduled_no_click: '这条是排了时间、到点自动公开的，当时没人点，YouTube 不跟着发',
 }
 
 export interface ReceiptLike {

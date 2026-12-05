@@ -10,4 +10,6 @@ verify_how: PM 第一次点「公开」后，YouTube 回执是 published，且�
 ---
 按 §11：频率 中 / IMPACT 高（社媒第 4 站发布）/ 收入 中 → P2。风险 A 级。
 设计说明：docs/specs/2026-12-06-youtube-shorts-outlet.md。
+挂点（统筹 12-06 定）：周卡「同意这一周」当场转公开、Facebook 抢到这条片的授权之后，才发一次 YouTube；预览不发、没抢到不发、到点自动公开不发（回执写原因）。按钮只在这个客户 YouTube 真接通时写「Facebook + YouTube Shorts」。
 「已挂关联长视频」这一项 YouTube 接口做不了、也读不回，记录入口还没定，这一项现在一律不过 → 不会真公开，等统筹窗口定做法。
+周卡如果开的是「到点自动公开」，YouTube 不会发；Facebook 转公开在生产上还从没用过（12-06 查 37 条记录全无授权）。

@@ -17,7 +17,7 @@ export const REVIEW_OUTLETS: readonly OutletStatus[] = [
     key: 'youtube',
     label: 'YouTube Shorts',
     connected: true,
-    note: '人点「转公开」确认时同一下发 YouTube:先私享上传,七项检查都有证据、频道对得上才改公开,YouTube 读回是公开才算发出',
+    note: '只对接通了 YouTube 的客户:人在周卡点「同意这一周」当场转公开时同一下发 YouTube(到点自动公开的不跟):先私享上传,七项检查都有证据、频道对得上才改公开,YouTube 读回是公开才算发出',
   },
   {
     key: 'instagram',
