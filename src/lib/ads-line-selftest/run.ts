@@ -1,7 +1,8 @@
 /**
  * 广告线六站自测 · 一轮怎么跑（编排，依赖全部注入，测试用假的）。
  *
- * 开记录 → 【体检演示客户 → 喂题 → 查第 1、3–6 站 → 收题】（同一步，收题写在 finally 里）→ 推那一行（第 2 站）→ 写回执。
+ * 开记录 → 【体检演示客户 → 喂题 → 查第 1 站 → 卫青主脑考一题（留决定记录）→ 查第 3–6 站 → 收题】
+ * （同一步，收题写在 finally 里）→ 推那一行（第 2 站）→ 写回执。
  *
  * 🔴 先收题、再推送：推送卡住或重试时，假数据已经不在库里了（魏征 / 子牙 12-05 复审 P1）。
  * 🔴 体检不过、喂题失败、收题失败 = 自测这台机器自己坏了：整步抛错，让 Inngest 重跑这一步；
@@ -15,8 +16,9 @@
 import { cronRunIdFromInngestRun, type CronRunFinishOpts } from '@/lib/cron/run-logger'
 import { SELFTEST_CLIENT_ID } from './exam'
 import { buildLine, deliveryFix, deliveryPassed, summarize } from './line'
+import type { Diagnosis } from '@/lib/ads-strategy/portfolio/diagnostics/types'
 import type { SeedResult, SeedTable } from './seed'
-import { chainStations, station } from './stations'
+import { chainStations, station, type DiscoveryResult } from './stations'
 import type { DeliveryStatus, SelftestReceipt, StationResult } from './types'
 
 export interface SelftestDeps {
@@ -26,8 +28,11 @@ export interface SelftestDeps {
   checkExamClient(): Promise<void>
   seed(now: Date): Promise<SeedResult>
   clear(): Promise<Record<SeedTable, number>>
-  checkDiscovery(evalDate: string, evaluatedAt: string): Promise<StationResult>
-  checkLater(roundStartedAt: string): Promise<StationResult[]>
+  checkDiscovery(evalDate: string, evaluatedAt: string): Promise<DiscoveryResult>
+  /** 卫青主脑拿第 1 站的诊断结果考一题、留下决定记录（走主脑正式那条路，只是不调模型、不推送） */
+  decide(input: { diagnoses: Diagnosis[]; evalDate: string; roundStartedAt: string }): Promise<void>
+  /** decideError = 主脑考试入口报的错（没报错 = null），第 3 站写进依据 */
+  checkLater(roundStartedAt: string, decideError: string | null): Promise<StationResult[]>
   /** 把那一行推给 ME 自己人；返回现成 Telegram 发送的状态值 */
   sendLine(text: string): Promise<Exclude<DeliveryStatus, 'dry_run'>>
   now(): Date
@@ -51,6 +56,16 @@ interface ExamRound {
   removed: Record<string, number>
 }
 
+/** 主脑考一题。它出错不让整轮挂掉：错因交给第 3 站写进依据（那是广告线的事，不是自测机器坏了）。 */
+async function decideOrError(deps: SelftestDeps, input: Parameters<SelftestDeps['decide']>[0]): Promise<string | null> {
+  try {
+    await deps.decide(input)
+    return null
+  } catch (err) {
+    return (err instanceof Error ? err.message : String(err)).replace(/\s+/g, ' ').slice(0, 200)
+  }
+}
+
 /** 喂题 → 查站 → 收题。收题在 finally 里：查站出什么事都先删；删不掉就抛（盖过别的错），让这一步重跑。 */
 async function examRound(deps: SelftestDeps, roundStartedAt: string): Promise<ExamRound> {
   await deps.checkExamClient()
@@ -59,7 +74,8 @@ async function examRound(deps: SelftestDeps, roundStartedAt: string): Promise<Ex
   try {
     const seeded = await deps.seed(new Date(roundStartedAt))
     const first = await deps.checkDiscovery(seeded.evalDate, roundStartedAt)
-    result = { evalDate: seeded.evalDate, seeded: seeded.seeded, raw: [first, ...(await deps.checkLater(roundStartedAt))] }
+    const decideError = await decideOrError(deps, { diagnoses: first.diagnoses, evalDate: seeded.evalDate, roundStartedAt })
+    result = { evalDate: seeded.evalDate, seeded: seeded.seeded, raw: [first.station, ...(await deps.checkLater(roundStartedAt, decideError))] }
   } finally {
     removed = await deps.clear()
   }

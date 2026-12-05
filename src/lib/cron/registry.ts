@@ -517,6 +517,11 @@ const CRON_REGISTRY_ENTRIES = [
   // 🔴 schedule 不许手抄：唯一定义在 src/lib/inngest/functions/ads-line-selftest.ts 的 ADS_LINE_SELFTEST_CRON（去掉 TZ 前缀）。
   { service: 'inngest:cloud-ads-line-selftest', jobName: 'ads-line-selftest', schedule: '15 7 * * *', logsRuns: true, scheduler: 'inngest', addedAt: '2026-12-04' },
 
+  // 卫青 · 主脑早报：每天新西兰 07:40 读当月目标进度 + 巡察发现，排今天最值得做的 1–3 件，推 ME 自己人的 Telegram。
+  // 只提议不动手（不向内核提交、不调广告平台、不外发客户）；决定记录在本表 summary。只对 weiqing-head/client-config.ts 里配了的客户跑。
+  // 🔴 schedule 不许手抄：唯一定义在 src/lib/inngest/functions/ads-weiqing-head.ts 的 ADS_WEIQING_HEAD_CRON（去掉 TZ 前缀）。
+  { service: 'inngest:cloud-ads-weiqing-head', jobName: 'ads-weiqing-head', schedule: '40 7 * * *', logsRuns: true, scheduler: 'inngest', addedAt: '2026-12-05' },
+
   // Intraday spend samples for the close-of-day forecast. Every 10 minutes on the
   // existing frequent dispatcher. Read-only Meta insights. Does not change other schedules.
   { service: 'ad-intraday-spend-sample', jobName: 'ad-intraday-spend-sample', schedule: '*/10 * * * *', logsRuns: true, addedAt: '2026-11-09',
@@ -608,4 +613,9 @@ export const UNSCHEDULED_CRON_ROUTES: Readonly<Record<string, string>> = {
   // Render 上这条从 2026-10-24 审计起已是暂停、30 天没有运行。不进 dispatcher。
   // 路由留着给人手补跑。恢复时要重新加登记、加进 DISPATCH_CATALOG，并在 Render 打开它。
   'oztop-seo-optimizer': '2026-10-24 审计时 Render 上已暂停且 30 天无运行，不进 dispatcher',
+
+  // 卫青 · 主脑的考试记录（src/lib/ads-strategy/agents/weiqing-head/exam.ts）：每天跟着广告线六站自测（ads-line-selftest）
+  // 那一轮写一行，记下主脑对演示旅行社假题的决定，给自测第 3 站「决定」查。它不是独立周期任务——自测有没有跑，
+  // 看 ads-line-selftest 那条登记就够了；把它也排班会让健康检查重复报同一件事。
+  'ads-weiqing-head-exam': '跟着 ads-line-selftest 每轮写一行考试决定记录，不独立排班；自测跑没跑看 ads-line-selftest 那条登记',
 }
