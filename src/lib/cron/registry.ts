@@ -430,6 +430,10 @@ const CRON_REGISTRY_ENTRIES = [
   { service: 'inngest:cloud-social-account-audit', jobName: 'social-account-audit', schedule: '0 6 * * 1', logsRuns: true, scheduler: 'inngest', addedAt: '2026-11-05' },
   // 社媒每周回看建议：公开满 72 小时的 Reel 成绩 → 多做/少做建议；只读、不改设置、不外发、不花钱。🔴 schedule 唯一定义在 src/lib/inngest/functions/cloud-social-readback-weekly.ts 的 READBACK_WEEKLY_CRON。
   { service: 'inngest:cloud-social-readback-weekly', jobName: 'social-readback-weekly', schedule: '10 6 * * 1', logsRuns: true, scheduler: 'inngest', addedAt: '2026-11-05' },
+  // 社媒线六站自测 + 四平台体检：每天新西兰 07:25 把开着每周社媒循环的客户的社媒线按库里记录走一遍，推一行给 ME 自己人；回执写这一行 job 名。
+  // 只读、不发布、不调平台接口、不外发给客户、不花钱。🔴 schedule 唯一定义在 src/lib/inngest/functions/social-line-selftest.ts 的 SOCIAL_LINE_SELFTEST_CRON。
+  // 部署后正式环境启动时自动登记到 Inngest（src/lib/inngest/sync-on-boot.ts）；登记失败 Render 日志有 inngest boot sync failed。
+  { service: 'inngest:cloud-social-line-selftest', jobName: 'social-line-selftest', schedule: '25 7 * * *', logsRuns: true, scheduler: 'inngest', addedAt: '2026-12-06' },
   // Reel 按日公开：每 30 分钟醒一次（新西兰时间），到了客户发布时点（默认 18:00）才把当天已在周卡上授权的 Reel 走转公开；
   // 总开关 WEEKLY_PACK_REEL_SCHEDULED_PUBLIC 关着也写一行 disabled 回执，所以每次醒来都有一行。
   // 🔴 schedule 不许手抄：唯一定义在 src/lib/inngest/functions/cloud-reel-scheduled-go-public.ts 的 REEL_SCHEDULED_CRON。
