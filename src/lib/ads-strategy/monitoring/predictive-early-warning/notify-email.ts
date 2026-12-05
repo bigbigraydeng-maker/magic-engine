@@ -1,25 +1,34 @@
 import { Resend } from 'resend'
 import { meMailFrom } from '@/lib/email/sender'
 import type { CostMetric } from '@/lib/ads-strategy/portfolio/goal-context'
-import { metricLabel } from './compare'
+import { metricLabel, resultNoun } from './compare'
 import { deliverEarlyWarningTelegram, type EarlyWarningTelegramStatus } from './notify-telegram'
 
-export interface EarlyWarningEmailFacts {
+interface BaseFacts {
   clientName: string
   clientId: string
-  entityId: string
-  level: 'adset' | 'campaign'
-  metric: CostMetric
   accountDay: string
-  todayCprMajor: number | null
-  baselineCprMajor: number
-  spendMajor: number
   currency: string
-  zeroResults: boolean
-  kind: 'cpl_spike' | 'spend_over_cap_margin'
-  capMajor?: number
-  forecastOrSpendMajor?: number
 }
+
+/** One alert. Every number shown to the reader comes from here; nothing is guessed in the wording. */
+export type EarlyWarningEmailFacts = BaseFacts & (
+  | {
+      kind: 'cpl_spike'
+      level: 'adset' | 'campaign'
+      entityId: string
+      entityName: string | null
+      metric: CostMetric
+      spendMajor: number
+      resultCount: number
+      todayCprMajor: number | null
+      baselineCprMajor: number
+      baselineDays: number
+    }
+  | { kind: 'spend_over_cap_margin'; capMajor: number; spendMajor: number; forecast: boolean }
+  | { kind: 'yesterday_over_target'; metric: CostMetric; spendMajor: number; resultCount: number; targetMajor: number }
+  | { kind: 'under_delivery'; spendMajor: number; usualMajor: number }
+)
 
 export type EarlyWarningEmailStatus = 'sent' | 'no_recipients' | 'no_api_key' | 'send_failed'
 
@@ -28,26 +37,58 @@ export interface EarlyWarningMailer {
 }
 
 export function buildEarlyWarningSubject(facts: EarlyWarningEmailFacts): string {
-  if (facts.kind === 'spend_over_cap_margin') {
-    return `【广告提醒】${facts.clientName} 预计日花费将超上限（${facts.accountDay}）`
-  }
-  return `【广告预警】${facts.clientName} 今日${metricLabel(facts.metric)}偏高（${facts.accountDay}）`
+  return `【广告预警】${facts.clientName} ${headline(facts)}（${facts.accountDay}）`
 }
 
 export function buildEarlyWarningText(facts: EarlyWarningEmailFacts): string {
-  const lines = [
-    facts.kind === 'spend_over_cap_margin'
-      ? `${facts.clientName} 在 ${facts.accountDay} 的账户花费预计将超过已批准日上限。`
-      : `${facts.clientName}：${facts.level === 'adset' ? '广告组' : '广告系列'} ${facts.entityId} 今日 ${metricLabel(facts.metric)} 明显高于近 7 个完整自然日的平均。`,
-    facts.kind === 'spend_over_cap_margin'
-      ? `预计/当前合计约 ${facts.forecastOrSpendMajor?.toFixed(2)} ${facts.currency}，日上限 ${facts.capMajor?.toFixed(2)} ${facts.currency}。`
-      : facts.zeroResults
-        ? `今日已花费 ${facts.spendMajor.toFixed(2)} ${facts.currency}，尚无${facts.metric === 'leads' ? '留资' : facts.metric === 'messaging' ? '私信对话' : '成效'}，按规则视为超标。`
-        : `今日约 ${facts.todayCprMajor?.toFixed(2)} ${facts.currency}，7 日均约 ${facts.baselineCprMajor.toFixed(2)} ${facts.currency}（超出 20% 阈值）。`,
+  return [
+    `⚠️ ${facts.clientName} 广告：${headline(facts)}`,
+    ...detail(facts),
     '这条只是提醒，系统没有自动暂停或改预算。',
-    `详情： https://app.magicengine.com.au/dashboard/clients/${encodeURIComponent(facts.clientId)}/ads-health`,
-  ]
-  return lines.join('\n')
+    `看细节：https://app.magicengine.com.au/dashboard/clients/${encodeURIComponent(facts.clientId)}/ads-health`,
+  ].join('\n')
+}
+
+/** One plain line: also what the to-do list and the daily patrol show. */
+export function headline(facts: EarlyWarningEmailFacts): string {
+  switch (facts.kind) {
+    case 'cpl_spike': {
+      const name = `${facts.level === 'adset' ? '广告组' : '广告系列'}「${facts.entityName ?? facts.entityId}」`
+      if (facts.todayCprMajor === null) return `${name}今天花了 ${money(facts.spendMajor, facts)}，还没有${resultNoun(facts.metric)}`
+      const pct = Math.round((facts.todayCprMajor / facts.baselineCprMajor - 1) * 100)
+      return `${name}今天${metricLabel(facts.metric)} ${money(facts.todayCprMajor, facts)}，比前几天贵 ${pct}%`
+    }
+    case 'spend_over_cap_margin':
+      return facts.forecast ? '今天预计会花超每天上限' : '昨天花超了每天上限'
+    case 'yesterday_over_target':
+      return facts.resultCount > 0
+        ? `昨天${metricLabel(facts.metric)} ${money(facts.spendMajor / facts.resultCount, facts)}，高过合格线`
+        : `昨天花了 ${money(facts.spendMajor, facts)}，一个${resultNoun(facts.metric)}都没有`
+    case 'under_delivery':
+      return '今天的钱花得比平时慢一半以上'
+  }
+}
+
+function detail(facts: EarlyWarningEmailFacts): string[] {
+  switch (facts.kind) {
+    case 'cpl_spike': {
+      const lines = [
+        `今天到现在：花 ${money(facts.spendMajor, facts)}，${facts.resultCount} 个${resultNoun(facts.metric)}；前 ${facts.baselineDays} 天平均每个 ${money(facts.baselineCprMajor, facts)}。`,
+      ]
+      if (facts.resultCount < 5) lines.push('条数还少，有运气成分，先看一轮再动。')
+      return lines
+    }
+    case 'spend_over_cap_margin':
+      return [`${facts.forecast ? '预计全天' : '昨天全天'}花 ${money(facts.spendMajor, facts)}，每天上限 ${money(facts.capMajor, facts)}。`]
+    case 'yesterday_over_target':
+      return [`昨天花 ${money(facts.spendMajor, facts)}，${facts.resultCount} 个${resultNoun(facts.metric)}；合格线是每个 ${money(facts.targetMajor, facts)}。`]
+    case 'under_delivery':
+      return [`今天到现在花 ${money(facts.spendMajor, facts)}，平时这个时候大约 ${money(facts.usualMajor, facts)}。先看广告有没有被暂停、付款有没有问题。`]
+  }
+}
+
+function money(value: number, facts: { currency: string }): string {
+  return `${value.toFixed(2)} ${facts.currency}`
 }
 
 export async function deliverEarlyWarningEmail(
