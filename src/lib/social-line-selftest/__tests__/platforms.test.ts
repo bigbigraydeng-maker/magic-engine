@@ -16,7 +16,7 @@ function byPlatform(checks: ReturnType<typeof checkPlatforms>) {
 }
 
 describe('四平台体检', () => {
-  it('🔴 主页授权一天后到期（不能自己续）→ 授权快到期；没登记 IG → 没连；YouTube / TikTok 连着但工厂没出口 → 没接', () => {
+  it('🔴 主页授权一天后到期（不能自己续）→ 授权快到期；没登记 IG → 没连；YouTube 连着、审核页出口已接 → 通；TikTok 连着但工厂没出口 → 没接', () => {
     const f = facts({
       connections: [
         conn({ token_expiry: iso(-1) }),
@@ -31,12 +31,13 @@ describe('四平台体检', () => {
     expect(p.facebook.word).toBe('授权快到期')
     expect(p.facebook.connection).toMatchObject({ renews_itself: false, days_left: 1 })
     expect(p.instagram.word).toBe('没连')
-    expect(p.youtube.word).toBe('没接')
-    expect(p.youtube.outlet.note).toContain('写死只演练')
+    expect(p.youtube.word).toBe('通')
+    expect(p.youtube.outlet).toMatchObject({ wired: true })
+    expect(p.youtube.outlet.note).toContain('七项检查')
     expect(p.tiktok.word).toBe('没接')
     expect(p.tiktok.connection).toMatchObject({ authorization: 'refresh_pending', renews_itself: true })
     expect(checks.every(c => c.basis === 'system_records_only')).toBe(true)
-    expect(platformsText(checks)).toBe('Facebook 授权快到期、Instagram 没连、YouTube 没接、TikTok 没接')
+    expect(platformsText(checks)).toBe('Facebook 授权快到期、Instagram 没连、YouTube 通、TikTok 没接')
   })
 
   it('主页授权还早 → 通；已过期 → 授权已过期', () => {

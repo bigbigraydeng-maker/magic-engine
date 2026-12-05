@@ -136,8 +136,10 @@ export function judgePublish(f: LineFacts, now: Date): SocialStationResult {
   const drafts = f.orders.filter(o => o.published?.video_state === 'DRAFT' && after(o.published.published_at, since)).length
   const manualPublic = [...f.orders, ...f.public_orders].filter(o => o.published?.video_state === 'PUBLISHED' && o.published.estimated).length
   const lastPublic = lastSystemPublic(f)
+  const youtubeLive = f.youtube.published_in_window
   const evidence = {
     public_after_approval: live.length,
+    youtube_public_after_approval: youtubeLive,
     approved_in_window: madeVideos(f, now).filter(o => o.approved).length,
     uploaded_as_draft: drafts,
     manual_public_total: manualPublic,
@@ -145,7 +147,10 @@ export function judgePublish(f: LineFacts, now: Date): SocialStationResult {
     stories_sent_in_window: f.stories.sent_in_window,
     story_readback_exists: false,
   }
-  if (live.length > 0) return station(4, 'pass', `${live.length} 条片经人点头后公开，平台读回确认是公开`, evidence)
+  if (live.length > 0 || youtubeLive > 0) {
+    const counted = youtubeLive === 0 ? `${live.length} 条片` : live.length === 0 ? `YouTube ${youtubeLive} 条片` : `Facebook ${live.length} 条、YouTube ${youtubeLive} 条片`
+    return station(4, 'pass', `${counted}经人点头后公开，平台读回确认是公开`, evidence)
+  }
   const parts = [`最近 ${LOOKBACK_DAYS} 天没有一条片经人点头后公开、并由平台读回确认`]
   if (drafts > 0) parts.push(`传上去存成草稿 ${drafts} 条`)
   parts.push(lastPublic ? `系统最近一次公开在 ${nzDate(lastPublic)}` : '系统从没公开过一条')

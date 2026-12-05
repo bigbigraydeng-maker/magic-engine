@@ -8,6 +8,10 @@ import { isAssetOnly } from '@/lib/factory/deliverable'
 import { isValidChannelId } from './oauth'
 import type { GateResult } from './gates'
 import { checkTopicAlignment } from '@/lib/factory/topic-alignment-store'
+import { factoryVideoUrl } from '@/lib/factory/outlets'
+import { shortsDescription, shortsTitle } from './shorts-copy'
+import { musicIdOf, type GateOrderRow } from './gate-facts'
+import type { RecentYouTubeMusic } from './gate-evidence'
 
 export type ReceiptStage = 'staging' | 'public_step'
 export type ReceiptStatus = 'pending' | 'blocked' | 'staged' | 'dry_run_ok' | 'published' | 'failed'
@@ -69,26 +73,52 @@ export async function claimClientChannelTarget(clientId: string, channelId: stri
   return Array.isArray(data) && data.length === 1 && data[0]?.id === clientId
 }
 
-/** Factory output only: an approved work order of this client with an https video. Read-only. */
+/** Work orders past review: approved, or already handed to the Facebook publisher (draft or public). */
+const REVIEWED_ORDER_STATUSES = new Set(['approved', 'published'])
+
+/**
+ * Factory output only: a reviewed work order of this client whose video sits in the factory's own
+ * storage (template renders and uploaded films alike). Read-only. Title and description come from
+ * what the viewer sees, never from the internal `angle` note.
+ */
 export async function getApprovedWorkOrder(
   clientId: string,
   workOrderId: string,
 ): Promise<ApprovedWorkOrder | null> {
   const { data, error } = await supabaseAdmin
     .from('content_work_orders')
-    .select('id, status, angle, output, brief')
+    .select('id, status, output, brief')
     .eq('id', workOrderId)
     .eq('client_id', clientId)
     .maybeSingle()
   if (error) throw error
-  if (!data || (data as { status: string }).status !== 'approved') return null
-  const row = data as { id: string; angle: string; output: Record<string, unknown> | null; brief: unknown }
+  return data ? reviewedOrderForUpload(data as ReviewedOrderRow, process.env.NEXT_PUBLIC_SUPABASE_URL) : null
+}
+
+export interface ReviewedOrderRow {
+  id: string
+  status: string
+  output: Record<string, unknown> | null
+  brief: unknown
+}
+
+/** Pure: what may be uploaded for this work order, or null. */
+export function reviewedOrderForUpload(row: ReviewedOrderRow, supabaseUrl: string | undefined): ApprovedWorkOrder | null {
+  if (!REVIEWED_ORDER_STATUSES.has(row.status)) return null
   // asset_only material must never leave the factory, even if it was somehow marked approved.
   if (isAssetOnly(row.brief)) return null
-  const url = row.output?.['video_path']
-  if (typeof url !== 'string' || !url.startsWith('https://')) return null
-  const caption = typeof row.output?.['caption'] === 'string' ? (row.output['caption'] as string) : ''
-  return { id: row.id, videoUrl: url, title: row.angle.slice(0, 100), description: caption }
+  const videoUrl = factoryVideoUrlOf(row.output?.['video_path'], supabaseUrl)
+  const title = shortsTitle(row.brief)
+  if (!videoUrl || !title) return null
+  return { id: row.id, videoUrl, title, description: shortsDescription(row.brief) }
+}
+
+/** Storage-relative factory path -> public URL. Full URLs pass through; the downloader enforces the host. */
+function factoryVideoUrlOf(path: unknown, supabaseUrl: string | undefined): string | null {
+  if (typeof path !== 'string' || !path.trim()) return null
+  if (path.startsWith('https://')) return path
+  if (path.includes('..') || path.startsWith('/') || /^[a-z]+:/i.test(path)) return null
+  return supabaseUrl ? factoryVideoUrl(path, supabaseUrl) : null
 }
 
 /** Organic factory output only: a scheduled YouTube post with an https final video. Read-only. */
@@ -131,13 +161,21 @@ export async function insertReceipt(r: ReceiptRow): Promise<void> {
   if (error) throw error
 }
 
+export interface StagedVideo {
+  videoId: string
+  channelId: string
+  workOrderId: string | null
+  thumbnailUrl: string | null
+  gates: GateResult[]
+}
+
 export async function findStagedReceipt(
   clientId: string,
   match: { workOrderId: string } | { contentPostId: string } | { videoId: string },
-): Promise<{ videoId: string; channelId: string; gates: GateResult[] } | null> {
+): Promise<StagedVideo | null> {
   let q = supabaseAdmin
     .from('youtube_publish_receipts')
-    .select('video_id, channel_id, detail')
+    .select('video_id, channel_id, work_order_id, detail')
     .eq('client_id', clientId)
     .eq('stage', 'staging')
     .eq('status', 'staged')
@@ -149,8 +187,62 @@ export async function findStagedReceipt(
   const { data, error } = await q.order('created_at', { ascending: false }).limit(1).maybeSingle()
   if (error) throw error
   if (!data) return null
-  const row = data as { video_id: string; channel_id: string; detail: { gates?: GateResult[] } | null }
-  return { videoId: row.video_id, channelId: row.channel_id, gates: row.detail?.gates ?? [] }
+  const row = data as {
+    video_id: string; channel_id: string; work_order_id: string | null
+    detail: { gates?: GateResult[]; thumbnailUrl?: string | null } | null
+  }
+  return {
+    videoId: row.video_id,
+    channelId: row.channel_id,
+    workOrderId: row.work_order_id,
+    thumbnailUrl: row.detail?.thumbnailUrl ?? null,
+    gates: row.detail?.gates ?? [],
+  }
+}
+
+/** The review data the seven gates are built from. Read-only; null if not this client's order. */
+export async function getGateOrderRow(clientId: string, workOrderId: string): Promise<GateOrderRow | null> {
+  const { data, error } = await supabaseAdmin
+    .from('content_work_orders')
+    .select('output, review_ref, brief')
+    .eq('id', workOrderId)
+    .eq('client_id', clientId)
+    .maybeSingle()
+  if (error) throw error
+  return data ? (data as GateOrderRow) : null
+}
+
+/** The client's own website domain (fact-source gate). */
+export async function getClientDomain(clientId: string): Promise<string | null> {
+  const { data, error } = await supabaseAdmin.from('clients').select('domain').eq('id', clientId).maybeSingle()
+  if (error) throw error
+  const domain = (data as { domain?: string | null } | null)?.domain
+  return typeof domain === 'string' && domain.trim() ? domain.trim() : null
+}
+
+/** Background tracks of this client's videos made public on YouTube since `sinceIso`. */
+export async function recentYouTubeMusic(clientId: string, sinceIso: string): Promise<RecentYouTubeMusic[]> {
+  const { data, error } = await supabaseAdmin
+    .from('youtube_publish_receipts')
+    .select('video_id, work_order_id, created_at')
+    .eq('client_id', clientId)
+    .eq('stage', 'public_step')
+    .eq('status', 'published')
+    .gte('created_at', sinceIso)
+  if (error) throw error
+  const rows = (data ?? []) as Array<{ video_id: string | null; work_order_id: string | null; created_at: string }>
+  const orderIds = [...new Set(rows.map((r) => r.work_order_id).filter((id): id is string => Boolean(id)))]
+  const music = new Map<string, string | null>()
+  if (orderIds.length > 0) {
+    const res = await supabaseAdmin.from('content_work_orders').select('id, brief').eq('client_id', clientId).in('id', orderIds)
+    if (res.error) throw res.error
+    for (const o of (res.data ?? []) as Array<{ id: string; brief: unknown }>) music.set(o.id, musicIdOf(o.brief))
+  }
+  return rows.map((r) => ({
+    videoId: r.video_id ?? 'unknown',
+    musicId: r.work_order_id ? music.get(r.work_order_id) ?? null : null,
+    publishedAt: r.created_at,
+  }))
 }
 
 /**
@@ -215,4 +307,35 @@ export async function consumeAuthorization(
   if (!data) return null
   const r = data as { client_id: string; channel_id: string; video_id: string; granted_by: string; granted_at: string }
   return { clientId: r.client_id, channelId: r.channel_id, videoId: r.video_id, grantedBy: r.granted_by, grantedAt: r.granted_at }
+}
+
+export interface LatestYouTubeResult {
+  workOrderId: string
+  stage: string
+  status: string
+  reason: string | null
+  videoId: string | null
+  detail: Record<string, unknown> | null
+  createdAt: string
+}
+
+/** Newest YouTube receipt per work order (for the person who clicked go-public). Read-only. */
+export async function latestYouTubeResults(clientId: string, workOrderIds: string[]): Promise<LatestYouTubeResult[]> {
+  if (workOrderIds.length === 0) return []
+  const { data, error } = await supabaseAdmin
+    .from('youtube_publish_receipts')
+    .select('work_order_id, stage, status, reason, video_id, detail, created_at')
+    .eq('client_id', clientId)
+    .in('work_order_id', workOrderIds)
+    .order('created_at', { ascending: false })
+    .limit(500)
+  if (error) throw error
+  const seen = new Set<string>()
+  const out: LatestYouTubeResult[] = []
+  for (const r of (data ?? []) as Array<{ work_order_id: string; stage: string; status: string; reason: string | null; video_id: string | null; detail: Record<string, unknown> | null; created_at: string }>) {
+    if (seen.has(r.work_order_id)) continue
+    seen.add(r.work_order_id)
+    out.push({ workOrderId: r.work_order_id, stage: r.stage, status: r.status, reason: r.reason, videoId: r.video_id, detail: r.detail, createdAt: r.created_at })
+  }
+  return out
 }

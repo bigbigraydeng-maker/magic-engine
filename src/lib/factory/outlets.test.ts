@@ -3,9 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { REVIEW_OUTLETS, factoryVideoUrl } from './outlets';
 
 describe('REVIEW_OUTLETS', () => {
-  it('lists the five outlets in the expected order', () => {
+  it('lists the six outlets in the expected order', () => {
     expect(REVIEW_OUTLETS.map((outlet) => outlet.key)).toEqual([
       'facebook',
+      'youtube',
       'instagram',
       'tiktok',
       'ads',
@@ -13,12 +14,19 @@ describe('REVIEW_OUTLETS', () => {
     ]);
   });
 
-  it('marks only facebook as connected', () => {
+  it('marks only facebook and youtube as connected', () => {
     const connectedKeys = REVIEW_OUTLETS.filter((outlet) => outlet.connected).map(
       (outlet) => outlet.key,
     );
 
-    expect(connectedKeys).toEqual(['facebook']);
+    expect(connectedKeys).toEqual(['facebook', 'youtube']);
+  });
+
+  it('says YouTube only goes public after the seven checks and a public read-back', () => {
+    const youtube = REVIEW_OUTLETS.find((outlet) => outlet.key === 'youtube');
+
+    expect(youtube?.note).toContain('七项检查');
+    expect(youtube?.note).toContain('读回是公开');
   });
 
   it('starts every unconnected note with 未接通', () => {

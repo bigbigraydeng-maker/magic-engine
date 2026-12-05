@@ -1,0 +1,68 @@
+/**
+ * One YouTube receipt -> one plain-Chinese line for the person who clicked go-public.
+ * Pure. Says what happened and, when it did not go public, the first thing to do about it.
+ */
+
+import type { PublishGateId } from './gates'
+
+export const GATE_LABEL: Record<PublishGateId, string> = {
+  thumbnail_9x16_verified: '9:16 封面已核',
+  title_matches_footage: '标题对得上画面',
+  best_frame_in_first_second: '最好的一帧在第一秒',
+  linked_long_video_saved: '已挂关联长视频',
+  bgm_not_repeated_in_7_days: '7 天内配乐不重复',
+  no_price_on_screen: '画面上没有价格',
+  facts_have_website_evidence: '事实都能在官网找到',
+}
+
+const STAGING_REASON: Record<string, string> = {
+  channel_not_configured: '这个客户没绑 YouTube 频道',
+  work_order_not_approved: '这条片不在可发状态，或找不到成片文件',
+  already_staged: '这条片有一次上传没结束（或传上去了没确认），不重复传，要人去 YouTube 工作室看一眼',
+  channel_mismatch: '授权的谷歌账号管不了这个频道，要频道主人重新授权',
+  readback_mismatch: '传上去后读回不是私享或频道不对，要人去 YouTube 工作室看一眼',
+  staging_error: '上传出错（网络、额度或授权过期）',
+  preflight_error: '上传前读资料出错',
+}
+
+const PUBLIC_REASON: Record<string, string> = {
+  authorization_invalid: '这次点击的授权无效（用过了或超过 30 分钟），没发',
+  video_not_staged: '没找到这条片的私享上传，没发',
+  channel_config_changed: '点击之后频道设置改过，没发',
+  channel_mismatch: '授权的谷歌账号管不了这个频道，没发；要频道主人重新授权',
+  video_not_found: 'YouTube 上找不到这条私享视频，没发',
+  video_on_other_channel: '这条视频在别的频道上，没发',
+  already_public: '这条在 YouTube 上已经是公开',
+  thumbnail_missing: 'YouTube 还没生成封面（还在处理），没发；过几分钟再点一次',
+  status_unknown: '已提交改公开，但读回不是公开——去 YouTube 工作室看这条现在是什么状态',
+  update_failed: 'YouTube 拒绝了改公开，没发',
+  public_step_error: '后台出错，没发',
+  go_public_error: '后台出错，没发',
+}
+
+export interface ReceiptLike {
+  stage: string
+  status: string
+  reason: string | null
+  detail: Record<string, unknown> | null
+}
+
+function blockingText(detail: Record<string, unknown> | null): string {
+  const blocking = Array.isArray(detail?.['blockingGates']) ? (detail!['blockingGates'] as Array<{ id?: string }>) : []
+  const names = blocking.map((b) => GATE_LABEL[b.id as PublishGateId] ?? String(b.id)).filter(Boolean)
+  return names.length > 0 ? `七项检查没全过：${names.join('、')}，没发` : '七项检查没全过，没发'
+}
+
+export function receiptText(r: ReceiptLike): string {
+  if (r.status === 'published') return '已公开，YouTube 读回确认是公开'
+  if (r.status === 'staged') return '已私享上传，等人点「转公开」'
+  if (r.status === 'pending') return '正在私享上传'
+  if (r.status === 'dry_run_ok') return '演练通过（没发）'
+  if (r.reason === 'gates_not_passed') return blockingText(r.detail)
+  if (r.reason === 'staging_not_ready') {
+    const why = typeof r.detail?.['stagingReason'] === 'string' ? STAGING_REASON[r.detail['stagingReason'] as string] : undefined
+    return `私享上传没成：${why ?? '原因见回执'}，没发`
+  }
+  const table = r.stage === 'staging' ? STAGING_REASON : PUBLIC_REASON
+  return (r.reason && table[r.reason]) || `没发（${r.reason ?? r.status}）`
+}
