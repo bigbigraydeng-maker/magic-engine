@@ -37,6 +37,8 @@ export interface StagingEventData {
 export interface PublicAuthorizedEventData {
   clientId: string
   nonce: string
+  /** Labels every receipt of this public step with the film; set by the go-public path (click already verified). */
+  workOrderId?: string
 }
 
 /** A person confirmed going public for this film. `nonce` is that click's request id (uuid). */
@@ -168,7 +170,10 @@ export async function runPublicStep(
   const requestId = randomUUID()
   const grant = await deps.consume(ev.nonce, ev.clientId)
   const save = async (r: Partial<ReceiptRow> & Pick<ReceiptRow, 'status' | 'channelId'>): Promise<ReceiptRow> => {
-    const row: ReceiptRow = { requestId, clientId: ev.clientId, stage: 'public_step', noPublish: true, authorizationNonce: ev.nonce, ...r }
+    const row: ReceiptRow = {
+      requestId, clientId: ev.clientId, stage: 'public_step', noPublish: true, authorizationNonce: ev.nonce,
+      ...(ev.workOrderId ? { workOrderId: ev.workOrderId } : {}), ...r,
+    }
     await deps.saveReceipt(row)
     return row
   }
@@ -197,7 +202,7 @@ export async function runPublicStep(
   }
   return save({
     ...who,
-    workOrderId: staged?.workOrderId ?? undefined,
+    workOrderId: staged?.workOrderId ?? ev.workOrderId,
     status: receipt.status,
     reason: receipt.reason,
     noPublish: receipt.noPublish,
@@ -206,17 +211,33 @@ export async function runPublicStep(
 }
 
 export interface GoPublicDeps {
+  /**
+   * Re-reads the Facebook side's record of this click: true only when this person's claim on this film, with this
+   * request id and claim time, is there — the event alone is never trusted.
+   */
+  verifyClick: (ev: GoPublicEventData) => Promise<boolean>
+  getChannelId: (clientId: string) => Promise<string | null>
   findStaged: (clientId: string, workOrderId: string) => Promise<StagedVideo | null>
+  /**
+   * Gates that depend only on the work order, checked before any upload so a film that cannot pass them does not
+   * leave a private copy on the channel. null = the film cannot be read; staging then refuses it without uploading.
+   */
+  preUploadGates: (clientId: string, workOrderId: string) => Promise<GateWithNote[] | null>
   stage: (ev: StagingEventData) => Promise<ReceiptRow>
   grant: (g: { nonce: string; clientId: string; channelId: string; videoId: string; grantedBy: string; grantedAt: string }) => Promise<void>
   publicStep: (ev: PublicAuthorizedEventData) => Promise<ReceiptRow>
   saveReceipt: (r: ReceiptRow) => Promise<void>
 }
 
+const notPassing = (gates: GateWithNote[]) => gates
+  .filter((g) => g.status !== 'pass' || !g.evidence?.trim())
+  .map((g) => ({ id: g.id, reason: g.status === 'pass' ? 'pass without evidence' : g.status }))
+
 /**
- * One confirmed click -> reuse the private upload of this film (or make it) -> one-time grant bound
- * to that video and dated at the click -> public step in execute mode. Never uploads twice: an
- * existing staged video is reused, and staging itself refuses when an earlier attempt is unresolved.
+ * One confirmed click -> verified against the Facebook record -> reuse the private upload of this film, or check
+ * the work-order gates and only then make it -> one-time grant bound to that video and dated at the click ->
+ * public step in execute mode. Never uploads twice: an existing staged video is reused, and staging itself
+ * refuses when an earlier attempt is unresolved.
  */
 export async function runGoPublic(ev: GoPublicEventData, deps: GoPublicDeps): Promise<ReceiptRow> {
   const stopped = async (r: Partial<ReceiptRow> & Pick<ReceiptRow, 'status' | 'reason' | 'channelId'>) => {
@@ -229,8 +250,15 @@ export async function runGoPublic(ev: GoPublicEventData, deps: GoPublicDeps): Pr
   }
   let staged: StagedVideo | null
   try {
+    if (!(await deps.verifyClick(ev))) return await stopped({ status: 'blocked', reason: 'click_not_found', channelId: 'unknown' })
     staged = await deps.findStaged(ev.clientId, ev.workOrderId)
     if (!staged) {
+      const pre = await deps.preUploadGates(ev.clientId, ev.workOrderId)
+      const blockingGates = pre ? notPassing(pre) : []
+      if (pre && blockingGates.length > 0) {
+        const channelId = (await deps.getChannelId(ev.clientId)) ?? 'unknown'
+        return await stopped({ status: 'blocked', reason: 'gates_not_passed', channelId, detail: { preflight: true, blockingGates, gates: pre } })
+      }
       const s = await deps.stage({ requestId: randomUUID(), clientId: ev.clientId, workOrderId: ev.workOrderId })
       if (s.status !== 'staged' || !s.videoId) {
         return await stopped({ status: 'blocked', reason: 'staging_not_ready', channelId: s.channelId, detail: { stagingStatus: s.status, stagingReason: s.reason ?? null } })
@@ -244,5 +272,5 @@ export async function runGoPublic(ev: GoPublicEventData, deps: GoPublicDeps): Pr
   } catch (err) {
     return stopped({ status: 'failed', reason: 'go_public_error', channelId: 'unknown', detail: { error: errText(err) } })
   }
-  return deps.publicStep({ clientId: ev.clientId, nonce: ev.nonce })
+  return deps.publicStep({ clientId: ev.clientId, nonce: ev.nonce, workOrderId: ev.workOrderId })
 }

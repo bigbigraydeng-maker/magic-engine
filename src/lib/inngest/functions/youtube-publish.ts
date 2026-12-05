@@ -3,8 +3,10 @@
  *
  *   youtube.staging.requested   -> private upload of a reviewed factory video + read-back receipt
  *   youtube.public.authorized   -> admin tool: one-time grant consumed -> public step, DRY RUN
- *   youtube.go_public.requested -> a person confirmed going public for this film: reuse or make the
- *                                  private upload -> one-time grant dated at the click -> public step
+ *   youtube.go_public.requested -> a person confirmed going public for this film: the click is re-read
+ *                                  from the Facebook record, then reuse the private upload (or check
+ *                                  the work-order gates and only then make it) -> one-time grant dated
+ *                                  at the click -> public step
  *                                  in EXECUTE mode (still blocked unless all seven gates pass with
  *                                  evidence and YouTube reads back the right channel; `published`
  *                                  only after the read-back says public)
@@ -38,7 +40,8 @@ import {
   insertAuthorization,
   insertReceipt,
 } from '@/lib/youtube-publish/store'
-import { loadGateResults } from '@/lib/youtube-publish/gates-loader'
+import { loadGateResults, loadPreUploadGates } from '@/lib/youtube-publish/gates-loader'
+import { verifyRecordedClick } from '@/lib/youtube-publish/click-check'
 
 const getToken = (clientId: string) => getYouTubePublishToken(clientId)
 
@@ -123,7 +126,13 @@ export const youtubePublicStep = inngest.createFunction(
     if (event.name === YOUTUBE_GO_PUBLIC_REQUESTED_EVENT) {
       const data = event.data as GoPublicEventData
       return step.run('go-public', () => runGoPublic(data, {
+        verifyClick: (ev) => verifyRecordedClick(ev),
+        getChannelId: getClientChannelId,
         findStaged: (c, w) => findStagedReceipt(c, { workOrderId: w }),
+        preUploadGates: async (c, w) => {
+          const order = await getApprovedWorkOrder(c, w)
+          return order ? loadPreUploadGates(c, w, order.title) : null
+        },
         stage: (ev) => runStaging(ev, stagingDeps),
         grant: insertAuthorization,
         publicStep: (ev) => runPublicStep(ev, publicStepDeps, 'execute'),

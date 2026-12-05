@@ -33,12 +33,13 @@ const PUBLIC_REASON: Record<string, string> = {
   video_not_found: 'YouTube 上找不到这条私享视频，没发',
   video_on_other_channel: '这条视频在别的频道上，没发',
   already_public: '这条在 YouTube 上已经是公开',
-  thumbnail_missing: 'YouTube 还没生成封面（还在处理），没发；过几分钟再点一次',
+  thumbnail_missing: 'YouTube 还没生成封面（还在处理），没发；这条现在没有单独重发 YouTube 的入口，找技术窗口',
   status_unknown: '已提交改公开，但读回不是公开——去 YouTube 工作室看这条现在是什么状态',
   update_failed: 'YouTube 拒绝了改公开，没发',
   public_step_error: '后台出错，没发',
   go_public_error: '后台出错，没发',
-  queue_failed: 'Facebook 照常；YouTube 这一下没排上（后台队列出错），没发——告诉技术窗口补发这一条',
+  queue_failed: 'Facebook 照常；YouTube 这一下没排上（后台队列出错），没发——找技术窗口用这次点击补发',
+  click_not_found: '后台核对不到这次点击的记录（或这条已被别的请求接手），没传也没发',
   outlet_not_connected: 'Facebook 照常；YouTube 授权断了（频道还绑着，但没有对得上的有效授权），没发——要频道主人重新授权',
   scheduled_no_click: '这条是排了时间、到点自动公开的，当时没人点，YouTube 不跟着发',
 }
@@ -53,7 +54,10 @@ export interface ReceiptLike {
 function blockingText(detail: Record<string, unknown> | null): string {
   const blocking = Array.isArray(detail?.['blockingGates']) ? (detail!['blockingGates'] as Array<{ id?: string }>) : []
   const names = blocking.map((b) => GATE_LABEL[b.id as PublishGateId] ?? String(b.id)).filter(Boolean)
-  return names.length > 0 ? `七项检查没全过：${names.join('、')}，没发` : '七项检查没全过，没发'
+  const list = names.length > 0 ? `：${names.join('、')}` : ''
+  // Checked before any upload: nothing was put on the channel.
+  if (detail?.['preflight'] === true) return `上传前检查没过${list}，没传也没发`
+  return `七项检查没全过${list}，没发`
 }
 
 export function receiptText(r: ReceiptLike): string {

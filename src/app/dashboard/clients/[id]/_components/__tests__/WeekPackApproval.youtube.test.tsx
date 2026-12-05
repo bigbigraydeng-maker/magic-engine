@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-// The confirm button names YouTube Shorts only when this client's YouTube outlet is really connected
-// and the click itself publishes (now mode). Scheduled mode never claims YouTube.
-import { cleanup, render, screen } from '@testing-library/react'
+// The confirm button names YouTube Shorts only when this client's YouTube outlet is really connected,
+// the click itself publishes (now mode) and at least one video was previewed (only previewed videos go
+// public on that click). Scheduled mode never claims YouTube.
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { WeekPackApproval } from '../WeekPackApproval'
@@ -28,6 +29,14 @@ const PAGE = {
   receipt_lines: [],
 }
 
+const PREVIEW = { mode: 'promote', preview_token: 'preview-token-123456', page_id: 'p', video_id: 'v', caption: 'c', first_comment: 'f' }
+
+/** Preview the week's one video and mark it seen, as the person does before approving. */
+async function previewTheReel() {
+  fireEvent.click(await screen.findByRole('button', { name: '先预览' }))
+  fireEvent.click(await screen.findByRole('button', { name: '我看过了' }))
+}
+
 type Outlet = { status: number; body: unknown } | 'network-error'
 
 function stub(page: Record<string, unknown>, outlet: Outlet) {
@@ -39,6 +48,7 @@ function stub(page: Record<string, unknown>, outlet: Outlet) {
       return { ok: outlet.status < 300, status: outlet.status, json: async () => outlet.body }
     }
     if (url.includes('/daily-list')) return { ok: false, status: 403, json: async () => ({}) }
+    if (url.includes('/promote')) return { ok: true, status: 200, json: async () => PREVIEW }
     return { ok: true, status: 200, json: async () => page }
   }))
   return urls
@@ -50,11 +60,20 @@ afterEach(() => {
 })
 
 describe('WeekPackApproval · YouTube wording', () => {
-  it('connected outlet + click-publishes mode: the button names both platforms', async () => {
+  it('connected outlet + click-publishes mode + a video previewed: the button names both platforms', async () => {
     const urls = stub(PAGE, { status: 200, body: { connected: true } })
     render(<WeekPackApproval clientId={CLIENT} />)
+    await previewTheReel()
     expect(await screen.findByRole('button', { name: BOTH })).toBeTruthy()
     expect(urls).toContain(`/api/clients/${CLIENT}/youtube/outlet`)
+  })
+
+  it('connected but no video previewed yet: nothing would go public on the click, so no YouTube promise', async () => {
+    stub(PAGE, { status: 200, body: { connected: true } })
+    render(<WeekPackApproval clientId={CLIENT} />)
+    expect(await screen.findByRole('button', { name: '同意这一周' })).toBeTruthy()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(screen.queryByRole('button', { name: BOTH })).toBeNull()
   })
 
   it.each<[string, Outlet]>([
@@ -63,9 +82,10 @@ describe('WeekPackApproval · YouTube wording', () => {
     ['outlet check failed', { status: 502, body: { error: 'x' } }],
     ['outlet answer malformed', { status: 200, body: { connected: 'yes' } }],
     ['network error', 'network-error'],
-  ])('%s: the button stays exactly 同意这一周', async (_name, outlet) => {
+  ])('%s: the button stays exactly 同意这一周, even after a preview', async (_name, outlet) => {
     stub(PAGE, outlet)
     render(<WeekPackApproval clientId={CLIENT} />)
+    await previewTheReel()
     expect(await screen.findByRole('button', { name: '同意这一周' })).toBeTruthy()
     await new Promise((r) => setTimeout(r, 0))
     expect(screen.queryByRole('button', { name: BOTH })).toBeNull()

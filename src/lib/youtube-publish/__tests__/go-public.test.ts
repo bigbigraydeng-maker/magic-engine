@@ -7,7 +7,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { PUBLISH_GATE_IDS, type GateResult } from '../gates'
 import { runGoPublic, runPublicStep, runStaging, type GoPublicDeps, type GoPublicEventData, type PublicStepDeps } from '../workflow'
 import { reviewedOrderForUpload, type ReceiptRow, type StagedVideo } from '../store'
-import { loadGateResults, type GateLoaderDeps } from '../gates-loader'
+import { loadGateResults, loadPreUploadGates, PRE_UPLOAD_GATE_IDS, type GateLoaderDeps } from '../gates-loader'
+import type { GateWithNote } from '../gate-evidence'
 import { readBackVideo } from '../client'
 import { fetchFactoryVideo } from '@/lib/inngest/functions/youtube-publish'
 
@@ -53,6 +54,14 @@ describe('runPublicStep in execute mode', () => {
     const { deps } = publicDeps({ consume: async () => null, fetchImpl: f })
     expect(await runPublicStep({ clientId: 'c1', nonce: 'used' }, deps, 'execute')).toMatchObject({ status: 'blocked', reason: 'authorization_invalid', noPublish: true })
     expect(f).not.toHaveBeenCalled()
+  })
+
+  it('every receipt of a go-public step names the film, even one written before the staged video is known', async () => {
+    const { deps, saved } = publicDeps({ consume: async () => null })
+    await runPublicStep({ clientId: 'c1', nonce: 'used', workOrderId: 'w7' }, deps, 'execute')
+    const { deps: d2, saved: s2 } = publicDeps({ getStaged: async () => null })
+    await runPublicStep({ clientId: 'c1', nonce: 'n', workOrderId: 'w7' }, d2, 'execute')
+    expect([...saved, ...s2].map((r) => [r.reason, r.workOrderId])).toEqual([['authorization_invalid', 'w7'], ['video_not_staged', 'w7']])
   })
 
   it('a grant older than 30 minutes -> blocked, no write', async () => {
@@ -105,9 +114,14 @@ describe('runPublicStep in execute mode', () => {
 
 const click: GoPublicEventData = { clientId: 'c1', nonce: '11111111-1111-4111-8111-111111111111', workOrderId: 'w1', clickedBy: 'pm@example.com', clickedAt: '2026-12-06T01:00:00.000Z' }
 
+const preUploadPass: GateWithNote[] = PRE_UPLOAD_GATE_IDS.map((id) => ({ id, videoId: '', status: 'pass', evidence: 'doc:x' }))
+
 function goDeps(over: Partial<GoPublicDeps> = {}) {
   const saved: ReceiptRow[] = []
   const deps = {
+    verifyClick: vi.fn(async () => true),
+    getChannelId: vi.fn(async (): Promise<string | null> => CHANNEL),
+    preUploadGates: vi.fn(async (): Promise<GateWithNote[] | null> => preUploadPass),
     findStaged: vi.fn(async (): Promise<StagedVideo | null> => ({ videoId: 'v9', channelId: CHANNEL, workOrderId: 'w1', thumbnailUrl: null, gates: [] })),
     stage: vi.fn(async (): Promise<ReceiptRow> => ({ requestId: 'r', clientId: 'c1', channelId: CHANNEL, stage: 'staging', status: 'staged', videoId: 'vNew', noPublish: true })),
     grant: vi.fn(async () => undefined),
@@ -123,8 +137,47 @@ describe('runGoPublic', () => {
     const { deps } = goDeps()
     await runGoPublic(click, deps)
     expect(deps.stage).not.toHaveBeenCalled()
+    expect(deps.preUploadGates).not.toHaveBeenCalled() // an existing private copy needs no pre-upload check
+    expect(deps.verifyClick).toHaveBeenCalledWith(click)
     expect(deps.grant).toHaveBeenCalledWith({ nonce: click.nonce, clientId: 'c1', channelId: CHANNEL, videoId: 'v9', grantedBy: 'pm@example.com', grantedAt: click.clickedAt })
-    expect(deps.publicStep).toHaveBeenCalledWith({ clientId: 'c1', nonce: click.nonce })
+    expect(deps.publicStep).toHaveBeenCalledWith({ clientId: 'c1', nonce: click.nonce, workOrderId: 'w1' })
+  })
+
+  it('a click the Facebook record does not show -> blocked click_not_found, nothing read, uploaded or granted', async () => {
+    const { deps, saved } = goDeps({ verifyClick: vi.fn(async () => false) })
+    const r = await runGoPublic(click, deps)
+    expect(r).toMatchObject({ stage: 'public_step', status: 'blocked', reason: 'click_not_found', noPublish: true, workOrderId: 'w1' })
+    expect(saved).toHaveLength(1)
+    for (const fn of [deps.findStaged, deps.preUploadGates, deps.stage, deps.grant, deps.publicStep]) expect(fn).not.toHaveBeenCalled()
+  })
+
+  it('the click check itself failing -> failed receipt, nothing uploaded or granted', async () => {
+    const { deps } = goDeps({ verifyClick: vi.fn(async () => { throw new Error('db down') }) })
+    expect(await runGoPublic(click, deps)).toMatchObject({ status: 'failed', reason: 'go_public_error', noPublish: true })
+    expect(deps.stage).not.toHaveBeenCalled()
+    expect(deps.grant).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['fails', { status: 'fail' as const, evidence: undefined, note: 'price on screen' }, 'fail'],
+    ['is unknown', { status: 'unknown' as const, evidence: undefined }, 'unknown'],
+    ['passes without evidence', { status: 'pass' as const, evidence: ' ' }, 'pass without evidence'],
+  ])('nothing staged and a pre-upload gate %s -> blocked before any upload, gate named', async (_label, change, reason) => {
+    const gates = preUploadPass.map((g) => (g.id === 'no_price_on_screen' ? { ...g, ...change } : g))
+    const { deps, saved } = goDeps({ findStaged: vi.fn(async () => null), preUploadGates: vi.fn(async () => gates) })
+    const r = await runGoPublic(click, deps)
+    expect(r).toMatchObject({ stage: 'public_step', status: 'blocked', reason: 'gates_not_passed', noPublish: true, channelId: CHANNEL, workOrderId: 'w1' })
+    expect(r.detail).toMatchObject({ preflight: true, blockingGates: [{ id: 'no_price_on_screen', reason }] })
+    expect(saved).toHaveLength(1)
+    expect(deps.stage).not.toHaveBeenCalled()
+    expect(deps.grant).not.toHaveBeenCalled()
+    expect(deps.publicStep).not.toHaveBeenCalled()
+  })
+
+  it('a film the pre-upload check cannot read is left to staging, which refuses it without uploading', async () => {
+    const { deps } = goDeps({ findStaged: vi.fn(async () => null), preUploadGates: vi.fn(async () => null) })
+    await runGoPublic(click, deps)
+    expect(deps.stage).toHaveBeenCalledTimes(1)
   })
 
   it('uploads privately first when nothing is staged, then grants that new video', async () => {
@@ -218,7 +271,7 @@ function fakeNetwork(opts: { stayPrivate?: boolean } = {}) {
   return { state, fetchImpl }
 }
 
-function realChain(fetchImpl: typeof fetch, longVideo: GateLoaderDeps['getLongVideo']) {
+function realChain(fetchImpl: typeof fetch, longVideo: GateLoaderDeps['getLongVideo'], order: typeof ORDER = ORDER) {
   const receipts: ReceiptRow[] = []
   const grants = new Map<string, { clientId: string; channelId: string; videoId: string; grantedBy: string; grantedAt: string; consumed: boolean }>()
   const save = async (r: ReceiptRow) => void receipts.push(r)
@@ -227,7 +280,7 @@ function realChain(fetchImpl: typeof fetch, longVideo: GateLoaderDeps['getLongVi
     return r?.videoId ? { videoId: r.videoId, channelId: r.channelId, workOrderId: r.workOrderId ?? null, thumbnailUrl: null, gates: [] } : null
   }
   const gateDeps: GateLoaderDeps = {
-    getOrderRow: async () => ORDER,
+    getOrderRow: async () => order,
     getDomain: async () => 'example.com',
     getRecentMusic: async () => [],
     getLongVideo: longVideo,
@@ -250,6 +303,12 @@ function realChain(fetchImpl: typeof fetch, longVideo: GateLoaderDeps['getLongVi
     fetchImpl,
   }
   const deps: GoPublicDeps = {
+    verifyClick: async () => true,
+    getChannelId: async () => CHANNEL,
+    preUploadGates: async (c, w) => {
+      const order = reviewedOrderForUpload(ORDER, process.env.NEXT_PUBLIC_SUPABASE_URL)
+      return order ? loadPreUploadGates(c, w, order.title, gateDeps) : null
+    },
     findStaged: async (_c, w) => staged(undefined, w),
     stage: (ev) => runStaging(ev, {
       getChannelId: async () => CHANNEL,
@@ -305,6 +364,18 @@ describe('confirmed click -> YouTube, real workflow code over a fake network', (
     expect(r).toMatchObject({ status: 'blocked', reason: 'gates_not_passed', noPublish: true })
     expect((r.detail as { blockingGates: unknown[] }).blockingGates).toEqual([{ id: 'linked_long_video_saved', reason: 'unknown' }])
     expect(net.state).toMatchObject({ uploads: 1, statusWrites: 0, privacy: 'private' })
+  })
+
+  it('a film with a price on screen is stopped before upload: no private copy is left on the channel', async () => {
+    const net = fakeNetwork()
+    const priced = { ...ORDER, output: { ...ORDER.output, caption: 'HARBOUR AT DUSK · FROM NZ$2,699' } }
+    const { deps, receipts } = realChain(net.fetchImpl, recorded, priced)
+    const r = await runGoPublic(nowClick('77777777-7777-4777-8777-777777777777'), deps)
+    expect(r).toMatchObject({ status: 'blocked', reason: 'gates_not_passed', noPublish: true, detail: { preflight: true } })
+    expect((r.detail as { blockingGates: unknown[] }).blockingGates).toEqual([{ id: 'no_price_on_screen', reason: 'fail' }])
+    expect(net.state).toMatchObject({ uploads: 0, statusWrites: 0 })
+    expect(net.state.unexpected).toEqual([])
+    expect(receipts.map((x) => `${x.stage}:${x.status}`)).toEqual(['public_step:blocked'])
   })
 
   it('read-back still private after the update -> receipt is not published', async () => {

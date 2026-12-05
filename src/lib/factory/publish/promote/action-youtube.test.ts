@@ -1,6 +1,7 @@
 // The YouTube hook on the Facebook go-public: in-memory store + fake Meta, real action code.
-// YouTube is told exactly once per person-confirmed claim, never on preview / failed claim / scheduled run,
-// and whatever the YouTube side does, Facebook's result and writes are the same as with no YouTube at all.
+// YouTube is told exactly once per person-confirmed click that turned the film public on Facebook just now — never
+// on preview / failed claim / Facebook failure / sync of an already-public reel / scheduled run — and whatever the
+// YouTube side does (throw, reject, never answer), Facebook's result and writes are the same as with no YouTube.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -11,7 +12,7 @@ vi.mock('@/lib/social/content-review', () => ({
   validateContentChecklist: () => ({ ok: true, items: [{ key: 'k' }] }),
 }))
 
-import { runPromote } from './action'
+import { runPromote, YOUTUBE_NOTIFY_TIMEOUT_MS } from './action'
 import { authorizeScheduledReel } from './scheduled-authorize'
 import { runScheduledPromote } from './scheduled-action'
 import type { PromoteClick, PromoteDeps, PromoteResult, PromoteYouTube, TrafficRow } from './types'
@@ -162,12 +163,20 @@ describe('person confirms → YouTube is told exactly once, after the claim', ()
     expect(w.log.filter((l) => l === 'meta.promote')).toHaveLength(1)
   })
 
-  it('Facebook failing after the claim still tells YouTube once (the click was this film\'s authorization), result unchanged', async () => {
+  it('Facebook failing after the claim: YouTube is not told (fail closed), result unchanged', async () => {
     const yt = recorder()
     const { plain, withYouTube } = await twin(yt, (x) => { x.promoteError = new Error('meta said no') })
     expect(withYouTube.result).toEqual(plain.result)
     expect(withYouTube.result.ok).toBe(false)
-    expect(yt.calls.person).toHaveLength(1)
+    expect(yt.calls.person).toHaveLength(0)
+  })
+
+  it('a reel that was already public on Facebook only syncs: nothing new went public, so YouTube is not told', async () => {
+    const yt = recorder()
+    const { plain, withYouTube } = await twin(yt, (x) => { x.published = true })
+    expect(withYouTube.result).toEqual(plain.result)
+    expect(withYouTube.result.ok && withYouTube.result.kind).toBe('synced')
+    expect(yt.calls.person).toHaveLength(0)
   })
 })
 
@@ -185,12 +194,36 @@ describe('the YouTube side can never change Facebook', () => {
     expect(plain.w.alerts.filter((a) => a.includes('YouTube'))).toHaveLength(0)
   })
 
-  it('a Facebook-side exception surfaces exactly as without YouTube; YouTube is still told once', async () => {
+  it('a Facebook-side exception surfaces exactly as without YouTube; YouTube is not told', async () => {
     const yt = recorder()
     const { plain, withYouTube } = await twin(yt, (x) => { x.orderWriteThrows = new Error('db connection reset') })
     expect(withYouTube.result).toEqual(plain.result)
     expect(withYouTube.result.ok).toBe(false)
-    expect(yt.calls.person).toHaveLength(1)
+    expect(yt.calls.person).toHaveLength(0)
+  })
+
+  it('a YouTube side that never answers holds Facebook back at most the time limit, then the same result', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const never = () => new Promise<void>(() => {})
+      const hang: PromoteYouTube = { personConfirmed: never, scheduledRan: never }
+      const x = makeWorld()
+      const deps = makeDeps(x, hang)
+      const token = await previewToken(deps)
+      let settled = false
+      const pending = confirm(deps, token).then((r) => { settled = true; return r })
+      await vi.advanceTimersByTimeAsync(YOUTUBE_NOTIFY_TIMEOUT_MS - 1)
+      expect(settled).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      const r = await pending
+      const p = makeWorld()
+      const plainDeps = makeDeps(p)
+      expect(r).toEqual(await confirm(plainDeps, await previewToken(plainDeps)))
+      expect(x.log).toEqual(p.log)
+      expect(x.alerts.filter((a) => a.includes('YouTube'))).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('an alert that itself throws still cannot break Facebook', async () => {
@@ -224,6 +257,18 @@ describe('scheduled go-public (nobody clicking at the time) → YouTube does not
     expect(res.outcome).toBe('dry_run_ok')
     expect(yt.calls.person).toHaveLength(0)
     expect(yt.calls.scheduled).toHaveLength(0)
+  })
+
+  it('a scheduled run whose Facebook side fails leaves no YouTube note either', async () => {
+    const yt = recorder()
+    const deps = makeDeps(w, yt)
+    await authorizeScheduledReel(deps, { orderId: ORDER_ID, adminEmail: ADMIN, previewToken: await previewToken(deps), source: 'run-1' })
+    w.now += 5 * 60 * 60 * 1000
+    w.promoteError = new Error('meta said no')
+    const res = await runScheduledPromote(deps, { orderId: ORDER_ID, executedBy: 'system:week-card:run-1', isApprover: () => true, dryRun: false })
+    expect(res.outcome).not.toBe('published')
+    expect(yt.calls.scheduled).toHaveLength(0)
+    expect(yt.calls.person).toHaveLength(0)
   })
 
   it('a failing YouTube note leaves the scheduled Facebook result as it would be without YouTube', async () => {

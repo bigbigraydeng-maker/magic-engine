@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createPromoteYouTube, recordScheduledNoClick, requestYouTubeGoPublic, type GoPublicTriggerDeps } from '../go-public-trigger'
+import { createPromoteYouTube, QUEUE_SEND_TIMEOUT_MS, recordScheduledNoClick, requestYouTubeGoPublic, type GoPublicTriggerDeps } from '../go-public-trigger'
+import { YOUTUBE_NOTIFY_TIMEOUT_MS } from '@/lib/factory/publish/promote/action'
 import { readYouTubeOutlet } from '../outlet'
 import { receiptText } from '../receipt-text'
 import type { ReceiptRow } from '../store'
@@ -163,7 +164,28 @@ describe('receiptText', () => {
     expect(r({ reason: 'scheduled_no_click' })).toContain('到点自动公开')
   })
 
+  it('a gate check made before any upload says nothing was uploaded', () => {
+    expect(r({ reason: 'gates_not_passed', detail: { preflight: true, blockingGates: [{ id: 'no_price_on_screen' }] } }))
+      .toBe('上传前检查没过：画面上没有价格，没传也没发')
+  })
+
+  it('a click the background job could not find in the Facebook record says so, nothing uploaded', () => {
+    expect(r({ reason: 'click_not_found' })).toContain('核对不到这次点击')
+  })
+
+  it('never promises a retry button that does not exist (each film has one YouTube chance per click)', () => {
+    for (const reason of ['thumbnail_missing', 'queue_failed', 'click_not_found', 'gates_not_passed', 'authorization_invalid']) {
+      expect(r({ reason })).not.toMatch(/再点一次|过几分钟再点/)
+    }
+  })
+
   it('an unknown reason is still shown, never hidden', () => {
     expect(r({ reason: 'brand_new_reason' })).toBe('没发（brand_new_reason）')
+  })
+})
+
+describe('time limits', () => {
+  it('the queue call gives up before the promote action stops waiting, so a slow queue ends as a receipt', () => {
+    expect(QUEUE_SEND_TIMEOUT_MS).toBeLessThan(YOUTUBE_NOTIFY_TIMEOUT_MS)
   })
 })

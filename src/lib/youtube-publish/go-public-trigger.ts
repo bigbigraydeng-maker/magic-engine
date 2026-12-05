@@ -30,9 +30,14 @@ export interface GoPublicTriggerDeps {
   log: (message: string) => void
 }
 
+/** The queue call gets less than the promote action's own wait, so a slow queue ends as a receipt, not a hang. */
+export const QUEUE_SEND_TIMEOUT_MS = 2_500
+
+const boundedFetch: typeof fetch = (input, init) => fetch(input, { ...init, signal: AbortSignal.timeout(QUEUE_SEND_TIMEOUT_MS) })
+
 const productionDeps: GoPublicTriggerDeps = {
   outlet: (clientId) => readYouTubeOutlet(clientId),
-  send: sendInngestEvent,
+  send: (event, options) => sendInngestEvent(event, { ...options, fetcher: options?.fetcher ?? boundedFetch }),
   saveReceipt: insertReceipt,
   log: (message) => console.error(`[youtube-go-public] ${message}`),
 }

@@ -6,6 +6,7 @@
 
 import { readBackVideo } from './client'
 import { buildGateResults, type GateWithNote, type LongVideoLink } from './gate-evidence'
+import type { PublishGateId } from './gates'
 import { gateFactsFromOrder, type GateOrderRow } from './gate-facts'
 import { getClientDomain, getGateOrderRow, recentYouTubeMusic, type StagedVideo } from './store'
 
@@ -58,4 +59,39 @@ export async function loadGateResults(
     longVideo,
     now,
   }))
+}
+
+/**
+ * The gates whose facts come only from the work order and the client, not from the copy on YouTube. The other two
+ * (YouTube's thumbnail; the long video linked to that copy in Studio) can only be judged after an upload.
+ */
+export const PRE_UPLOAD_GATE_IDS: readonly PublishGateId[] = [
+  'title_matches_footage',
+  'best_frame_in_first_second',
+  'bgm_not_repeated_in_7_days',
+  'no_price_on_screen',
+  'facts_have_website_evidence',
+]
+
+/**
+ * Same builders and facts as loadGateResults, before any upload: `title` is the one staging would send. Never
+ * passes what the full check would block; it only stops earlier, so a film that cannot go public leaves no
+ * private copy behind. Read-only (database reads only).
+ */
+export async function loadPreUploadGates(
+  clientId: string,
+  workOrderId: string,
+  title: string,
+  deps: GateLoaderDeps = productionGateLoaderDeps,
+): Promise<GateWithNote[]> {
+  const now = deps.now()
+  const [row, clientDomain, recentMusic] = await Promise.all([
+    deps.getOrderRow(clientId, workOrderId),
+    deps.getDomain(clientId),
+    deps.getRecentMusic(clientId, new Date(now.getTime() - SEVEN_DAYS_MS).toISOString()),
+  ])
+  const all = buildGateResults(gateFactsFromOrder(row ?? EMPTY_ROW, {
+    videoId: '', title, thumbnailUrl: null, clientDomain, recentMusic, longVideo: null, now,
+  }))
+  return all.filter((g) => PRE_UPLOAD_GATE_IDS.includes(g.id))
 }

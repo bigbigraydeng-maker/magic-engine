@@ -232,7 +232,8 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
   // While the list is still loading the click would send no reels and read as "send none": wait for it.
   const reelsLoading = page.reel_scheduled === true && weekReels === null && reelsError === null
   // Used only in click-publishes mode: a person's click reaches YouTube; scheduled go-public at the day's hour does not.
-  const youtubeNow = youtube && page.reel_go_public && page.reels.length > 0
+  // Only videos previewed before the click go public, so YouTube is named only once at least one was previewed.
+  const youtubeNow = youtube && page.reel_go_public && page.reels.length > 0 && Object.keys(seen).length > 0
   const checkedReelCount = weekReels
     ? weekReels.items.filter((item) => checked.has(item.work_order_id) && item.selectable && item.fingerprint).length
     : 0

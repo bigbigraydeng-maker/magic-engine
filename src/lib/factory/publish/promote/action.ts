@@ -118,12 +118,10 @@ async function confirmStage(deps: PromoteDeps, input: PromoteInput, ctx: Promote
   const requestId = deps.uuid()
   const claimed = await claim(deps, input, claimTargetOf(ctx), { requestId, attemptId: requestId })
   if ('ok' in claimed) return claimed // preview, a failed claim or a used token never reach YouTube
-  try {
-    return await runClaimed(deps, ctx, claimed.payload, requestId)
-  } finally {
-    // This person's click on this film, after its authorization was claimed: YouTube follows once.
-    await tellYouTube(deps, 'personConfirmed', () => clickOf(ctx, claimed.payload, requestId))
-  }
+  const result = await runClaimed(deps, ctx, claimed.payload, requestId)
+  // This person's click on this film turned it public on Facebook just now: YouTube follows once.
+  await tellYouTube(deps, 'personConfirmed', result, () => clickOf(ctx, claimed.payload, requestId))
+  return result
 }
 
 /**
@@ -132,11 +130,9 @@ async function confirmStage(deps: PromoteDeps, input: PromoteInput, ctx: Promote
  * clicked, which is not this film's direct authorization — and only a YouTube receipt says so.
  */
 export async function executeClaimed(deps: PromoteDeps, ctx: PromoteContext, claimedPayload: Record<string, unknown>, requestId: string): Promise<PromoteResult> {
-  try {
-    return await runClaimed(deps, ctx, claimedPayload, requestId)
-  } finally {
-    await tellYouTube(deps, 'scheduledRan', () => clickOf(ctx, claimedPayload, requestId))
-  }
+  const result = await runClaimed(deps, ctx, claimedPayload, requestId)
+  await tellYouTube(deps, 'scheduledRan', result, () => clickOf(ctx, claimedPayload, requestId))
+  return result
 }
 
 function clickOf(ctx: PromoteContext, claimedPayload: Record<string, unknown>, requestId: string): PromoteClick {
@@ -144,14 +140,33 @@ function clickOf(ctx: PromoteContext, claimedPayload: Record<string, unknown>, r
   return { clientId: ctx.order.client_id, workOrderId: ctx.order.id, requestId, by: auth.authorized_by ?? '', at: auth.claimed_at ?? '' }
 }
 
-/** YouTube side: called after Facebook, outcome ignored. Anything it throws is only logged; Facebook's result stands. */
-async function tellYouTube(deps: PromoteDeps, kind: keyof PromoteYouTube, click: () => PromoteClick): Promise<void> {
-  if (!deps.youtube) return
+/** How long Facebook's answer to the page may wait on the YouTube side before it is returned anyway. */
+export const YOUTUBE_NOTIFY_TIMEOUT_MS = 3_000
+
+/**
+ * YouTube side, after Facebook. Only when Facebook really turned this film public just now (not a sync of an
+ * already-public reel, not a failure, not a throw): fail closed. Bounded in time; anything it throws or a timeout
+ * is only logged — Facebook's result is returned unchanged either way.
+ */
+async function tellYouTube(deps: PromoteDeps, kind: keyof PromoteYouTube, result: PromoteResult, click: () => PromoteClick): Promise<void> {
+  if (!deps.youtube || !result.ok || result.kind !== 'promoted') return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timedOut = new Promise<'timeout'>((resolve) => { timer = setTimeout(() => resolve('timeout'), YOUTUBE_NOTIFY_TIMEOUT_MS) })
   try {
-    await deps.youtube[kind](click())
+    const sent = deps.youtube[kind](click()).then(() => 'done' as const)
+    if ((await Promise.race([sent, timedOut])) === 'timeout') {
+      sent.catch(() => undefined) // a late rejection must not surface as unhandled
+      alertSafely(deps, `YouTube 侧 ${YOUTUBE_NOTIFY_TIMEOUT_MS / 1000} 秒没回音,Facebook 已照常返回;YouTube 结果看回执`)
+    }
   } catch (e) {
-    try { deps.alert(`YouTube 侧没通知上(不影响 Facebook): ${sanitizeFailReason(e instanceof Error ? e.message : String(e))}`) } catch { /* logging must not break Facebook */ }
+    alertSafely(deps, `YouTube 侧没通知上(不影响 Facebook): ${sanitizeFailReason(e instanceof Error ? e.message : String(e))}`)
+  } finally {
+    clearTimeout(timer)
   }
+}
+
+function alertSafely(deps: PromoteDeps, message: string): void {
+  try { deps.alert(message) } catch { /* logging must not break Facebook */ }
 }
 
 /**

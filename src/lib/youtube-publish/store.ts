@@ -12,6 +12,7 @@ import { factoryVideoUrl } from '@/lib/factory/outlets'
 import { shortsDescription, shortsTitle } from './shorts-copy'
 import { musicIdOf, type GateOrderRow } from './gate-facts'
 import type { RecentYouTubeMusic } from './gate-evidence'
+import { TRAFFIC_ACTION_TYPE } from '@/lib/factory/publish/promote/types'
 
 export type ReceiptStage = 'staging' | 'public_step'
 export type ReceiptStatus = 'pending' | 'blocked' | 'staged' | 'dry_run_ok' | 'published' | 'failed'
@@ -198,6 +199,28 @@ export async function findStagedReceipt(
     thumbnailUrl: row.detail?.thumbnailUrl ?? null,
     gates: row.detail?.gates ?? [],
   }
+}
+
+/** The Facebook promote record of one film, read back by name: the click claim and any week-card schedule claim. */
+export interface PromoteClickRecord {
+  auth: Record<string, unknown> | null
+  scheduled: Record<string, unknown> | null
+}
+
+const objOrNull = (v: unknown): Record<string, unknown> | null =>
+  v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
+
+/** Read-only; selects only those two JSON fields of the film's promote record(s). */
+export async function readPromoteClickRecords(clientId: string, workOrderId: string): Promise<PromoteClickRecord[]> {
+  const { data, error } = await supabaseAdmin
+    .from('flywheel_actions')
+    .select('auth:payload->promote_authorization, scheduled:payload->scheduled_go_public')
+    .eq('client_id', clientId)
+    .eq('action_type', TRAFFIC_ACTION_TYPE)
+    .eq('payload->>work_order_id', workOrderId)
+  if (error) throw error
+  const rows = Array.isArray(data) ? (data as unknown[]) : []
+  return rows.map((r) => ({ auth: objOrNull(objOrNull(r)?.['auth']), scheduled: objOrNull(objOrNull(r)?.['scheduled']) }))
 }
 
 /** The review data the seven gates are built from. Read-only; null if not this client's order. */
