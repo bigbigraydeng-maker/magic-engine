@@ -30,6 +30,7 @@ import { crmFollowupStopline } from './crm-followup-stopline'
 import { adBreakdownCapture } from './ad-breakdown-capture'
 import { adsTrackingPreflight } from './ads-tracking-preflight'
 import { adsLineSelftest } from './ads-line-selftest'
+import { adsWeiqingHead } from './ads-weiqing-head'
 import { adsTrackingLaunchWatch } from './ads-tracking-launch-watch'
 import { adsServicePauseNotify } from './ads-service-pause-notify'
 import { crmLeadFollowupDigest } from './crm-lead-followup-digest'
@@ -75,6 +76,7 @@ export const cloudFunctions = [
   adBreakdownCapture,
   adsTrackingPreflight,
   adsLineSelftest,
+  adsWeiqingHead,
   adsTrackingLaunchWatch,
   adsServicePauseNotify,
   webIntelligenceCapture,

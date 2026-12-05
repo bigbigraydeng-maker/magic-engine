@@ -6,8 +6,8 @@
  * 🔴 不调任何广告平台接口、不给任何客户或客人发东西、不往账户登记和广告设置里写任何东西。
  * 🔴 不发 `ads.diagnostics.completed_for_client`：那是自动暂停的叫醒铃，发了就会拿假广告组去走暂停流程。
  *
+ * 第 3 站要用卫青主脑的考试决定：主脑拿第 1 站的诊断结果考一题，决定记录写在 cron_run_logs（job_name = ads-weiqing-head-exam）。
  * 回执写在 cron_run_logs（job_name = ads-line-selftest）的 summary 里，没有新表。
- * 部署后要去 Inngest 后台对 `/api/inngest` 重新 Sync 一次，定时才会生效。
  */
 import { inngest, CLOUD_FN_PREFIX } from '../client'
 import {
@@ -21,6 +21,8 @@ import { OPS_CHAT_IDS_ENV, buildAbortLine, readOpsChatIds } from '@/lib/ads-line
 import { runSelftestRound, type SelftestDeps, type SelftestRequest } from '@/lib/ads-line-selftest/run'
 import { assertCleanExamClient, clearExam, seedExam } from '@/lib/ads-line-selftest/seed'
 import { checkDiscovery, checkLaterStations } from '@/lib/ads-line-selftest/stations'
+import { SELFTEST_CLIENT_ID } from '@/lib/ads-line-selftest/exam'
+import { runHeadExam } from '@/lib/ads-strategy/agents/weiqing-head/exam'
 import { ADS_LINE_SELFTEST_REQUESTED, type AdsLineSelftestRequestedData } from '../ads-events'
 
 export const ADS_LINE_SELFTEST_FUNCTION_ID = `${CLOUD_FN_PREFIX}ads-line-selftest`
@@ -41,6 +43,9 @@ export function createSelftestDeps(): SelftestDeps {
     seed: seedExam,
     clear: clearExam,
     checkDiscovery,
+    decide: async (input) => {
+      await runHeadExam({ clientId: SELFTEST_CLIENT_ID, label: '演示旅行社', ...input })
+    },
     checkLater: checkLaterStations,
     sendLine: sendToOps,
     now: () => new Date(),

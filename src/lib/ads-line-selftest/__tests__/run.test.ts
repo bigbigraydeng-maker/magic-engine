@@ -25,7 +25,8 @@ function deps(over: Partial<SelftestDeps> = {}): SelftestDeps & { finished: Cron
     checkExamClient: vi.fn(async () => { calls.push('checkExamClient') }),
     seed: vi.fn(async () => { calls.push('seed'); return { evalDate: '2026-12-05', seeded: { ad_daily_insights: 70, ad_entity_snapshots: 6, ad_snapshot_captures: 4 } } }),
     clear: vi.fn(async () => { calls.push('clear'); return { ad_daily_insights: 70, ad_entity_snapshots: 6, ad_snapshot_captures: 4 } }),
-    checkDiscovery: vi.fn(async () => station(1, 'pass', '认出了')),
+    checkDiscovery: vi.fn(async () => ({ station: station(1, 'pass', '认出了'), diagnoses: [] })),
+    decide: vi.fn(async () => { calls.push('decide') }),
     checkLater: vi.fn(async () => later('break')),
     sendLine: vi.fn(async () => { calls.push('sendLine'); return 'sent' as const }),
     now: () => NOW,
@@ -48,11 +49,11 @@ describe('一轮自测的编排', () => {
     expect(d.finished[0].summary?.line).toBe(r.line)
   })
 
-  it('🔴 先体检、喂题，查完先删假题，删完才推送', async () => {
+  it('🔴 先体检、喂题，主脑考完一题，查完先删假题，删完才推送', async () => {
     const d = deps()
     const ids: string[] = []
     await runSelftestRound({ run: <T,>(id: string, fn: () => Promise<T>) => { ids.push(id); return fn() } }, d, 'run-1', cron)
-    expect(d.calls).toEqual(['checkExamClient', 'seed', 'clear', 'sendLine'])
+    expect(d.calls).toEqual(['checkExamClient', 'seed', 'decide', 'clear', 'sendLine'])
     expect(ids).toEqual(['log-start', 'exam-round', 'deliver-line', 'log-finish'])
   })
 
@@ -63,10 +64,26 @@ describe('一轮自测的编排', () => {
   })
 
   it('第 1 站没认出来 → 照样推一行「断在第 1 站」，后面全是「没轮到」', async () => {
-    const d = deps({ checkDiscovery: vi.fn(async () => station(1, 'break', '没认出')), checkLater: vi.fn(async () => later('pass')) })
+    const d = deps({ checkDiscovery: vi.fn(async () => ({ station: station(1, 'break', '没认出'), diagnoses: [] })), checkLater: vi.fn(async () => later('pass')) })
     const r = await runSelftestRound(step, d, 'run-1', cron)
     expect(d.sendLine).toHaveBeenCalledWith('自测：6 站通了 0 站，断在第 1 站「发现」')
     expect(r.stations.slice(1).every(s => s.status === 'not_reached')).toBe(true)
+  })
+
+  it('主脑拿到的是第 1 站原样的诊断结果、这一轮的评估日和开始时刻；第 3 站没收到错因', async () => {
+    const diagnoses = [{ code: 'D3' }] as unknown as Awaited<ReturnType<SelftestDeps['checkDiscovery']>>['diagnoses']
+    const d = deps({ checkDiscovery: vi.fn(async () => ({ station: station(1, 'pass', '认出了'), diagnoses })) })
+    await runSelftestRound(step, d, 'run-1', cron)
+    expect(d.decide).toHaveBeenCalledWith({ diagnoses, evalDate: '2026-12-05', roundStartedAt: NOW.toISOString() })
+    expect(d.checkLater).toHaveBeenCalledWith(NOW.toISOString(), null)
+  })
+
+  it('🔴 主脑考试入口报错 → 不让整轮挂掉，错因交给第 3 站写进依据；假题照删、照推', async () => {
+    const d = deps({ decide: vi.fn(async () => { throw new Error('summary 写不进') }) })
+    const r = await runSelftestRound(step, d, 'run-1', cron)
+    expect(d.checkLater).toHaveBeenCalledWith(NOW.toISOString(), 'summary 写不进')
+    expect(d.clear).toHaveBeenCalledTimes(1)
+    expect(r.delivery).toBe('sent')
   })
 
   it('🔴 演示客户不干净 → 这一轮直接报错（交给重跑 / 失败收尾），不喂题、不推「断在第 1 站」', async () => {
