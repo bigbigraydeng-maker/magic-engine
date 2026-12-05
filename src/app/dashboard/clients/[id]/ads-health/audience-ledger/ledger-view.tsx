@@ -125,7 +125,7 @@ function AudienceTable({ ledger, account }: { ledger: AudienceLedger; account: s
             {rows.map(a => (
               <tr key={a.id}>
                 <td className={`${TDW} min-w-[12rem]`}>{a.name ?? a.id}</td>
-                <td className={TD}>{KIND_LABEL[a.kind]}</td>
+                <td className={TD}>{KIND_LABEL[a.kind]}{a.ownerUnverified ? '（分不清是谁的）' : ''}</td>
                 <td className={TD}>{a.size === null ? '读不到' : a.size.toLocaleString('en-US')}</td>
                 <td className={`${TDW} min-w-[5rem]`}>{statusText(a)}</td>
                 <td className={TD}>{dash(a.ageDays)}</td>

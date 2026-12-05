@@ -19,7 +19,9 @@ import { cronRunHandle, failOpenCronRuns, startCronRunId } from '@/lib/cron/run-
 import {
   failedClientReceipt,
   finishWeekly,
+  modelSkipped,
   prepareWeekly,
+  SKIPPED_MODEL_ANSWER,
   type PreparedWeekly,
   type PreparedWeeklyOk,
   type WeeklyClientReceipt,
@@ -88,7 +90,10 @@ export function requestFromEvent(data: unknown, enabled: string[]): { ids: strin
 async function runOne(deps: AudienceWeeklyDeps, step: StepLike, id: string, nowMs: number, dryRun: boolean): Promise<AudienceClientRun> {
   const prepared = (await step.run(`ledger-${id}`, () => deps.prepare(id, nowMs))) as PreparedWeekly
   if (!prepared.ok) return { ...failedClientReceipt(id, dryRun, prepared.error, prepared.prepareMs), message: null }
-  const answer = (await step.run(`model-${id}`, () => deps.ask(prepared.facts))) as ModelAnswer
+  // 台账不全时不请模型（也就没有这一步）
+  const answer = modelSkipped(prepared)
+    ? SKIPPED_MODEL_ANSWER
+    : ((await step.run(`model-${id}`, () => deps.ask(prepared.facts))) as ModelAnswer)
   return (await step.run(`send-${id}`, () => deps.finish(prepared, answer, dryRun))) as AudienceClientRun
 }
 

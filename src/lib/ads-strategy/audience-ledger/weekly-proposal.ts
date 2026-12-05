@@ -97,7 +97,8 @@ export function buildModelFacts(ledger: AudienceLedger, breakpoints: Breakpoint[
   const obj = {
     accounts: ledger.accounts,
     spendingAccounts: ledger.spendingAccounts,
-    audiences: ledger.audiences.map((a) => ({
+    // 分不清是谁的名单（所在账户混着别家的组）不给模型
+    audiences: ledger.audiences.filter((a) => !a.ownerUnverified).map((a) => ({
       ref: a.id,
       name: a.name,
       kind: a.kind,
@@ -189,10 +190,19 @@ function factsForCheck(facts: string): FactsForCheck {
 }
 
 const DATE_RE = /\d{4}-\d{2}-\d{2}/g
-/** 「近 7 天」「近 30 天」是台账自己的窗口说法，里面的数字不算 */
-const WINDOW_PHRASE_RE = /近\s*(?:7|30)\s*天/g
-/** 中文数字、全角数字：核对不了，出现就整条不要 */
-const UNCHECKABLE_NUMBER_RE = /[０-９]|百分之|[零〇一二两三四五六七八九十百千万亿]{2,}|[两三四五六七八九十][个条天倍成人群周月年万千百]/
+/**
+ * 台账自己的说法，里面的数字不算模型写的数字：「近 / 过去 / 最近 7 或 30 天（日）」、断点编号 B1–B8、
+ * 回报「第几档」（魏征第二轮：这些会把真话误杀）
+ */
+const OWN_PHRASE_RE = /(?:近|过去|最近)\s*(?:7|30)\s*[天日]|B[1-8](?!\d)|第\s*(?:\d+|[一二三四五六七八九十]+)\s*档/g
+/** 不表示数量的固定词，先拿掉再查中文数字 */
+const NUMBERLESS_WORDS_RE = /十分|千万|万一/g
+/**
+ * 核对不了的数字，出现就整条不要：全角数字、百分号 / 千分号、「百分之」、两个以上连着的中文数字、
+ * 「二」到「亿」后面跟着字（三位、十多个、两份……）、「一倍 / 一成」（魏征第二轮）。
+ * 「一半」不拦：CTS 真实试跑里模型拿它说「看过视频一半以上的人」（名单原名是 50%），是描述名单不是编效果
+ */
+const UNCHECKABLE_NUMBER_RE = /[０-９%％‰]|百分之|[零〇一二两三四五六七八九十百千万亿]{2,}|[二两三四五六七八九十百千万亿](?=[\u4e00-\u9fff])|一[倍成]/
 /** 阿拉伯数字，认千分位和「万 / 千」：35,000 / 3.5万 / 1.2k */
 const NUMBER_RE = /(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?\s*(万|千|[kK])?/g
 
@@ -201,7 +211,7 @@ function numbersCheckOut(text: string, facts: FactsForCheck): boolean {
   let rest = text
   for (const n of facts.names) rest = rest.split(n).join(' ')
   for (const d of rest.match(DATE_RE) ?? []) if (!facts.dates.has(d)) return false
-  rest = rest.replace(DATE_RE, ' ').replace(WINDOW_PHRASE_RE, ' ')
+  rest = rest.replace(DATE_RE, ' ').replace(OWN_PHRASE_RE, ' ').replace(NUMBERLESS_WORDS_RE, ' ')
   if (UNCHECKABLE_NUMBER_RE.test(rest)) return false
   for (const m of rest.matchAll(NUMBER_RE)) {
     const base = Number(m[1].replace(/,/g, '') + (m[2] ? `.${m[2]}` : ''))
@@ -310,7 +320,21 @@ function proposalSection(proposals: ValidatedProposals, ledger: AudienceLedger, 
   if (proposals.status === 'unreadable' || proposals.status === 'all_dropped') {
     return ['这周模型读不到 / 对不上台账，只列断点。']
   }
+  if (ledger.adsetScope === 'partial') return ['台账这次不全（有账户核实不了哪些组是这个客户的），这周不请模型提议，只列断点。']
   return ['这周没请模型提议，只列断点。']
+}
+
+/** 台账看不全的地方，消息里也要说（子牙、魏征第二轮：只写在页面上，消息里会把「没判」读成「没事」） */
+function scopeLines(ledger: AudienceLedger): string[] {
+  const lines: string[] = []
+  if (ledger.adsetScope === 'partial') {
+    lines.push('（有账户核实不了哪些广告组是这个客户的，那些组没算进来；B1、B3、B7 这次没判，详见台账页。）')
+  }
+  const unverified = ledger.audiences.filter((a) => a.ownerUnverified).length
+  if (unverified > 0) {
+    lines.push(`（有 ${unverified} 份名单所在账户里混着别家的广告组，分不清是不是这个客户的，不算进「能投的相似人群没人用」，也没给模型。）`)
+  }
+  return lines
 }
 
 /** 每周提议的整条消息（Telegram 用）。结尾那句永远是最后一行。 */
@@ -326,17 +350,21 @@ export function formatWeeklyMessage(args: {
   const { ctx, ledger, breakpoints, proposals, budget, ledgerUrl } = args
   const perf = performanceLines(ctx)
   const bpLines = breakpoints.map((b) => `• ${b.title}：${b.detail}`)
+  const scope = scopeLines(ledger)
   const perfSection = ctx.unitsReadFailed
-    ? ['这周各组成绩读不到（读库出错），断点和提议照常。']
-    : perf.length > 0 ? perf : ['上周和近 30 天都没有花钱的组。']
+    ? ['这周各组成绩读不到（读库出错）。']
+    : perf.length > 0 ? perf
+      : ledger.adsetScope === 'partial' ? ['核实得了归属的组里，上周和近 30 天都没有花钱的。'] : ['上周和近 30 天都没有花钱的组。']
   const headLines: string[] = [
     `【找人 · 每周提议】${ctx.clientLabel}（${ctx.weekLabel}）`,
+    // 看不全的地方放在标题下面：太长截断时从后往前砍，这几句不会被砍掉
+    ...scope,
     '',
     '一、各组成绩（上周花费 · 近 30 天客人）',
     ...perfSection,
     '',
     '二、找人这条线的断点',
-    ...(bpLines.length > 0 ? bpLines : ['没发现断点。']),
+    ...(bpLines.length > 0 ? bpLines : [scope.length > 0 ? '判得了的几条里没发现断点。' : '没发现断点。']),
   ]
   // 第三段、链接、结尾那句永远保留；太长先砍前两段
   const tailLines: string[] = [

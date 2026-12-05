@@ -56,6 +56,7 @@ export function applyLedgerScope(input: LedgerBuildInput, scope: LedgerScope | n
   }
   const shared = new Set<string>()
   const own = new Map<string, Set<string>>()
+  const mixed: string[] = []
   let partial = false
   for (const acct of input.accounts) {
     const s = scope[acct]
@@ -71,7 +72,8 @@ export function applyLedgerScope(input: LedgerBuildInput, scope: LedgerScope | n
     } else {
       own.set(acct, new Set(s.adsetIds))
       if (s.droppedOther > 0) {
-        notes.push(`${accountLabel(acct)}里有 ${s.droppedOther} 个广告组不是（或核实不了是）这个客户的，已排除；名单是整个账户共有的，名单表里可能混着别家的名单。`)
+        mixed.push(acct)
+        notes.push(`${accountLabel(acct)}里有 ${s.droppedOther} 个广告组不是（或核实不了是）这个客户的，已排除；名单是整个账户共有的，没有证据是这个客户的名单标「分不清是谁的」，不算进 B3、也不给模型。`)
       }
     }
   }
@@ -83,5 +85,6 @@ export function applyLedgerScope(input: LedgerBuildInput, scope: LedgerScope | n
     adsets: input.adsets.filter(a => own.get(normalizeAccountId(a.adAccountId))?.has(a.id) === true),
     notes,
     adsetScope: partial ? 'partial' : (input.adsetScope ?? 'complete'),
+    mixedAccounts: mixed,
   }
 }

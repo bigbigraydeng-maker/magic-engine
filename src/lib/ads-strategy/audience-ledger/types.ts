@@ -114,6 +114,8 @@ export interface LedgerBuildInput {
    * 缺省 = complete。partial 时「没有一个组……」这类断点（B1、B3、B7）不判。
    */
   adsetScope?: AdsetScope
+  /** 切掉过别家广告组的账户（'act_…'）：名单是整个账户共有的，这些账户里的名单要有证据才算客户的（见 LedgerAudience.ownerUnverified） */
+  mixedAccounts?: string[]
 }
 
 export type AdsetScope = 'complete' | 'partial'
@@ -152,6 +154,12 @@ export interface LedgerAudience {
   registered: boolean
   registryStage: string | null
   registryExclusion: boolean
+  /**
+   * 所在账户里混着别家的广告组，又没有证据说明这份名单是这个客户的
+   * （客户自己的组包含 / 排除过、ME 登记过、相似人群的种子是这样的名单）→ true。
+   * 台账照列；B3 不判它，也不给模型（子牙第二轮：别家的相似人群不能被点名「没人用」、更不能被提议去用）。
+   */
+  ownerUnverified: boolean
 }
 
 export interface LedgerAdset {

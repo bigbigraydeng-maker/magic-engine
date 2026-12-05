@@ -39,6 +39,7 @@ function ledger(): AudienceLedger {
         registered: false,
         registryStage: null,
         registryExclusion: false,
+        ownerUnverified: false,
       },
       {
         id: 'aud_p',
@@ -59,6 +60,7 @@ function ledger(): AudienceLedger {
         registered: false,
         registryStage: null,
         registryExclusion: false,
+        ownerUnverified: false,
       },
     ],
     adsets: [
@@ -365,3 +367,53 @@ describe('消息太长时保住提议、链接和结尾（魏征复审）', () =
   })
 })
 
+describe('第二轮：百分号、中文写的量，和台账自己的说法（魏征）', () => {
+  const refs = new Set(['aud_l', 'aud_p', 'as_1', 'signal:tier_one'])
+  const one = (why: string) =>
+    validateProposals(JSON.stringify({ proposals: [{ audience: 'x', why, test: '单开一个组', refs: ['aud_l'] }] }), refs, buildModelFacts(ledger(), []))
+
+  it.each(['合格率 60%', '预计多带来三位合格客人', '三组里都赢了', '比另外两份名单便宜', '上周多了十多个合格客人', '试过三次', '多一倍', '便宜一成'])(
+    '核对不了的写法整条丢掉：%s', (why) => {
+      // 60 恰好等于台账里某份名单建了的天数：百分号本身就该拦
+      expect(one(why).dropped).toBe(1)
+    },
+  )
+
+  it.each(['断点 B3 说它没人用', '过去 30 天没人用', '最近 7 天回报没断', '近 7 日回报没断', '第二档回报有 300 条', '这群人十分值得试', '照看过视频一半以上的人找的相似人群'])(
+    '台账自己的说法不误杀：%s', (why) => {
+      expect(one(why).kept).toHaveLength(1)
+    },
+  )
+})
+
+describe('台账看不全时消息里要说（子牙、魏征第二轮）', () => {
+  const skipped: ValidatedProposals = { kept: [], dropped: 0, status: 'skipped' }
+
+  it('台账不全：标题下面就写 B1、B3、B7 没判；提议段写不请模型；不说「没发现断点」', () => {
+    const l: AudienceLedger = { ...ledger(), adsetScope: 'partial' }
+    const text = formatWeeklyMessage({ ctx: ctx([]), ledger: l, breakpoints: [], proposals: skipped, budget: null })
+    expect(text.split('\n')[1]).toContain('B1、B3、B7 这次没判')
+    expect(text).toContain('这周不请模型提议')
+    expect(text).toContain('判得了的几条里没发现断点')
+    expect(text).not.toContain('\n没发现断点')
+    expect(text).not.toContain('都没有花钱的组')
+  })
+
+  it('分不清是谁的名单：标题下面写几份；给模型的事实里没有它', () => {
+    const l = ledger()
+    l.audiences[0].ownerUnverified = true
+    const used: ValidatedProposals = { kept: [], dropped: 0, status: 'used' }
+    const text = formatWeeklyMessage({ ctx: ctx([]), ledger: l, breakpoints: [], proposals: used, budget: null })
+    expect(text.split('\n')[1]).toContain('有 1 份名单')
+    const facts: { audiences: { ref: string }[] } = JSON.parse(buildModelFacts(l, []))
+    expect(facts.audiences.map(a => a.ref)).toEqual(['aud_p'])
+  })
+
+  it('消息太长被截时，这几句也还在', () => {
+    const l: AudienceLedger = { ...ledger(), adsetScope: 'partial' }
+    const many = Array.from({ length: 400 }, (_, i) => unit({ id: `u${i}`, name: `很长很长的广告组名字第${i}个` }))
+    const text = formatWeeklyMessage({ ctx: ctx(many), ledger: l, breakpoints: [], proposals: skipped, budget: null })
+    expect(text).toContain('B1、B3、B7 这次没判')
+    expect(text.endsWith(PROPOSAL_ENDING)).toBe(true)
+  })
+})

@@ -104,7 +104,7 @@ function checkB2(ledger: AudienceLedger): Breakpoint | null {
 function checkB3(ledger: AudienceLedger): Breakpoint | null {
   if (ledger.adsetScope === 'partial') return null
   const candidates = ledger.audiences.filter(
-    a => a.kind === 'lookalike' && a.deliverable !== false && a.includedBy.length === 0,
+    a => a.kind === 'lookalike' && a.deliverable !== false && a.includedBy.length === 0 && !a.ownerUnverified,
   )
   if (candidates.length === 0) return null
   const names = candidates.map(label).join('、')

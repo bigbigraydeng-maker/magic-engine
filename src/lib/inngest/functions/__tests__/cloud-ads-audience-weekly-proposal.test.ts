@@ -44,7 +44,10 @@ type Out = {
 }
 const opts = (fn: Fn): Opts => (fn as Fn & { opts: Opts }).opts
 const handler = (fn: Fn): ((a: { event: unknown; step: unknown }) => Promise<Out>) => Reflect.get(fn, 'fn')
-const step = () => ({ run: vi.fn(async (_id: string, fn: () => Promise<unknown> | unknown) => fn()) })
+// 跟真 Inngest 一样：每一步的返回值存成 JSON 再读回来（台账里混进 Set / Map / Date 会在这里露馅）
+const step = () => ({
+  run: vi.fn(async (_id: string, fn: () => Promise<unknown> | unknown) => JSON.parse(JSON.stringify((await fn()) ?? null))),
+})
 
 /** 真台账拼出来的「第一步结果」（中性考卷数据），不是手捏的形状 */
 function prepared(id: string): PreparedWeeklyOk {
@@ -174,6 +177,21 @@ describe('ads audience weekly proposal function', () => {
     expect(vi.mocked(d.ask).mock.calls).toHaveLength(1)
     expect(vi.mocked(d.finish).mock.calls).toHaveLength(1)
     expect(vi.mocked(d.finishRun).mock.calls[0][0]).toMatchObject({ completed: 1, failed: 1 })
+  })
+
+  it('an incomplete ledger skips the model step entirely (no model call, no cost), and still sends', async () => {
+    const partial = (id: string): PreparedWeeklyOk => {
+      const p = prepared(id)
+      return { ...p, ledger: { ...p.ledger, adsetScope: 'partial' } }
+    }
+    const d = deps({ prepare: vi.fn(async (id: string): Promise<PreparedWeekly> => (id === A ? partial(id) : prepared(id))) })
+    const s = step()
+    await handler(createAudienceWeeklyFunction(d))({ event: cronEvent, step: s })
+    expect(s.run.mock.calls.map((c) => c[0])).toEqual([
+      'start-run', `ledger-${A}`, `send-${A}`, `ledger-${B}`, `model-${B}`, `send-${B}`, 'finish-run',
+    ])
+    expect(vi.mocked(d.ask).mock.calls).toHaveLength(1)
+    expect(vi.mocked(d.finish).mock.calls[0][1]).toEqual({ text: null, costUsd: 0, error: null })
   })
 
   it('a message that did not go out counts as a failure in the run log', async () => {

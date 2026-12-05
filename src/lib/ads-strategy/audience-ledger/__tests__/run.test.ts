@@ -5,7 +5,7 @@ vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { from: vi.fn() } }))
 import type { QualifiedBlock, QualifiedRow } from '@/lib/ads-strategy/portfolio/qualified-leads'
 import { buildLedger } from '../build'
 import { detectBreakpoints } from '../breakpoints'
-import { finishWeekly, toWeeklyUnits, type PreparedWeeklyOk } from '../run'
+import { finishWeekly, modelSkipped, toWeeklyUnits, type PreparedWeeklyOk } from '../run'
 import { buildModelFacts } from '../weekly-proposal'
 import type { AdsetInput } from '../types'
 import { examA } from './fixtures/exam-a'
@@ -118,5 +118,24 @@ describe('finishWeekly（没推出去不能记成功，子牙复审）', () => {
     expect(sendTelegram).not.toHaveBeenCalled()
     expect(r.receipt).toMatchObject({ ok: true, delivery: 'dry_run', dry_run: true })
     expect(r.message?.endsWith('以上是提议，开投要你点头。')).toBe(true)
+  })
+})
+
+describe('台账不全时不请模型（子牙、魏征第二轮）', () => {
+  it('就算有模型回答也不用：状态记 skipped、一条不留，消息写不请模型', async () => {
+    const p = prepared()
+    p.ledger = { ...p.ledger, adsetScope: 'partial' }
+    expect(modelSkipped(p)).toBe(true)
+    const good = {
+      text: JSON.stringify({ proposals: [{ audience: 'x', why: '单开试', test: '单开一个组', refs: [p.ledger.audiences[0].id] }] }),
+      costUsd: 0.01, error: null,
+    }
+    const r = await finishWeekly(p, good, { dryRun: true, deps: { loadChatIds: async () => ['1'], sendTelegram: vi.fn(async () => 'sent' as const) } })
+    expect(r.receipt).toMatchObject({ model_status: 'skipped', proposals_kept: 0, ok: true })
+    expect(r.message).toContain('这周不请模型提议')
+  })
+
+  it('台账齐全时照常请模型', () => {
+    expect(modelSkipped(prepared())).toBe(false)
   })
 })

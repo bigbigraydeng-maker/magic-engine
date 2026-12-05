@@ -8,6 +8,8 @@ import type { EntitySnapshotRow } from '@/lib/ads-strategy/portfolio/snapshot'
 import { buildLedger } from '../build'
 import { detectBreakpoints } from '../breakpoints'
 import { applyLedgerScope, ledgerScopeFrom, type LedgerScope } from '../scope'
+import { ledgerRefs } from '../build'
+import { buildModelFacts } from '../weekly-proposal'
 import { ACCT_JIA, ACCT_YI, examA } from './fixtures/exam-a'
 
 const DATE = '2026-03-14'
@@ -82,7 +84,7 @@ describe('applyLedgerScope', () => {
     })
     expect(ledger.adsets.map(a => a.id).sort()).toEqual(['as_1', 'as_2'])
     expect(ledger.adsetScope).toBe('complete')
-    expect(ledger.caveats.join('\n')).toContain('名单表里可能混着别家的名单')
+    expect(ledger.caveats.join('\n')).toContain('分不清是谁的')
   })
 
   it('共用账户整个不读：它的名单和组都不进台账', () => {
@@ -126,5 +128,41 @@ describe('applyLedgerScope', () => {
       [ACCT_YI]: { kind: 'own', adsetIds: ['as_old'], droppedOther: 0 },
     })
     expect(codes).toEqual(['B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'B7', 'B8'])
+  })
+})
+
+describe('混着别家组的账户：名单要有证据才算客户的（子牙第二轮）', () => {
+  const MIXED_JIA: LedgerScope = {
+    [ACCT_JIA]: { kind: 'own', adsetIds: ['as_1', 'as_2', 'as_3'], droppedOther: 2 },
+    [ACCT_YI]: { kind: 'own', adsetIds: ['as_old'], droppedOther: 0 },
+  }
+
+  it('没证据的名单标「分不清是谁的」：不算进 B3、不给模型、模型也不许引用；有证据的照算', () => {
+    const ledger = buildLedger(applyLedgerScope(examA(), MIXED_JIA))
+    // 填表池子被客户自己的组排除过 → 有证据；种子是它的三个相似人群跟着有证据；
+    // 另一个相似人群（种子是看视频池子）和其余池子没有证据。乙账户没混别家组，一律不标。
+    expect(ledger.audiences.filter(a => a.ownerUnverified).map(a => a.id).sort())
+      .toEqual(['aud_lal_4', 'aud_pool_open', 'aud_pool_page', 'aud_pool_video'])
+    const b3 = detectBreakpoints(ledger).find(b => b.code === 'B3')
+    expect([...(b3?.refs ?? [])].sort()).toEqual(['aud_lal_1', 'aud_lal_2', 'aud_lal_3', 'aud_lal_b'])
+    expect(ledgerRefs(ledger).has('aud_lal_4')).toBe(false)
+    const facts: { audiences: { ref: string }[] } = JSON.parse(buildModelFacts(ledger, detectBreakpoints(ledger)))
+    expect(facts.audiences.map(a => a.ref)).not.toContain('aud_lal_4')
+    expect(facts.audiences.map(a => a.ref)).toContain('aud_lal_1')
+  })
+
+  it('ME 登记过的名单，在混着别家组的账户里也算客户的', () => {
+    const input = examA()
+    input.registry = [{ audienceId: 'aud_lal_4', ladderStage: 'converted', isExclusion: false, retired: false }]
+    const ledger = buildLedger(applyLedgerScope(input, MIXED_JIA))
+    expect(ledger.audiences.find(a => a.id === 'aud_lal_4')?.ownerUnverified).toBe(false)
+  })
+
+  it('账户里没切掉别家的组：名单一律不标', () => {
+    const ledger = buildLedger(applyLedgerScope(examA(), {
+      [ACCT_JIA]: { kind: 'own', adsetIds: ['as_1', 'as_2', 'as_3'], droppedOther: 0 },
+      [ACCT_YI]: { kind: 'own', adsetIds: ['as_old'], droppedOther: 0 },
+    }))
+    expect(ledger.audiences.some(a => a.ownerUnverified)).toBe(false)
   })
 })

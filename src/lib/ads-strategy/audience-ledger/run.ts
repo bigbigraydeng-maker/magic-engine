@@ -37,6 +37,7 @@ import {
   suggestedTestDailyBudget,
   validateProposals,
   type ModelStatus,
+  type ValidatedProposals,
   type WeeklyContext,
   type WeeklyUnitInput,
 } from './weekly-proposal'
@@ -234,6 +235,17 @@ async function deliver(deps: WeeklyRunDeps, clientId: string, message: string, d
   }
 }
 
+/**
+ * 台账不全（有账户核实不了哪些组是这个客户的）时不请模型：模型会把「没算进来」读成「没人用」，
+ * 提议去试其实正在用的名单（子牙、魏征第二轮）。
+ */
+export function modelSkipped(p: PreparedWeeklyOk): boolean {
+  return p.ledger.adsetScope === 'partial'
+}
+
+/** 没请模型时的「回答」：不花钱、不算错。 */
+export const SKIPPED_MODEL_ANSWER: ModelAnswer = { text: null, costUsd: 0, error: null }
+
 /** 第三段：校验模型提议 → 拼消息 → （不演练才）推 → 回执。 */
 export async function finishWeekly(
   p: PreparedWeeklyOk,
@@ -241,7 +253,9 @@ export async function finishWeekly(
   opts: { dryRun: boolean; deps?: Partial<WeeklyRunDeps> },
 ): Promise<WeeklyClientResult> {
   const deps: WeeklyRunDeps = { ...defaultDeps, ...opts.deps }
-  const proposals = validateProposals(answer.text, ledgerRefs(p.ledger), p.facts)
+  const proposals: ValidatedProposals = modelSkipped(p)
+    ? { kept: [], dropped: 0, status: 'skipped' }
+    : validateProposals(answer.text, ledgerRefs(p.ledger), p.facts)
   const message = formatWeeklyMessage({
     ctx: p.ctx, ledger: p.ledger, breakpoints: p.breakpoints, proposals, budget: p.budget, ledgerUrl: p.ledgerUrl,
   })
@@ -267,6 +281,6 @@ export async function runWeeklyProposalForClient(
   if (!prepared.ok) {
     return { receipt: failedClientReceipt(clientId, opts.dryRun, prepared.error, prepared.prepareMs), message: null, ledger: null, breakpoints: [] }
   }
-  const answer = await deps.askModel(prepared.facts)
+  const answer = modelSkipped(prepared) ? SKIPPED_MODEL_ANSWER : await deps.askModel(prepared.facts)
   return finishWeekly(prepared, answer, { dryRun: opts.dryRun, deps })
 }

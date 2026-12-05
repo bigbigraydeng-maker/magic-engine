@@ -247,7 +247,25 @@ function buildAudience(row: AudienceRow, ctx: BuildContext): LedgerAudience {
     registered: registry !== undefined,
     registryStage: registry?.ladderStage ?? null,
     registryExclusion: registry?.isExclusion ?? false,
+    ownerUnverified: false,
   }
+}
+
+/**
+ * 混着别家组的账户里，名单要有证据才算客户的：客户自己的组（切过以后的）包含 / 排除过、ME 登记过，
+ * 或者是相似人群、种子是这样的名单。没有证据的标 ownerUnverified。不按名字猜。
+ */
+function markOwnership(audiences: LedgerAudience[], mixedAccounts: readonly string[], ctx: BuildContext): LedgerAudience[] {
+  const mixed = new Set(mixedAccounts)
+  if (mixed.size === 0) return audiences
+  const proven = new Set<string>()
+  for (const a of audiences) {
+    if (!mixed.has(a.adAccountId) || a.registered || ctx.usedAnywhere.has(a.id) || ctx.excludedAnywhere.has(a.id)) proven.add(a.id)
+  }
+  for (const a of audiences) {
+    if (a.kind === 'lookalike' && (a.seedIds ?? []).some(s => proven.has(s))) proven.add(a.id)
+  }
+  return audiences.map(a => (proven.has(a.id) ? a : { ...a, ownerUnverified: true }))
 }
 
 function sortAudiences(rows: LedgerAudience[], accounts: string[]): LedgerAudience[] {
@@ -323,9 +341,10 @@ export function buildLedger(input: LedgerBuildInput): AudienceLedger {
   }
 
   const rows = collectRows(input)
-  const audiences = sortAudiences(
-    rows.map(r => buildAudience(r, ctx)),
-    input.accounts,
+  const audiences = markOwnership(
+    sortAudiences(rows.map(r => buildAudience(r, ctx)), input.accounts),
+    input.mixedAccounts ?? [],
+    ctx,
   )
 
   const detailsStatus: 'ok' | 'not_fetched' = input.details === null ? 'not_fetched' : 'ok'
@@ -350,7 +369,8 @@ export function buildLedger(input: LedgerBuildInput): AudienceLedger {
 
 export function ledgerRefs(ledger: AudienceLedger): Set<string> {
   const refs = new Set<string>()
-  for (const a of ledger.audiences) refs.add(a.id)
+  // 分不清是谁的名单不给模型，模型也不许引用它
+  for (const a of ledger.audiences) if (!a.ownerUnverified) refs.add(a.id)
   for (const a of ledger.adsets) refs.add(a.id)
   for (const t of ledger.signals.tiers) refs.add(`signal:${t.eventName}`)
   refs.add('ledger:registry')

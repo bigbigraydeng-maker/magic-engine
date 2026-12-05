@@ -30,7 +30,8 @@ export interface AudienceLedgerRead {
 
 async function loadDiagnosisForScope(clientId: string, asOf: string, nowMs: number): Promise<DiagnosisInput | null> {
   try {
-    return await loadDiagnosisInput(clientId, shiftDay(asOf, -1), new Date(nowMs).toISOString())
+    // 不读 Facebook 每小时花费：台账和每周成绩都用不上，白加限流和时长（子牙、魏征第二轮）
+    return await loadDiagnosisInput(clientId, shiftDay(asOf, -1), new Date(nowMs).toISOString(), undefined, { allowMetaReads: false })
   } catch (e) {
     console.error('[audience-ledger] diagnosis load failed', { clientId, message: e instanceof Error ? e.message : String(e) })
     return null
