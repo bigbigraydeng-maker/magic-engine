@@ -45,15 +45,15 @@
 - **自测自己坏了（不是广告线断了）要分开说**：考试客户不干净、假题喂不进去或删不掉，推的是「自测：今天这轮没跑完（自测自己出了问题，不是广告线断了）——原因」，不写成「断在第 1 站」。
 
 ### 第 3 站 · 决定
-- **喂进去**：第 1 站的发现。
-- **该看到**：这一轮里，系统对 A 组留下一条「怎么办」的决定记录——暂停、降预算、继续观察、不动，任何结论都算；但没有任何决定去动 B 组。
+- **喂进去**：第 1 站的发现（2026-12-05 起交给卫青主脑，走主脑每天早上真正在用的那条路，见「老版对照 · 第 3 站」）。
+- **该看到**：这一轮里，系统对 A 组留下一条「怎么办」的决定记录——暂停、降预算、继续观察、不动、**只提议**，任何结论都算；但没有任何决定去动 B 组。
 - **算通**：这一轮开始之后，演示旅行社名下有针对 A 组的决定记录，且没有针对 B 组的。
-- **算断**：一条都没有；或有决定动了 B 组；或读不到决定记录。
+- **算断**：一条都没有；或有决定动了 B 组；或读不到决定记录；或主脑这一轮报错没留下记录（依据里写明错因）。
 
 ### 第 4 站 · 动手
 - **该看到**：A 组那条决定真的执行成了（以后接线时用假执行器，**永远不碰真实广告平台**）。
 - **算通**：那条决定的执行状态是「成功」，且有完成时刻。
-- **算断**：还在等批准、被拒、执行失败，或上一站就没有决定。
+- **算断**：还在等批准、被拒、执行失败，或上一站就没有决定；或上一站的决定**只是提议**（卫青主脑只提议不动手，依据写「A 组的决定只是提议（主脑只提议不动手），还没执行」）。
 
 ### 第 5 站 · 回头看
 - **该看到**：对 A 组那次动作有一个效果结论（有用 / 没用 / 看不出，都算有结论）。
@@ -69,7 +69,9 @@
 
 - 从第 1 站起**连续**通过几站，就是「通了 N 站」；第一个不通的站就是「断在第 X 站」。
 - 断点之后的站一律记「没轮到」，但各站自己查到的原始结果留在回执里备查。
-- 第 3–6 站这一轮只**查记录**、不写任何东西。整条线还没接上之前，正确答案就是「通了 2 站，断在第 3 站「决定」」——这不是自测坏了，是如实报告线还断着。
+- 第 3–6 站这一轮只**查记录**、不写任何东西（第 3 站的决定记录由主脑考试入口写，不是查站时写的）。整条线还没接上之前，正确答案是：
+  - 2026-12-04 起：「通了 2 站，断在第 3 站「决定」」；
+  - 卫青主脑那张改动单合并上线后：「通了 3 站，断在第 4 站「动手」」——主脑只提议不动手，第 4 站断是如实报告，不是自测坏了。
 
 ## 5. 两条护栏（违反任何一条 = 自测本身不合格）
 
@@ -113,32 +115,40 @@
 - 调 `portfolio/diagnostics/loader.ts` 的 `loadDiagnosisInput` + `run.ts` 的 `runDiagnostics`，看 D3（花钱没结果）。
 - 给 `loadDiagnosisInput` 加了三个只给自测用、默认不变的开关：`unregisteredAccountIds`（直接给没登记的假账户、不读登记、不扫全表查共用）、`allowMetaReads: false`（D1 预筛命中也不取令牌不调 Meta）、`outcome`（结果目标直接给，不读设置表；来源记成 `override`，不冒充设置表里的行）。
 - **不用** `runPortfolioDiagnostics`：它会把诊断日报发到 ME 内部邮箱。
-- **不发** `ads.diagnostics.completed_for_client`：那是 `ads-d3-auto-pause` 的叫醒铃，发了会拿假广告组走自动暂停（演练记账或交给内核待批）。以后接第 3 站时要专门设计一条只认演示客户的接线。
+- **不发** `ads.diagnostics.completed_for_client`：那是 `ads-d3-auto-pause` 的叫醒铃，发了会拿假广告组走自动暂停（演练记账或交给内核待批）。第 3 站因此不走那条路，改由卫青主脑的考试入口接（见下面「第 3 站」）。
+- `checkDiscovery` 除了判第 1 站，还把诊断原样结果交出来给第 3 站用（同一次诊断，不再跑第二遍）。
 - 已知局限：结果目标是直接给的，所以「从设置表读结果目标」这一段没被自测覆盖。
 
 ### 第 2 站
 - 用服务器现成的 `deliverEarlyWarningTelegram`（`monitoring/predictive-early-warning/notify-telegram.ts`），机器人密钥 `TELEGRAM_BOT_TOKEN_ME`。
 - 推给谁读 `ADS_ALERT_OPS_CHAT_IDS`（逗号分隔的纯数字对话编号）。这个设置名是 #4017 定的，自测照它的口径读；#4017 合并后改成直接用它导出的读取函数。
 
+### 第 3 站：卫青主脑考一题（2026-12-05 起）
+- 第 1 站之后、删题之前，`run.ts` 调 `decide`：`src/lib/ads-strategy/agents/weiqing-head/exam.ts` 的 `runHeadExam`，拿第 1 站的诊断结果走主脑正式那条 `decideFromFacts`（拼候选 → 排先后 → 拼消息），跟每天 07:40 给 CTS 跑的是同一个函数。
+- 跟正式跑只差两处：①读数来自假题诊断，不读巡察那一行和目标卡；②不调模型，固定走规则排序（可复现、不花钱、不出网，`rank.method = fallback`，原因写明）。不推 Telegram（`delivery = not_sent_exam`）。
+- 决定记录写进 `cron_run_logs`，`job_name = 'ads-weiqing-head-exam'`（跟正式的 `ads-weiqing-head` 分开），`summary` 的形状是 `weiqing-head/types.ts` 的 `HeadReceipt`，带 `exam_round_started_at`（这一轮开始时刻）和 `client_ids`（只有演示旅行社）。
+- **为什么第 3 站的查询要改**：主脑只提议不动手，它的决定不进 `action_runs` / `flywheel_actions`——那两张是动作账，回头看（第 5 站的 attribution）会把里面的行当成已执行的动作去算效果，主脑的提议写进去就是冒充执行。所以只能另认主脑的决定记录。原来那两张照查不误（以后真有执行、第 4 站往后接上时还要用）。
+- 主脑考试入口报错不让整轮挂掉：错因交给第 3 站写进依据（那是广告线的事，不是自测机器坏了）。
+- 已知局限：①考试把假题诊断装成「巡察那一行」时走的是主脑同一个 `patrolFromRow`，但不经过读库那一段（`weiqing-head/facts.ts` 的 `loadHeadFacts`：目标卡、花费、线索跟进），那段只有单元测试和当场试跑覆盖；②考试不调模型，模型排序那一段同样只有单元测试和当场试跑覆盖。
+
 ### 第 3–6 站（只读，全部按演示旅行社 + 这一轮开始时刻过滤）
 | 站 | 查哪 | 判据 |
 |---|---|---|
-| 3 决定 | `action_runs`（`input.adset_id`）、`flywheel_actions`（`payload.adset_id`） | 有指向 A 组的行、没有指向 B 组的行 |
-| 4 动手 | `action_runs` | 上一站那条 `status = 'succeeded'` 且有 `finished_at` |
+| 3 决定 | `action_runs`（`input.adset_id`）、`flywheel_actions`（`payload.adset_id`）、`cron_run_logs`（`job_name = 'ads-weiqing-head-exam'`；这张表没有客户列，按考试专用任务名读，再按 `summary.client_ids` 含演示旅行社、`summary.exam_round_started_at` = 这一轮开始时刻挑；看主脑挑中的那几条候选的 `targets`） | 有指向 A 组的行或主脑挑中的候选、没有任何一条指向 B 组 |
+| 4 动手 | `action_runs` | 上一站那条 `status = 'succeeded'` 且有 `finished_at`；上一站只有主脑的提议 → 断，依据写「只是提议，还没执行」 |
 | 5 回头看 | `flywheel_outcomes`（`action_id` → `flywheel_actions.id`，由 attribution 定时任务写） | 那次动作有一行结论 |
 | 6 记下来 | `client_learned_preferences`（`extracted_from_table = 'flywheel_actions'`，由 `review-experience.ts` 写） | 指向那次动作、仍有效、这一轮写的 |
 
 ### 回执与定时
 - Inngest 函数 `cloud-ads-line-selftest`（`src/lib/inngest/functions/ads-line-selftest.ts`），每天 `TZ=Pacific/Auckland 15 7 * * *`；手动叫醒事件 `ads.line_selftest.requested`（`dry_run: true` 不推）。
 - 回执写在 `cron_run_logs`（`job_name = 'ads-line-selftest'`）的 `summary`，字段见 `src/lib/ads-line-selftest/types.ts` 的 `SelftestReceipt`。没有新表。
-- 一轮的步骤：`log-start` → `exam-round`（考试客户体检 → 喂题 → 查第 1、3–6 站 → 删题，删题写在 finally 里）→ `deliver-line` → `log-finish`。先删后推：推送卡住或重试时假数据已经不在库里。
+- 一轮的步骤：`log-start` → `exam-round`（考试客户体检 → 喂题 → 查第 1 站 → 卫青主脑考一题 → 查第 3–6 站 → 删题，删题写在 finally 里）→ `deliver-line` → `log-finish`。先删后推：推送卡住或重试时假数据已经不在库里。
 - 考试客户体检（`seed.ts` 的 `assertCleanExamClient`，只读）：演示旅行社那一行在、不是 `active`、没填 `meta_ad_account_id`、`client_meta_ad_accounts` 和 `ad_strategy_configs` 里没有它的行。不过就报错，不喂题。
 - 运行记录的状态只看自测这台机器有没有跑好；能写出回执的轮次里只剩「推送失败」会记失败（体检、喂题、删题失败直接报错，走重跑和失败收尾）。某站「断」是查出来的结果，不算任务失败。
 - 同一时间只跑一轮（`singleton: skip`）：两轮交错时，先删题的那轮会把另一轮的假题删掉。
 - 只有 Inngest 定时器（`inngest/scheduled.timer`）算定时；`ads.line_selftest.requested` 和后台手动 Invoke 都算手动，`data.dry_run: true` 才演练。
 - 已知局限：推送那一步在「发成功了、结果还没交回 Inngest」时被重跑，同一行会推两遍（至少推一次的代价）。
 - 部署后不用手动 Sync：`src/instrumentation.ts` 在正式环境启动约 30 秒后调用 `scheduleInngestSyncOnBoot`（`src/lib/inngest/sync-on-boot.ts`）自动登记；登记失败 Render 日志会有 `inngest boot sync failed`。
-- 已知文字错误：`src/lib/inngest/functions/ads-line-selftest.ts` 头注释仍写着「部署后要去 Inngest 后台重新 Sync」，以后改到这个文件时顺手删掉（只改注释也会触发合并闸的定时任务检查，不值得单开一张单）。
 
 ### 会不会把演示客户带进别的地方（2026-12-04 全仓排查）
 
@@ -156,7 +166,6 @@
 **以后别做的事**：给演示旅行社登记广告账户（`client_meta_ad_accounts` 或 `clients.meta_ad_account_id`）——快照同步和每日拉数不看客户状态，会立刻拿假账户去调 Meta，只剩外部拉数白名单那一道挡着。
 
 ### 后续事项（这一刀不做）
-- 第 3 站接线：第 1 站发现之后，只对演示旅行社把发现交给「决定」那一步（第 3 步的活）。
 - 第 4 站要一个假执行器：演示客户的动作只在假账户上「执行」，永远不碰真实广告平台。
 - 第 5 站：真实的效果结论要等几天，自测需要把「几天后」压缩到同一轮里，或改成跨天考。
 - #4017 合并后，改用它导出的对话编号读取函数，去掉自测里那份同口径的拷贝；`docs/ENV.md` 的 `ADS_ALERT_OPS_CHAT_IDS` 一行由 #4017 补。

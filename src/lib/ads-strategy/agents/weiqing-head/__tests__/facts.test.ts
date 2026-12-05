@@ -1,0 +1,202 @@
+/**
+ * 卫青 · 主脑读数：只读、只读这家客户；巡察太旧不排；目标卡挑对；花费分页合计；币种对不上不合计。
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { makeRecordingSupabase, type FakeDb } from '@/lib/ads-line-selftest/__tests__/recording-supabase'
+import { dataThroughOf, loadHeadFacts, patrolFromRow, pickCurrency, pickGoalCard, zeroSpendDayOf } from '../facts'
+import { CLIENT, TODAY, YESTERDAY, diag, goal, no, ok, patrol, qualifiedBlock, unit } from './fixtures'
+
+const autoFetch = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/strategy/auto-fetch', () => ({ autoFetchMetricValue: autoFetch }))
+const followupLoad = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/ads-strategy/war-map/followup-load', () => ({ loadAdFollowup: followupLoad }))
+const FOLLOWUP = { unreadable: false, groups: [], inWindow: 0, outsideWindow: 0, rateWithin24h: 1 }
+
+/** 新西兰 12-15 早上 09:00 */
+const NOW = new Date('2026-12-14T20:00:00Z')
+const OTHER = 'test-client-other'
+
+function goalRow(over: Record<string, unknown> = {}) {
+  return {
+    id: 'g-active', client_id: CLIENT, title: '12 月拿 60 个留资', status: 'active', primary_metric_key: 'leads_count', primary_metric_label: '留资',
+    baseline_value: 0, target_value: 60, target_direction: 'increase', period_start: '2026-12-01', period_end: '2026-12-31',
+    budget_amount: 3000, budget_currency: 'NZD', created_at: '2026-11-30T00:00:00Z', ...over,
+  }
+}
+
+function db(): FakeDb {
+  const daily: Record<string, unknown>[] = []
+  for (let d = 1; d <= 14; d++) {
+    const date = `2026-12-${String(d).padStart(2, '0')}`
+    daily.push({ client_id: CLIENT, ad_account_id: 'act_1', level: 'campaign', entity_id: 'c1', insight_date: date, spend: 60 })
+    daily.push({ client_id: CLIENT, ad_account_id: 'act_2', level: 'campaign', entity_id: 'c2', insight_date: date, spend: '40.5' })
+    daily.push({ client_id: CLIENT, ad_account_id: 'act_1', level: 'adset', entity_id: 's1', insight_date: date, spend: 999 })
+    daily.push({ client_id: OTHER, ad_account_id: 'act_9', level: 'campaign', entity_id: 'c9', insight_date: date, spend: 999 })
+  }
+  return {
+    ads_growth_states: [
+      { client_id: CLIENT, date: YESTERDAY, data_completeness: 'complete', payload: {
+        problems: [diag('D3', 'a')], opportunities: [diag('O3', 'b')],
+        patrolCost: { status: 'ok', staleReason: null, flags: [], summaryLines: [] },
+        scorecard: { units: [unit('a')], qualified: qualifiedBlock() },
+      } },
+      { client_id: CLIENT, date: '2026-12-10', data_completeness: 'complete', payload: {} },
+      { client_id: OTHER, date: TODAY, data_completeness: 'complete', payload: { problems: [diag('D1', 'zz')] } },
+    ],
+    goals: [
+      goalRow(),
+      goalRow({ id: 'g-draft', status: 'draft', created_at: '2026-12-02T00:00:00Z' }),
+      goalRow({ id: 'g-seo', primary_metric_key: 'organic_traffic', created_at: '2026-12-03T00:00:00Z' }),
+      goalRow({ id: 'g-other', client_id: OTHER, created_at: '2026-12-04T00:00:00Z' }),
+    ],
+    ad_daily_insights: daily,
+    ad_entity_snapshots: [
+      { client_id: CLIENT, ad_account_id: 'act_1', level: 'account', currency: 'NZD', captured_at: '2026-12-14T10:00:00Z' },
+      { client_id: CLIENT, ad_account_id: 'act_2', level: 'account', currency: 'NZD', captured_at: '2026-12-14T10:00:00Z' },
+      { client_id: OTHER, ad_account_id: 'act_9', level: 'account', currency: 'AUD', captured_at: '2026-12-14T10:00:00Z' },
+    ],
+  }
+}
+
+beforeEach(() => {
+  autoFetch.mockReset()
+  autoFetch.mockResolvedValue({ ok: true, value: 23, source: 'auto.meta_leads', snapshot_date: YESTERDAY, label: '' })
+  followupLoad.mockReset()
+  followupLoad.mockResolvedValue(FOLLOWUP)
+})
+
+describe('读数（对着假库真跑查询）', () => {
+  it('🔴 只读、每条查询都按这家客户过滤；别家客户的行一行没用上', async () => {
+    const fake = makeRecordingSupabase(db())
+    const f = await loadHeadFacts(fake.client as never, CLIENT, NOW)
+    expect(fake.ops.every(o => o.op === 'select')).toBe(true)
+    for (const o of fake.ops) expect(o.filters, o.table).toContainEqual({ op: 'eq', col: 'client_id', val: CLIENT })
+    expect([f.today, f.dataThrough]).toEqual([TODAY, YESTERDAY])
+    expect(f.patrol.usable && f.patrol.problems.map(d => d.code)).toEqual(['D3'])
+    expect(f.patrol.qualified.ok).toBe(true)
+    expect(f.goal.ok && f.goal.value.id).toBe('g-active')
+    expect(f.resultsActual).toEqual({ ok: true, value: 23 })
+    expect(autoFetch).toHaveBeenCalledWith(fake.client, CLIENT, 'leads_count', { goalPeriod: { period_start: '2026-12-01', period_end: YESTERDAY }, now: NOW })
+    expect(f.spend.ok && f.spend.value.byDay['2026-12-14']).toBe(100.5)
+    expect(f.spend.ok && f.spend.value.to).toBe(YESTERDAY)
+    expect(f.currency).toEqual({ ok: true, value: 'NZD' })
+    expect(f.zeroSpendDay).toBeNull()
+    expect(f.followup).toEqual(FOLLOWUP)
+    expect(followupLoad).toHaveBeenCalledWith(fake.client, CLIENT, NOW)
+  })
+
+  it('🔴 线索跟进读不到（抛错）→ 记成「读不到」，不让整份早报出不来', async () => {
+    followupLoad.mockRejectedValue(new Error('crm down'))
+    const f = await loadHeadFacts(makeRecordingSupabase(db()).client as never, CLIENT, NOW)
+    expect(f.followup).toEqual({ unreadable: true, groups: [], inWindow: 0, outsideWindow: 0, rateWithin24h: null })
+  })
+
+  it('🔴 巡察停了好几天 → 数据截止日跟着花费走（最后有花费那天），不假装是昨天', async () => {
+    const d = db()
+    d.ads_growth_states = d.ads_growth_states.map(r => (r.client_id === CLIENT && r.date === YESTERDAY ? { ...r, date: '2026-12-08' } : r))
+    d.ad_daily_insights = d.ad_daily_insights.filter(r => String(r.insight_date) <= '2026-12-12')
+    const f = await loadHeadFacts(makeRecordingSupabase(d).client as never, CLIENT, NOW)
+    expect(f.patrol.usable).toBe(false)
+    expect(f.dataThrough).toBe('2026-12-12')
+    expect(autoFetch).toHaveBeenCalledWith(expect.anything(), CLIENT, 'leads_count', { goalPeriod: { period_start: '2026-12-01', period_end: '2026-12-12' }, now: NOW })
+  })
+
+  it('昨天全客户花费 0（巡察数据齐、在目标期内）→ 记下那一天', async () => {
+    const d = db()
+    d.ad_daily_insights = d.ad_daily_insights.filter(r => r.insight_date !== YESTERDAY)
+    const f = await loadHeadFacts(makeRecordingSupabase(d).client as never, CLIENT, NOW)
+    expect(f.zeroSpendDay).toBe(YESTERDAY)
+  })
+
+  it('🔴 目标期今天才开始 → 不去数结果，直接写原因', async () => {
+    const d = db()
+    d.goals = [goalRow({ period_start: TODAY })]
+    const f = await loadHeadFacts(makeRecordingSupabase(d).client as never, CLIENT, NOW)
+    expect(f.resultsActual).toEqual({ ok: false, reason: '目标期今天才开始，还没有一天的广告数据' })
+    expect(autoFetch).not.toHaveBeenCalled()
+  })
+
+  it('🔴 目标期昨天开始、巡察还停在前天 → 说清数据还没跟上，不说「今天才开始」', async () => {
+    const d = db()
+    d.goals = [goalRow({ period_start: YESTERDAY })]
+    d.ads_growth_states = d.ads_growth_states.map(r => (r.client_id === CLIENT && r.date === YESTERDAY ? { ...r, date: '2026-12-13' } : r))
+    const f = await loadHeadFacts(makeRecordingSupabase(d).client as never, CLIENT, NOW)
+    expect(f.dataThrough).toBe('2026-12-13')
+    expect(f.resultsActual).toEqual({ ok: false, reason: '目标期 12-14 才开始，广告数据只到 12-13，还没有目标期里的数' })
+    expect(autoFetch).not.toHaveBeenCalled()
+  })
+
+  it('结果数读不到 → 写原因，不写 0', async () => {
+    autoFetch.mockResolvedValue({ ok: false, reason: 'ad_daily_insights read failed', unknown: true })
+    const f = await loadHeadFacts(makeRecordingSupabase(db()).client as never, CLIENT, NOW)
+    expect(f.resultsActual).toEqual({ ok: false, reason: '广告结果读不到（ad_daily_insights read failed）' })
+  })
+})
+
+describe('巡察那一行', () => {
+  const row = (date: string, payload: unknown = {}) => ({ date, payload, data_completeness: 'complete' })
+
+  it('没有行 / 太旧 → 不能用，说清楚', () => {
+    expect(patrolFromRow(null, YESTERDAY)).toMatchObject({ usable: false, note: '巡察还没出过结果' })
+    expect(patrolFromRow(row('2026-12-12'), YESTERDAY)).toMatchObject({ usable: false, note: '巡察最新一行是 12-12 的，太旧了' })
+  })
+
+  it('晚一天 → 能用，注明用的是哪天的', () => {
+    expect(patrolFromRow(row('2026-12-13'), YESTERDAY)).toMatchObject({ usable: true, note: '巡察今天还没出新的一行，用的是 12-13 的' })
+  })
+
+  it('🔴 日期比昨天还新 → 对不上，不用', () => {
+    expect(patrolFromRow(row(TODAY), YESTERDAY)).toMatchObject({ usable: false, note: '巡察最新一行的日期（12-15）比昨天还新，对不上' })
+  })
+
+  it('数据不齐的一行 → 能用，但写明有的数可能偏少', () => {
+    const p = patrolFromRow({ date: YESTERDAY, payload: {}, data_completeness: 'partial' }, YESTERDAY)
+    expect([p.usable, p.completeness, p.note]).toEqual([true, 'partial', '巡察这一行数据不齐，有的数可能偏少'])
+  })
+
+  it('数据截止日：巡察能用用巡察那天；不能用就用最后有花费那天；都没有 → null', () => {
+    const spend = ok({ from: '2026-12-01', to: YESTERDAY, byDay: { '2026-12-10': 5, '2026-12-11': 0 } })
+    expect(dataThroughOf(patrol(), spend)).toBe(YESTERDAY)
+    expect(dataThroughOf(patrol({ usable: false, date: '2026-12-08' }), spend)).toBe('2026-12-11')
+    expect(dataThroughOf(patrol({ usable: false }), no('读不到'))).toBeNull()
+  })
+
+  it('成绩单没算成 / 合格客人没读成 → 合格客人那块写原因', () => {
+    expect(patrolFromRow(row(YESTERDAY, { scorecard: { error: 'boom' } }), YESTERDAY).qualified).toEqual({ ok: false, reason: '成绩单没算成：boom' })
+    expect(patrolFromRow(row(YESTERDAY, { scorecard: { units: [], qualified: { error: 'crm down' } } }), YESTERDAY).qualified).toEqual({ ok: false, reason: '合格客人没读成：crm down' })
+    expect(patrolFromRow(row(YESTERDAY, { scorecard: { units: [] } }), YESTERDAY).qualified).toEqual({ ok: false, reason: '巡察这一行没带合格客人那块' })
+  })
+})
+
+describe('挑目标卡 / 币种 / 没花钱那天', () => {
+  const base = goalRow()
+
+  it('生效中优先；只认按广告结果算的；占位卡、往下降的、没目标数的不要', () => {
+    expect(pickGoalCard([goalRow({ id: 'd', status: 'draft' }), base]).ok && (pickGoalCard([goalRow({ id: 'd', status: 'draft' }), base]) as { value: { id: string } }).value.id).toBe('g-active')
+    const draftOnly = pickGoalCard([goalRow({ id: 'd', status: 'draft', primary_metric_key: 'messaging_started' })])
+    expect(draftOnly.ok && [draftOnly.value.id, draftOnly.value.status]).toEqual(['d', 'draft'])
+    const asText = pickGoalCard([goalRow({ baseline_value: '0', target_value: '250', budget_amount: '3360' })])
+    expect(asText.ok && [asText.value.baseline, asText.value.target, asText.value.budget]).toEqual([0, 250, 3360])
+    for (const bad of [{ primary_metric_key: 'signups_count' }, { title: '[Migration] Unassigned Backlog' }, { target_direction: 'decrease' }, { target_value: 0 }, { target_value: 'abc' }]) {
+      expect(pickGoalCard([goalRow(bad)])).toEqual({ ok: false, reason: '这个月没有按广告结果（留资或开聊）算的目标卡' })
+    }
+  })
+
+  it('币种：每个账户取最新；花过钱的账户缺币种或币种不一样 → 不合计', () => {
+    const rows = [{ ad_account_id: 'a', currency: 'NZD' }, { ad_account_id: 'a', currency: 'AUD' }, { ad_account_id: 'b', currency: 'NZD' }]
+    expect(pickCurrency(rows, ['a', 'b'])).toEqual({ ok: true, value: 'NZD' })
+    expect(pickCurrency(rows, ['a', 'c'])).toEqual({ ok: false, reason: '有 1 个花过钱的广告账户读不到币种' })
+    expect(pickCurrency([...rows, { ad_account_id: 'c', currency: 'USD' }], ['a', 'c'])).toEqual({ ok: false, reason: '广告账户币种不一样（NZD、USD），合计不了' })
+    expect(pickCurrency([], [])).toEqual({ ok: false, reason: '近 30 天没有广告账户快照，不知道币种' })
+  })
+
+  it('没花钱那天只在：巡察是昨天的、数据齐、昨天在目标期内、读到的花费是 0', () => {
+    const spend = ok({ from: '2026-12-01', to: YESTERDAY, byDay: { '2026-12-13': 50 } })
+    expect(zeroSpendDayOf(ok(goal()), patrol(), spend, YESTERDAY)).toBe(YESTERDAY)
+    expect(zeroSpendDayOf(ok(goal()), patrol({ completeness: 'partial' }), spend, YESTERDAY)).toBeNull()
+    expect(zeroSpendDayOf(ok(goal()), patrol({ date: '2026-12-13' }), spend, YESTERDAY)).toBeNull()
+    expect(zeroSpendDayOf(ok(goal({ periodStart: TODAY })), patrol(), spend, YESTERDAY)).toBeNull()
+    expect(zeroSpendDayOf(ok(goal()), patrol(), no('读不到'), YESTERDAY)).toBeNull()
+    expect(zeroSpendDayOf(ok(goal()), patrol(), ok({ from: '2026-12-01', to: YESTERDAY, byDay: { [YESTERDAY]: 3 } }), YESTERDAY)).toBeNull()
+  })
+})

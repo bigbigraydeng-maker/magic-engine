@@ -20,7 +20,7 @@ import {
 import type { DiagnosisInput } from '@/lib/ads-strategy/portfolio/diagnostics/types'
 import type { OutcomeStep } from '@/lib/ads-strategy/portfolio/outcome-ladder'
 import { resolveCoreMetric } from '@/lib/ads-strategy/rules/core-metric'
-import { listFdePortalRecipients } from '@/lib/ads-strategy/monitoring/predictive-early-warning/fde-outreach'
+import { loadEarlyWarningRecipients } from '@/lib/ads-strategy/monitoring/predictive-early-warning/fde-outreach'
 import { loadChatIdsForClientRecipients } from '@/lib/ads-strategy/monitoring/predictive-early-warning/fde-telegram-persist'
 import {
   deliverEarlyWarningTelegram,
@@ -95,21 +95,16 @@ export type PreparedWeekly = PreparedWeeklyOk | { ok: false; clientId: string; e
 /** 后台网址（跟广告日报、预警邮件同一个）。 */
 const DASHBOARD_ORIGIN = 'https://app.magicengine.com.au'
 
-/** ME 自己人的 Telegram 对话编号（服务器设置，逗号隔开）。跟广告线自测共用一个设置。 */
-export const OPS_CHAT_IDS_ENV = 'ADS_ALERT_OPS_CHAT_IDS'
-
-export function readOpsChatIds(raw: string | undefined): string[] {
-  return (raw ?? '').split(',').map(s => s.trim()).filter(s => /^-?\d+$/.test(s))
-}
-
-/** 推给谁：服务器设置里的 ME 自己人 + 这个客户在 ME 的内部负责人（只认内部邮箱，见 listFdePortalRecipients）。 */
+/**
+ * 推给谁：服务器设置 ADS_ALERT_OPS_CHAT_IDS 里的 ME 自己人 + 这个客户在 ME 的内部负责人（只认内部邮箱）。
+ * 跟广告预警同一个取人口径（loadEarlyWarningRecipients）；负责人名单读不到会直接报错，这一步记失败，不当成「没人」。
+ */
 async function loadInternalChatIds(clientId: string): Promise<string[]> {
-  const ops = readOpsChatIds(process.env[OPS_CHAT_IDS_ENV])
-  const recipients = await listFdePortalRecipients(supabaseAdmin, clientId)
-  const fde = recipients.length === 0
+  const { fde, opsChatIds } = await loadEarlyWarningRecipients(supabaseAdmin, clientId)
+  const fdeChatIds = fde.length === 0
     ? []
-    : await loadChatIdsForClientRecipients(supabaseAdmin, clientId, recipients.map(r => r.portalUserId))
-  return [...new Set([...ops, ...fde])]
+    : await loadChatIdsForClientRecipients(supabaseAdmin, clientId, fde.map(r => r.portalUserId))
+  return [...new Set([...opsChatIds, ...fdeChatIds])]
 }
 
 const defaultDeps: WeeklyRunDeps = {
