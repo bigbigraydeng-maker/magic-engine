@@ -2,7 +2,10 @@ import { describe, expect, it, vi } from 'vitest'
 import { fetchAudienceDetailsByIds } from '@/lib/meta/entity-settings'
 import { loadAudienceDetails, normalizeAccountId, toDetailInput } from '../details'
 
-vi.mock('@/lib/meta/entity-settings', () => ({ fetchAudienceDetailsByIds: vi.fn() }))
+vi.mock('@/lib/meta/entity-settings', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/meta/entity-settings')>()),
+  fetchAudienceDetailsByIds: vi.fn(),
+}))
 
 describe('audience ledger details', () => {
   it('normalizes account ids to the act_ form', () => {
@@ -84,5 +87,20 @@ describe('audience ledger details', () => {
     const out = await loadAudienceDetails(['a', 'b'], 'tok')
 
     expect(out.note).toContain('1 份名单')
+  })
+
+  it('first round throttled: no second (seed) round, and the note says throttled, not deleted', async () => {
+    const mock = vi.mocked(fetchAudienceDetailsByIds)
+    mock.mockReset()
+    mock.mockResolvedValueOnce({
+      rows: [{ id: 'l', subtype: 'LOOKALIKE', lookalike_spec: { origin: [{ id: 's1', type: 'custom_audience' }] } }],
+      complete: false,
+      error: { status: 400, code: 17, message: 'User request limit reached' },
+    })
+
+    const out = await loadAudienceDetails(['l', 'x'], 'tok')
+
+    expect(mock).toHaveBeenCalledTimes(1)
+    expect(out.note).toContain('限流或授权失效')
   })
 })

@@ -1,14 +1,24 @@
 /**
- * 找人 · 每周提议，一个客户跑一遍：读库 → 台账 → 断点 → 上周成绩 → 模型提议 → 校验 → 拼消息 → （不演练才）推 Telegram。
+ * 找人 · 每周提议，一个客户跑一遍。分三段，定时函数里各是一步（单步留在网关约 125 秒以内，PITFALLS F8）：
+ *   prepareWeekly：读台账（只算客户自己的广告组）+ 断点 + 上周成绩 + 给模型的事实
+ *   模型：请模型提 0–2 群（weekly-proposal-model.ts）
+ *   finishWeekly：校验 → 拼消息 → （不演练才）推 Telegram → 回执
  *
- * 🔴 只提议：这里不建、不改、不删任何名单，不改广告 / 预算 / 开关。唯一外发 = 给这个客户的 ME 内部负责人推一条 Telegram。
+ * 🔴 只提议：这里不建、不改、不删任何名单，不改广告 / 预算 / 开关。唯一外发 = 给 ME 自己人推一条 Telegram。
  * 🔴 演练（dryRun）只算、只返回消息原文，不推。
+ * 🔴 不演练却没推出去（没配机器人 / 没有对话编号 / 发送失败）= 这个客户这次失败，不能记成功。
  */
 
 import { supabaseAdmin } from '@/lib/supabase'
-import { loadDiagnosisInput } from '@/lib/ads-strategy/portfolio/diagnostics/loader'
 import { loadQualifiedBlock, unitsForQualified } from '@/lib/ads-strategy/portfolio/qualified-leads-loader'
-import { QUALIFIED_WINDOW_DAYS, type QualifiedRow } from '@/lib/ads-strategy/portfolio/qualified-leads'
+import {
+  QUALIFIED_WINDOW_DAYS,
+  type QualifiedBlock,
+  type QualifiedRow,
+  type QualifiedUnitRef,
+} from '@/lib/ads-strategy/portfolio/qualified-leads'
+import type { DiagnosisInput } from '@/lib/ads-strategy/portfolio/diagnostics/types'
+import type { OutcomeStep } from '@/lib/ads-strategy/portfolio/outcome-ladder'
 import { resolveCoreMetric } from '@/lib/ads-strategy/rules/core-metric'
 import { listFdePortalRecipients } from '@/lib/ads-strategy/monitoring/predictive-early-warning/fde-outreach'
 import { loadChatIdsForClientRecipients } from '@/lib/ads-strategy/monitoring/predictive-early-warning/fde-telegram-persist'
@@ -16,10 +26,11 @@ import {
   deliverEarlyWarningTelegram,
   type EarlyWarningTelegramStatus,
 } from '@/lib/ads-strategy/monitoring/predictive-early-warning/notify-telegram'
-import { buildLedger, ledgerRefs } from './build'
-import { detectBreakpoints, shiftDay } from './breakpoints'
-import { loadLedgerInput, type LedgerLoad } from './loader'
-import type { AudienceLedger, Breakpoint } from './types'
+import { ledgerRefs } from './build'
+import { shiftDay } from './breakpoints'
+import type { LedgerLoad, SpendRow } from './loader'
+import { readAudienceLedger } from './read'
+import type { AdsetInput, AudienceLedger, Breakpoint } from './types'
 import {
   buildModelFacts,
   formatWeeklyMessage,
@@ -29,7 +40,7 @@ import {
   type WeeklyContext,
   type WeeklyUnitInput,
 } from './weekly-proposal'
-import { askModelForProposals, type AskModel } from './weekly-proposal-model'
+import { askModelForProposals, type AskModel, type ModelAnswer } from './weekly-proposal-model'
 
 export interface WeeklyRunDeps {
   askModel: AskModel
@@ -51,6 +62,10 @@ export interface WeeklyClientReceipt {
   delivery: EarlyWarningTelegramStatus | 'dry_run' | 'not_sent'
   dry_run: boolean
   message_chars: number
+  /** 各组成绩读不到的原因；null = 读到了（读不到时消息里也写明了） */
+  weekly_error: string | null
+  /** 读台账那一步用了多少毫秒（看真实耗时分布，PITFALLS F8）；没跑到为 null */
+  prepare_ms: number | null
 }
 
 export interface WeeklyClientResult {
@@ -59,6 +74,22 @@ export interface WeeklyClientResult {
   ledger: AudienceLedger | null
   breakpoints: Breakpoint[]
 }
+
+/** 第一段的结果。只放能过 JSON 的东西（Inngest 会把步骤返回值存下来）；没有客人个人信息。 */
+export interface PreparedWeeklyOk {
+  ok: true
+  clientId: string
+  ledger: AudienceLedger
+  breakpoints: Breakpoint[]
+  facts: string
+  ctx: WeeklyContext
+  budget: number | null
+  ledgerUrl: string
+  weeklyError: string | null
+  prepareMs: number
+}
+
+export type PreparedWeekly = PreparedWeeklyOk | { ok: false; clientId: string; error: string; prepareMs: number }
 
 /** 后台网址（跟广告日报、预警邮件同一个）。 */
 const DASHBOARD_ORIGIN = 'https://app.magicengine.com.au'
@@ -86,49 +117,112 @@ const defaultDeps: WeeklyRunDeps = {
   sendTelegram: (chatIds, text) => deliverEarlyWarningTelegram(chatIds, text),
 }
 
-export function failedClientReceipt(clientId: string, dryRun: boolean, error: string): WeeklyClientReceipt {
+export function failedClientReceipt(clientId: string, dryRun: boolean, error: string, prepareMs: number | null = null): WeeklyClientReceipt {
   return {
     client_id: clientId, ok: false, error, as_of: null, breakpoints: [], model_status: 'skipped', model_error: null,
     model_cost_usd: 0, proposals_kept: 0, proposals_dropped: 0, delivery: 'not_sent', dry_run: dryRun, message_chars: 0,
+    weekly_error: null, prepare_ms: prepareMs,
   }
 }
 
-function sumSpend(load: LedgerLoad, adsetIds: ReadonlySet<string>, from: string, to: string): number {
-  return load.spendRows
+function sumSpend(rows: SpendRow[], adsetIds: ReadonlySet<string>, from: string, to: string): number {
+  return rows
     .filter(r => adsetIds.has(r.adsetId) && r.day >= from && r.day <= to)
     .reduce((s, r) => s + r.spend, 0)
 }
 
-/** 上周成绩用的「预算单位」：跟成绩单合格块同一套单位（整系列控预算的按系列，否则按组）。 */
-async function loadWeeklyUnits(clientId: string, load: LedgerLoad, nowMs: number): Promise<{ units: WeeklyUnitInput[]; qualifiedConfigured: boolean }> {
-  const asOf = load.input.asOfDate
-  const input = await loadDiagnosisInput(clientId, shiftDay(asOf, -1), new Date(nowMs).toISOString())
-  const block = await loadQualifiedBlock(input)
-  const rows = new Map<string, QualifiedRow>('error' in block ? [] : block.rows.map(r => [r.id, r]))
-  const adsetById = new Map(load.input.adsets.map(a => [a.id, a]))
-  const units = unitsForQualified(input).map((u): WeeklyUnitInput => {
+export interface WeeklyUnitsResult {
+  units: WeeklyUnitInput[]
+  qualifiedConfigured: boolean
+  qualifiedReadFailed: boolean
+}
+
+/**
+ * 上周成绩（纯）：跟成绩单合格块同一套「预算单位」（整系列控预算的按系列，否则按组），单位已按归属切过。
+ * 合格块读到了、某个单位没有对应行 = 近 30 天 0 个客人（合格块只给有客人的单位出行），不是「读不到」。
+ */
+export function toWeeklyUnits(args: {
+  units: QualifiedUnitRef[]
+  block: QualifiedBlock | { error: string }
+  adsets: AdsetInput[]
+  spendRows: SpendRow[]
+  asOf: string
+  clientPrimary: OutcomeStep | null
+}): WeeklyUnitsResult {
+  const { block, asOf } = args
+  const readFailed = 'error' in block
+  const configured = !readFailed && block.configured
+  const rows = new Map<string, QualifiedRow>(readFailed ? [] : block.rows.map(r => [r.id, r]))
+  const adsetById = new Map(args.adsets.map(a => [a.id, a]))
+  const units = args.units.map((u): WeeklyUnitInput => {
     const ids = new Set(u.adsetIds)
     const resultType = u.adsetIds
       .map(id => adsetById.get(id))
-      .map(a => (a ? resolveCoreMetric({ destinationType: a.destinationType, optimizationGoal: a.optimizationGoal, clientPrimary: input.outcome.primary }) : null))
+      .map(a => (a ? resolveCoreMetric({ destinationType: a.destinationType, optimizationGoal: a.optimizationGoal, clientPrimary: args.clientPrimary }) : null))
       .find(m => m !== null) ?? null
     const row = rows.get(u.id)
     return {
       id: u.id,
       name: u.name,
-      lastWeekSpend: sumSpend(load, ids, shiftDay(asOf, -7), shiftDay(asOf, -1)),
+      lastWeekSpend: sumSpend(args.spendRows, ids, shiftDay(asOf, -7), shiftDay(asOf, -1)),
       resultType,
-      leads30d: row ? row.leads : null,
-      qualified30d: row ? row.qualified.total : null,
+      leads30d: configured ? (row?.leads ?? 0) : (row ? row.leads : null),
+      qualified30d: configured ? (row?.qualified.total ?? 0) : null,
       // 跟合格客人同一段日子：成绩单按昨天往前 30 天算
-      spend30d: sumSpend(load, ids, shiftDay(asOf, -QUALIFIED_WINDOW_DAYS), shiftDay(asOf, -1)),
+      spend30d: sumSpend(args.spendRows, ids, shiftDay(asOf, -QUALIFIED_WINDOW_DAYS), shiftDay(asOf, -1)),
     }
   })
-  return { units, qualifiedConfigured: !('error' in block) && block.configured }
+  return { units, qualifiedConfigured: configured, qualifiedReadFailed: readFailed }
+}
+
+async function loadWeeklyUnits(diagnosis: DiagnosisInput | null, load: LedgerLoad): Promise<WeeklyUnitsResult & { error: string | null }> {
+  const empty = { units: [], qualifiedConfigured: false, qualifiedReadFailed: false }
+  if (diagnosis === null) return { ...empty, error: '读成绩单数据出错' }
+  try {
+    const block = await loadQualifiedBlock(diagnosis)
+    const units = unitsForQualified(diagnosis)
+    return {
+      ...toWeeklyUnits({
+        units, block, adsets: load.input.adsets, spendRows: load.spendRows, asOf: load.input.asOfDate,
+        clientPrimary: diagnosis.outcome.primary,
+      }),
+      error: null,
+    }
+  } catch (e) {
+    console.error('[audience-ledger] weekly units failed', { clientId: diagnosis.clientId, message: e instanceof Error ? e.message : String(e) })
+    return { ...empty, error: '读各组成绩出错' }
+  }
 }
 
 function weekLabel(asOf: string): string {
   return `${shiftDay(asOf, -7).slice(5)} ~ ${shiftDay(asOf, -1).slice(5)}`
+}
+
+/** 第一段：读台账 + 断点 + 上周成绩 + 给模型的事实。永不抛。 */
+export async function prepareWeekly(clientId: string, opts: { nowMs: number }): Promise<PreparedWeekly> {
+  const t0 = Date.now()
+  try {
+    const read = await readAudienceLedger(clientId, { nowMs: opts.nowMs, fetchDetails: true })
+    if ('error' in read) return { ok: false, clientId, error: read.error, prepareMs: Date.now() - t0 }
+    const weekly = await loadWeeklyUnits(read.diagnosis, read.load)
+    const ctx: WeeklyContext = {
+      clientLabel: read.clientLabel,
+      weekLabel: weekLabel(read.ledger.asOfDate),
+      qualifiedConfigured: weekly.qualifiedConfigured,
+      units: weekly.units,
+      unitsReadFailed: weekly.error !== null,
+      qualifiedReadFailed: weekly.qualifiedReadFailed,
+    }
+    return {
+      ok: true, clientId, ledger: read.ledger, breakpoints: read.breakpoints,
+      facts: buildModelFacts(read.ledger, read.breakpoints), ctx, budget: suggestedTestDailyBudget(weekly.units),
+      ledgerUrl: `${DASHBOARD_ORIGIN}/dashboard/clients/${encodeURIComponent(clientId)}/ads-health/audience-ledger`,
+      weeklyError: weekly.error, prepareMs: Date.now() - t0,
+    }
+  } catch (e) {
+    const error = (e instanceof Error ? e.message : String(e)).slice(0, 200)
+    return { ok: false, clientId, error, prepareMs: Date.now() - t0 }
+  }
 }
 
 async function deliver(deps: WeeklyRunDeps, clientId: string, message: string, dryRun: boolean): Promise<WeeklyClientReceipt['delivery']> {
@@ -140,29 +234,39 @@ async function deliver(deps: WeeklyRunDeps, clientId: string, message: string, d
   }
 }
 
-/** 跑一个客户。永不抛：出错写进回执。 */
+/** 第三段：校验模型提议 → 拼消息 → （不演练才）推 → 回执。 */
+export async function finishWeekly(
+  p: PreparedWeeklyOk,
+  answer: ModelAnswer,
+  opts: { dryRun: boolean; deps?: Partial<WeeklyRunDeps> },
+): Promise<WeeklyClientResult> {
+  const deps: WeeklyRunDeps = { ...defaultDeps, ...opts.deps }
+  const proposals = validateProposals(answer.text, ledgerRefs(p.ledger), p.facts)
+  const message = formatWeeklyMessage({
+    ctx: p.ctx, ledger: p.ledger, breakpoints: p.breakpoints, proposals, budget: p.budget, ledgerUrl: p.ledgerUrl,
+  })
+  const delivery = await deliver(deps, p.clientId, message, opts.dryRun)
+  const undelivered = !opts.dryRun && delivery !== 'sent' && delivery !== 'partial_sent'
+  const receipt: WeeklyClientReceipt = {
+    client_id: p.clientId, ok: !undelivered, error: undelivered ? `消息没推出去：${delivery}` : null,
+    as_of: p.ledger.asOfDate, breakpoints: p.breakpoints.map(b => b.code),
+    model_status: proposals.status, model_error: answer.error, model_cost_usd: answer.costUsd,
+    proposals_kept: proposals.kept.length, proposals_dropped: proposals.dropped, delivery, dry_run: opts.dryRun,
+    message_chars: message.length, weekly_error: p.weeklyError, prepare_ms: p.prepareMs,
+  }
+  return { receipt, message, ledger: p.ledger, breakpoints: p.breakpoints }
+}
+
+/** 一口气跑完三段（不分步骤；定时函数里是分开的三步）。永不抛：出错写进回执。 */
 export async function runWeeklyProposalForClient(
   clientId: string,
   opts: { nowMs: number; dryRun: boolean; deps?: Partial<WeeklyRunDeps> },
 ): Promise<WeeklyClientResult> {
   const deps: WeeklyRunDeps = { ...defaultDeps, ...opts.deps }
-  const load = await loadLedgerInput(clientId, { nowMs: opts.nowMs, fetchDetails: true })
-  if ('error' in load) return { receipt: failedClientReceipt(clientId, opts.dryRun, load.error), message: null, ledger: null, breakpoints: [] }
-  const ledger = buildLedger(load.input)
-  const breakpoints = detectBreakpoints(ledger)
-  const weekly = await loadWeeklyUnits(clientId, load, opts.nowMs).catch(() => ({ units: [], qualifiedConfigured: false }))
-  const facts = buildModelFacts(ledger, breakpoints)
-  const answer = await deps.askModel(facts)
-  const proposals = validateProposals(answer.text, ledgerRefs(ledger), facts)
-  const ctx: WeeklyContext = { clientLabel: load.clientLabel, weekLabel: weekLabel(ledger.asOfDate), ...weekly }
-  const ledgerUrl = `${DASHBOARD_ORIGIN}/dashboard/clients/${encodeURIComponent(clientId)}/ads-health/audience-ledger`
-  const message = formatWeeklyMessage({ ctx, ledger, breakpoints, proposals, budget: suggestedTestDailyBudget(weekly.units), ledgerUrl })
-  const delivery = await deliver(deps, clientId, message, opts.dryRun)
-  const receipt: WeeklyClientReceipt = {
-    client_id: clientId, ok: true, error: null, as_of: ledger.asOfDate, breakpoints: breakpoints.map(b => b.code),
-    model_status: proposals.status, model_error: answer.error, model_cost_usd: answer.costUsd,
-    proposals_kept: proposals.kept.length, proposals_dropped: proposals.dropped, delivery, dry_run: opts.dryRun,
-    message_chars: message.length,
+  const prepared = await prepareWeekly(clientId, { nowMs: opts.nowMs })
+  if (!prepared.ok) {
+    return { receipt: failedClientReceipt(clientId, opts.dryRun, prepared.error, prepared.prepareMs), message: null, ledger: null, breakpoints: [] }
   }
-  return { receipt, message, ledger, breakpoints }
+  const answer = await deps.askModel(prepared.facts)
+  return finishWeekly(prepared, answer, { dryRun: opts.dryRun, deps })
 }

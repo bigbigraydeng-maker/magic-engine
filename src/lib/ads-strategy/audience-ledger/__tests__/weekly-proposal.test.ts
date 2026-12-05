@@ -86,6 +86,7 @@ function ledger(): AudienceLedger {
     detailsStatus: 'ok',
     snapshotCapturedAt: null,
     caveats: [],
+    adsetScope: 'complete',
   }
 }
 
@@ -273,3 +274,94 @@ describe('formatWeeklyMessage', () => {
     expect(text.endsWith(PROPOSAL_ENDING)).toBe(true)
   })
 })
+
+describe('validateProposals 核对数字和出处（魏征复审）', () => {
+  const refs = new Set(['aud_l', 'aud_p', 'as_1', 'signal:tier_one', 'ledger:accounts', 'ledger:registry'])
+  const one = (p: Record<string, unknown>, l: AudienceLedger = ledger()) =>
+    validateProposals(JSON.stringify({ proposals: [{ audience: 'x', test: '单开一个组', refs: ['aud_l'], ...p }] }), refs, buildModelFacts(l, []))
+
+  it('千分位、「万」写法的真实人数照样放行（20,000 / 2万）', () => {
+    expect(one({ why: '有 20,000 人' }).kept).toHaveLength(1)
+    expect(one({ why: '约 2万 人' }).kept).toHaveLength(1)
+  })
+
+  it('编出来的效果数字丢掉（台账里没有 20、3 倍）', () => {
+    expect(one({ why: '预计带来 20 个合格客人' }).dropped).toBe(1)
+    expect(one({ why: '成本能降 3 倍' }).dropped).toBe(1)
+  })
+
+  it('名字、编号、日期里的数字不算放行依据：花费 900 可以，组名里没有的 1% 不行', () => {
+    expect(one({ why: '那个组近 30 天花了 $900' }).kept).toHaveLength(1)
+    expect(one({ audience: '做 1% 相似人群' }).dropped).toBe(1)
+  })
+
+  it('照抄名单名字时，名字里的数字不算模型写的数字', () => {
+    const l = ledger()
+    l.audiences[0].name = '相似 (1%) - 表单 90d'
+    expect(one({ why: '照「相似 (1%) - 表单 90d」试' }, l).kept).toHaveLength(1)
+  })
+
+  it('中文数字、全角数字核对不了，整条丢掉', () => {
+    expect(one({ why: '能带来两百个客人' }).dropped).toBe(1)
+    expect(one({ why: '合格率百分之三十五' }).dropped).toBe(1)
+    expect(one({ why: '约一万人' }).dropped).toBe(1)
+    expect(one({ why: '有 ３００ 条' }).dropped).toBe(1)
+  })
+
+  it('平常说法里的「一个 / 一次 / 一群」不算中文数字', () => {
+    expect(one({ why: '一次只变一个东西，只放这一群人', test: '单开一个组，用同一条素材' }).kept).toHaveLength(1)
+  })
+
+  it('日期要在台账里：回报最后一天放行，别的日子丢掉', () => {
+    expect(one({ why: '回报最后一天是 2026-03-14' }).kept).toHaveLength(1)
+    expect(one({ why: '从 2026-01-01 起' }).dropped).toBe(1)
+  })
+
+  it('只指回「广告账户 / 登记表」这种通用出处，等于凭空出一群人，丢掉', () => {
+    expect(one({ audience: '喜欢出国旅游的兴趣人群', why: '看着像', refs: ['ledger:accounts'] }).dropped).toBe(1)
+    expect(one({ why: '回报有 300 条', refs: ['signal:tier_one', 'ledger:registry'] }).kept).toHaveLength(1)
+  })
+})
+
+describe('读不到 ≠ 没有（子牙、魏征复审）', () => {
+  it('各组成绩整段读不到：消息写读不到，不写「没有花钱的组」', () => {
+    const c: WeeklyContext = { ...ctx([]), unitsReadFailed: true }
+    const proposals: ValidatedProposals = { kept: [], dropped: 0, status: 'skipped' }
+    const text = formatWeeklyMessage({ ctx: c, ledger: ledger(), breakpoints: [], proposals, budget: null })
+    expect(text).toContain('这周各组成绩读不到')
+    expect(text).not.toContain('都没有花钱的组')
+  })
+
+  it('合格客人那块读库出错：每组写读不到，不写「客户还没定」', () => {
+    const lines = performanceLines({ ...ctx([unit({ id: 'u1', leads30d: null, qualified30d: null })], false), qualifiedReadFailed: true })
+    expect(lines[0]).toContain('读不到')
+    expect(lines[0]).not.toContain('客户还没定')
+  })
+
+  it('客户没定合格口径、客人数也没有：不写「带来 读不到 个客人」', () => {
+    const lines = performanceLines(ctx([unit({ id: 'u1', leads30d: null, qualified30d: null })], false))
+    expect(lines[0]).toContain('客户还没定合格客人怎么算')
+    expect(lines[0]).not.toContain('读不到 个')
+  })
+})
+
+describe('消息太长时保住提议、链接和结尾（魏征复审）', () => {
+  it('先砍前两段；第三段、台账链接、结尾那句都在', () => {
+    const many: WeeklyUnitInput[] = []
+    for (let i = 0; i < 200; i += 1) many.push(unit({ id: `u${i}`, name: `组${i}`, lastWeekSpend: 100 + i }))
+    const proposals: ValidatedProposals = {
+      kept: [{ audience: '相似一号', why: '回报有 300 条', test: '单开一个组', refs: ['aud_l'] }],
+      dropped: 0,
+      status: 'used',
+    }
+    const url = 'https://example.test/ledger'
+    const text = formatWeeklyMessage({ ctx: ctx(many), ledger: ledger(), breakpoints: [], proposals, budget: 10, ledgerUrl: url })
+    expect(text.length).toBeLessThanOrEqual(3900)
+    expect(text).toContain('三、本周想试')
+    expect(text).toContain('1. 试：相似一号')
+    expect(text).toContain(`完整台账：${url}`)
+    expect(text).toContain('前面太长截断了')
+    expect(text.endsWith(PROPOSAL_ENDING)).toBe(true)
+  })
+})
+

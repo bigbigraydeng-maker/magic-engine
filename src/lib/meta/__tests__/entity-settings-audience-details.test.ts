@@ -89,3 +89,44 @@ describe('fetchAudienceDetailsByIds', () => {
     }
   })
 })
+
+describe('fetchAudienceDetailsByIds when Facebook throttles or the token is dead', () => {
+  it.each([
+    ['rate limited (code 17)', 400, 17],
+    ['ads rate limited (code 80004)', 400, 80004],
+    ['token expired (code 190)', 400, 190],
+    ['HTTP 429', 429, null],
+  ])('%s: no per-id fallback and no further batches', async (_label, status, code) => {
+    const mock = vi.fn(async () => jsonResponse({ error: { message: 'stop', code } }, status))
+    vi.stubGlobal('fetch', mock)
+
+    const ids = Array.from({ length: 120 }, (_, i) => String(i + 1))
+    const out = await fetchAudienceDetailsByIds(ids, 'tok')
+
+    expect(mock).toHaveBeenCalledTimes(1)
+    expect(out.rows).toEqual([])
+    expect(out.complete).toBe(false)
+  })
+
+  it('per-id fallback stops once its 30-second budget is spent', async () => {
+    const mock = vi.fn(async (target: string) => {
+      const url = new URL(target)
+      if (url.searchParams.has('ids')) return jsonResponse({ error: { message: 'bad id', code: 100 } }, 400)
+      return jsonResponse({ id: url.pathname.split('/').pop() })
+    })
+    vi.stubGlobal('fetch', mock)
+    let t = 0
+    // 每读一次时钟走 11 秒：开头 1 次 + 第 1、2、3 个之前各看一次 → 第 3 个之前已超 30 秒
+    const now = () => {
+      const v = t
+      t += 11_000
+      return v
+    }
+
+    const out = await fetchAudienceDetailsByIds(['1', '2', '3', '4', '5'], 'tok', now)
+
+    expect(out.rows.map((r) => r.id)).toEqual(['1', '2'])
+    expect(out.complete).toBe(false)
+  })
+})
+

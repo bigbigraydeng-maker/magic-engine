@@ -109,7 +109,14 @@ export interface LedgerBuildInput {
   snapshotCapturedAt: string | null
   /** 读库 / 补查时自己发现看不全的地方（人话），原样进台账页头 */
   notes?: string[]
+  /**
+   * 广告组清单全不全：partial = 有账户核实不了哪些组是这个客户的、它的组没算进来（见 scope.ts）。
+   * 缺省 = complete。partial 时「没有一个组……」这类断点（B1、B3、B7）不判。
+   */
+  adsetScope?: AdsetScope
 }
+
+export type AdsetScope = 'complete' | 'partial'
 
 export interface LedgerAdsetRef {
   id: string
@@ -179,6 +186,8 @@ export interface AudienceLedger {
   snapshotCapturedAt: string | null
   /** 台账自己承认看不全的地方（人话） */
   caveats: string[]
+  /** 广告组清单全不全（见 LedgerBuildInput.adsetScope） */
+  adsetScope: AdsetScope
 }
 
 export type BreakpointCode = 'B1' | 'B2' | 'B3' | 'B4' | 'B5' | 'B6' | 'B7' | 'B8'

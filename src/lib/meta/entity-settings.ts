@@ -265,6 +265,16 @@ const AUDIENCE_DETAIL_FIELDS =
 const AUDIENCE_IDS_PER_REQUEST = 50
 /** 整批被拒时逐个补读的上限，免得一次台账把限流打满（手册 §四十五）。 */
 const AUDIENCE_SINGLE_FALLBACK_CAP = 60
+/** 逐个补读的总时长上限：一次台账整体要留在网关约 125 秒以内（PITFALLS F8）。 */
+const AUDIENCE_SINGLE_FALLBACK_BUDGET_MS = 30_000
+
+/** 被限流或授权失效：逐个重读只会更糟，直接停。其余（编号删了 / 没权限）才值得逐个读。 */
+export function audienceBatchHopeless(error: GraphReadError): boolean {
+  if (error.status === 429) return true
+  const code = error.code
+  if (code === null) return false
+  return code === 4 || code === 17 || code === 32 || code === 613 || code === 190 || (code >= 80000 && code < 90000)
+}
 
 function asAudienceDetail(value: unknown): GraphAudienceDetail | null {
   if (typeof value !== 'object' || value === null) return null
@@ -276,15 +286,18 @@ function asAudienceDetail(value: unknown): GraphAudienceDetail | null {
  * 按编号批量只读名单细节（找人台账用）。账户名单列表会漏掉部分相似人群（见上），
  * 所以台账按「列表里的 + 广告组用到的 + 种子」编号补读。
  * 一批里只要有一个编号读不到（删了 / 没权限），Graph 会整批拒绝 → 退回逐个读，读不到的编号不出现在结果里。
+ * 被限流或授权失效时不逐个读、后面的批也不再读；逐个读有个数上限和总时长上限。
  */
 export async function fetchAudienceDetailsByIds(
   ids: string[],
   accessToken: string,
+  now: () => number = Date.now,
 ): Promise<GraphReadResult<GraphAudienceDetail>> {
   const unique = [...new Set(ids.filter(id => id.length > 0))]
   const rows: GraphAudienceDetail[] = []
   let firstError: GraphReadError | null = null
   let singles = 0
+  let fallbackStartedAt: number | null = null
   for (let i = 0; i < unique.length; i += AUDIENCE_IDS_PER_REQUEST) {
     const chunk = unique.slice(i, i + AUDIENCE_IDS_PER_REQUEST)
     const got = await fetchJson(graphUrl('', { ids: chunk.join(','), fields: AUDIENCE_DETAIL_FIELDS }, accessToken))
@@ -295,9 +308,14 @@ export async function fetchAudienceDetailsByIds(
       }
       continue
     }
-    if (!got.ok) firstError ??= got.error
+    if (!got.ok) {
+      firstError ??= got.error
+      if (audienceBatchHopeless(got.error)) break
+    }
+    fallbackStartedAt ??= now()
     for (const id of chunk) {
       if (singles >= AUDIENCE_SINGLE_FALLBACK_CAP) break
+      if (now() - fallbackStartedAt > AUDIENCE_SINGLE_FALLBACK_BUDGET_MS) break
       singles += 1
       const one = await fetchJson(graphUrl(id, { fields: AUDIENCE_DETAIL_FIELDS }, accessToken))
       const row = one.ok ? asAudienceDetail(one.body) : null

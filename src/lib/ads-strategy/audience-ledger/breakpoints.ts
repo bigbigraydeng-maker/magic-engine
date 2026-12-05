@@ -50,6 +50,8 @@ function findQualifyingTier(
 
 function checkB1(ledger: AudienceLedger): Breakpoint | null {
   const { signals, adsets } = ledger
+  // 「没有一个组照它找人」：组清单不全、或一个在用的组都没有，这句话都说不成
+  if (ledger.adsetScope === 'partial' || adsets.length === 0) return null
   if (signals.mode !== 'live') return null
   if (signals.tiers.length < 2) return null
   const first = signals.tiers[0]
@@ -100,6 +102,7 @@ function checkB2(ledger: AudienceLedger): Breakpoint | null {
 }
 
 function checkB3(ledger: AudienceLedger): Breakpoint | null {
+  if (ledger.adsetScope === 'partial') return null
   const candidates = ledger.audiences.filter(
     a => a.kind === 'lookalike' && a.deliverable !== false && a.includedBy.length === 0,
   )
@@ -169,12 +172,14 @@ function checkB6(ledger: AudienceLedger): Breakpoint | null {
 }
 
 function checkB7(ledger: AudienceLedger): Breakpoint | null {
+  if (ledger.adsetScope === 'partial') return null
   const lists = uploadedLists(ledger)
   if (lists.length === 0) return null
   const spending = ledger.spendingAccounts
   if (spending.length === 0) return null
   const spendingSet = new Set(spending)
-  if (lists.some(a => spendingSet.has(a.adAccountId))) return null
+  // 名单在花钱的账户里，或者在用的组已经用上了（别的账户共享过来的）→ 不算断
+  if (lists.some(a => spendingSet.has(a.adAccountId) || a.includedBy.length > 0 || a.excludedBy.length > 0)) return null
   const listAccounts = Array.from(new Set(lists.map(a => a.adAccountId))).map(accountLabel).join('、')
   return {
     code: 'B7',

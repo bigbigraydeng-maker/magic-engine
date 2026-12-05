@@ -58,8 +58,22 @@ export interface LedgerLoad {
   spendRows: SpendRow[]
 }
 
+/**
+ * 查库用的账户编号写法：带 `act_` 和不带的都查。库里存的是登记表原样（迁移注明「可能带 act_ 前缀」），
+ * 台账内部一律用带 `act_` 的写法跟 Facebook 返回的对。
+ */
+export function accountIdForms(ids: string[]): string[] {
+  const out = new Set<string>()
+  for (const id of ids) {
+    const bare = id.replace(/^act_/, '')
+    out.add(bare)
+    out.add(`act_${bare}`)
+  }
+  return [...out]
+}
+
 async function loadSnapshotRows(clientId: string, accounts: string[], sinceIso: string): Promise<SnapRow[]> {
-  return fetchAll<SnapRow>((from, to) =>
+  const rows = await fetchAll<SnapRow>((from, to) =>
     supabaseAdmin
       .from('ad_entity_snapshots')
       .select(SNAPSHOT_COLS)
@@ -71,6 +85,7 @@ async function loadSnapshotRows(clientId: string, accounts: string[], sinceIso: 
       .order('id', { ascending: true })
       .range(from, to),
   )
+  return rows.map(r => ({ ...r, ad_account_id: normalizeAccountId(r.ad_account_id) }))
 }
 
 /** 每个实体最新一行；消失了的、或比同账户同层最新一轮旧太多的不要。 */
@@ -218,9 +233,14 @@ async function loadMissedDays(clientId: string, windowStart: string, asOf: strin
       .filter(r => RAN_STATUSES.has(r.status))
       .map(r => accountDayKey(tz, new Date(r.started_at))),
   )
+  return missedDays(firstDay, windowStart, asOf, ran)
+}
+
+/** 从「第一次写回报那天」和窗口起点里晚的那天起，到今天之前（不含今天），每天回报任务一次都没跑成的日子。 */
+export function missedDays(firstDay: string, windowStart: string, asOf: string, ranDays: ReadonlySet<string>): string[] {
   const missed: string[] = []
   for (let d = firstDay > windowStart ? firstDay : windowStart; d < asOf; d = shiftDay(d, 1)) {
-    if (!ran.has(d)) missed.push(d)
+    if (!ranDays.has(d)) missed.push(d)
   }
   return missed
 }
@@ -256,6 +276,15 @@ async function loadClient(clientId: string): Promise<{ name: string; leadsConfig
   return { name: row.name ?? clientId, leadsConfig: row.leads_config }
 }
 
+/** 账户时区：两种编号写法都试一次。 */
+async function timezoneFor(accountId: string): Promise<string | null> {
+  for (const form of accountIdForms([accountId])) {
+    const tz = await resolveAccountTimezone(form)
+    if (tz) return tz
+  }
+  return null
+}
+
 /** 读一个客户的找人台账输入。nowMs 决定「今天」；fetchDetails = 要不要向 Facebook 只读补查。 */
 export async function loadLedgerInput(
   clientId: string,
@@ -263,15 +292,17 @@ export async function loadLedgerInput(
 ): Promise<LedgerLoad | { error: string }> {
   try {
     const client = await loadClient(clientId)
-    const accounts = [...new Set((await getClientAdAccountIds(clientId)).map(normalizeAccountId))]
+    const registered = await getClientAdAccountIds(clientId)
+    const accounts = [...new Set(registered.map(normalizeAccountId))]
     if (accounts.length === 0) return { error: '这个客户没有登记广告账户' }
-    const tz = await resolveAccountTimezone(accounts[0])
+    const dbIds = accountIdForms(registered)
+    const tz = await timezoneFor(registered[0])
     const asOf = accountDayKey(tz, new Date(opts.nowMs))
     const windowStart = shiftDay(asOf, -(LEDGER_WINDOW_DAYS - 1))
     const sinceIso = new Date(opts.nowMs - SNAPSHOT_LOOKBACK_DAYS * 86_400_000).toISOString()
-    const snaps = latestPresentRows(await loadSnapshotRows(clientId, accounts, sinceIso))
+    const snaps = latestPresentRows(await loadSnapshotRows(clientId, dbIds, sinceIso))
     // 多读一天：每周成绩按成绩单的 30 天（截至昨天）算花费，比台账窗口早一天开始
-    const spendRows = await loadSpendRows(clientId, accounts, shiftDay(windowStart, -1), asOf)
+    const spendRows = await loadSpendRows(clientId, dbIds, shiftDay(windowStart, -1), asOf)
     const spend = spendByAdset(spendRows.filter(r => r.day >= windowStart))
     const audiences = snaps.filter(r => r.level === 'audience').map(toAudience)
     const adsets = snaps.filter(r => r.level === 'adset').map(r => toAdset(r, spend))

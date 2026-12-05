@@ -241,3 +241,94 @@ describe('反面题（防误报）', () => {
     expect(codes(run(input).bps)).toEqual(['B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'B7', 'B8'])
   })
 })
+
+describe('反面题 · B1 的边界（魏征复审：防错改）', () => {
+  const tiers = (two: number, three: number, four: number) => {
+    const input = examA()
+    input.signals.tiers[1].count30d = two
+    input.signals.tiers[2].count30d = three
+    input.signals.tiers[3].count30d = four
+    return input
+  }
+
+  it('后面几档都超出 1%–40%（150、200 条 / 2 条）→ 没有 B1', () => {
+    expect(codes(run(tiers(150, 200, 2)).bps)).not.toContain('B1')
+  })
+
+  it('正好 40%（120 条）或正好 1%（3 条）都算够格 → B1', () => {
+    expect(codes(run(tiers(120, 200, 200)).bps)).toContain('B1')
+    expect(codes(run(tiers(200, 200, 3)).bps)).toContain('B1')
+  })
+
+  it('回报在试运行（dry_run）→ 没有 B1，B2 照样报', () => {
+    const input = examA()
+    input.signals.mode = 'dry_run'
+    const c = codes(run(input).bps)
+    expect(c).not.toContain('B1')
+    expect(c).toContain('B2')
+  })
+
+  it('七天边界：正好 7 天前断过 → 没有 B1；8 天前断过 → B1 照报', () => {
+    const at7 = examA()
+    at7.signals.jobMissedDays.push('2026-03-08')
+    expect(codes(run(at7).bps)).not.toContain('B1')
+    const at8 = examA()
+    at8.signals.jobMissedDays.push('2026-03-07')
+    expect(codes(run(at8).bps)).toContain('B1')
+  })
+
+  it('一个在用的组都没有 → 没有 B1（不说「0 个组没有一个……」）', () => {
+    const input = examA()
+    input.adsets = []
+    expect(codes(run(input).bps)).not.toContain('B1')
+  })
+})
+
+describe('组清单不全时不说「没有一个组……」（子牙复审：按主页切掉别家的组之后）', () => {
+  it('台账标 partial → B1、B3、B7 不判；B5 照样点名已知的组', () => {
+    const input = examA()
+    input.adsetScope = 'partial'
+    const { ledger, bps } = run(input)
+    const c = codes(bps)
+    expect(ledger.adsetScope).toBe('partial')
+    expect(c).not.toContain('B1')
+    expect(c).not.toContain('B3')
+    expect(c).not.toContain('B7')
+    expect(c).toContain('B5')
+  })
+
+  it('缺省 = complete，八条照旧', () => {
+    expect(run(examA()).ledger.adsetScope).toBe('complete')
+  })
+})
+
+describe('别的账户共享过来的名单（魏征复审）', () => {
+  it('在用的组都排除了别的账户的一份上传名单：名单进台账、不报 B5 和 B7、页头不说读不到', () => {
+    const input = examA()
+    for (const a of input.adsets) a.excludedAudienceIds = [...a.excludedAudienceIds, 'aud_ext']
+    input.details?.push({
+      id: 'aud_ext', name: '名单 aud_ext', subtype: 'CUSTOM', adAccountId: 'act_300',
+      createdAt: daysAgoIso(10), retentionDays: 0, deliveryCode: 200, deliveryDescription: 'ok',
+      updatedAt: daysAgoIso(3), seedAudienceIds: [], countLower: 5_000,
+    })
+    const { ledger, bps } = run(input)
+    const ext = ledger.audiences.find(a => a.id === 'aud_ext')
+    expect(ext?.adAccountId).toBe('act_300')
+    expect(ext?.excludedBy.map(x => x.id).sort()).toEqual(['as_1', 'as_2', 'as_3'])
+    const c = codes(bps)
+    expect(c).not.toContain('B5')
+    expect(c).not.toContain('B7')
+    expect(ledger.caveats.join('\n')).not.toContain('读不到：')
+  })
+
+  it('别的账户的名单没被在用的组引用 → 不进台账', () => {
+    const input = examA()
+    input.details?.push({
+      id: 'aud_far', name: '名单 aud_far', subtype: 'CUSTOM', adAccountId: 'act_300',
+      createdAt: daysAgoIso(10), retentionDays: 0, deliveryCode: 200, deliveryDescription: 'ok',
+      updatedAt: daysAgoIso(3), seedAudienceIds: [], countLower: 5_000,
+    })
+    expect(run(input).ledger.audiences.some(a => a.id === 'aud_far')).toBe(false)
+  })
+})
+

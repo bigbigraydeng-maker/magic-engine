@@ -160,10 +160,13 @@ function collectRows(input: LedgerBuildInput): AudienceRow[] {
   }
   if (input.details) {
     const accounts = new Set(input.accounts)
+    // 在用的组引用了别的账户共享过来的名单：读到了就进台账（它的账户列写那个账户），不能当成「读不到」
+    const referenced = new Set<string>()
+    for (const a of input.adsets.filter(isInUse)) for (const id of [...a.includedAudienceIds, ...a.excludedAudienceIds]) referenced.add(id)
     for (const d of input.details) {
       if (seen.has(d.id)) continue
       if (d.adAccountId === null) continue
-      if (!accounts.has(d.adAccountId)) continue
+      if (!accounts.has(d.adAccountId) && !referenced.has(d.id)) continue
       seen.add(d.id)
       rows.push(detailToRow(d, d.adAccountId))
     }
@@ -341,6 +344,7 @@ export function buildLedger(input: LedgerBuildInput): AudienceLedger {
     detailsStatus,
     snapshotCapturedAt: input.snapshotCapturedAt,
     caveats,
+    adsetScope: input.adsetScope ?? 'complete',
   }
 }
 

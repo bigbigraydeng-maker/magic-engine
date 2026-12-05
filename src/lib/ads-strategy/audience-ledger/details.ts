@@ -5,7 +5,7 @@
  * 🔴 只 GET。读不到不抛错：返回已读到的 + 一句人话说明，台账把读不到的格子写「读不到」。
  */
 
-import { fetchAudienceDetailsByIds, type GraphAudienceDetail } from '@/lib/meta/entity-settings'
+import { audienceBatchHopeless, fetchAudienceDetailsByIds, type GraphAudienceDetail } from '@/lib/meta/entity-settings'
 import { LOOKALIKE_SUBTYPE } from './thresholds'
 import type { AudienceDetailInput } from './types'
 
@@ -55,15 +55,16 @@ export async function loadAudienceDetails(ids: string[], accessToken: string): P
   const seen = new Set(details.map(d => d.id))
   const seeds = [...new Set(details.flatMap(d => d.seedAudienceIds ?? []))].filter(id => !seen.has(id))
   let complete = first.complete
-  if (seeds.length > 0) {
+  let throttled = first.error !== null && audienceBatchHopeless(first.error)
+  if (seeds.length > 0 && !throttled) {
     const second = await fetchAudienceDetailsByIds(seeds, accessToken)
     details.push(...second.rows.map(toDetailInput))
     complete = complete && second.complete
+    throttled = second.error !== null && audienceBatchHopeless(second.error)
   }
   const asked = new Set([...ids, ...seeds])
   const missing = [...asked].filter(id => !details.some(d => d.id === id))
-  const note = complete && missing.length === 0
-    ? null
-    : `有 ${missing.length} 份名单这次从 Facebook 补查不到（删了或没权限），它们的状态、种子写「读不到」。`
-  return { details, note }
+  if (complete && missing.length === 0) return { details, note: null }
+  const why = throttled ? 'Facebook 这次限流或授权失效' : '删了或没权限'
+  return { details, note: `有 ${missing.length} 份名单这次从 Facebook 补查不到（${why}），它们的状态、种子写「读不到」。` }
 }

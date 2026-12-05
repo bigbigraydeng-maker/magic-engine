@@ -14,7 +14,7 @@ export interface WeeklyUnitInput {
   name: string | null
   /** 上周 7 天花费 */
   lastWeekSpend: number
-  /** 这组按什么结果判：'lead' 表单 / 'messaging_started' 私信 / null = 攒播放量、互动等，不按合格客人判 */
+  /** 这组按什么结果判：'lead' 表单 / 'messaging_started' 私信 / null = 不按表单或私信找人（播放、互动、网站转化等），不按合格客人判 */
   resultType: 'lead' | 'messaging_started' | null
   /** 近 30 天这组带来的客人；读不到 null */
   leads30d: number | null
@@ -29,6 +29,10 @@ export interface WeeklyContext {
   weekLabel: string
   qualifiedConfigured: boolean
   units: WeeklyUnitInput[]
+  /** 各组成绩整段读库出错：消息写「读不到」，不写「没有花钱的组」 */
+  unitsReadFailed?: boolean
+  /** 合格客人那块读库出错（不是客户没设置）：每组写「读不到」 */
+  qualifiedReadFailed?: boolean
 }
 
 export interface AudienceProposal {
@@ -54,10 +58,13 @@ export function money(n: number): string {
 function unitLine(ctx: WeeklyContext, u: WeeklyUnitInput): string {
   const head = `• ${u.name ?? u.id}：${u.lastWeekSpend > 0 ? `上周花 ${money(u.lastWeekSpend)}` : '上周没花钱'}。`
   if (u.resultType === null) {
-    return head + '这组攒播放量、互动，不按合格客人判。'
+    return head + '这组不是按表单或私信找人，不按合格客人判。'
+  }
+  if (ctx.qualifiedReadFailed) {
+    return head + '近 30 天客人数这次读不到（读库出错）。'
   }
   if (!ctx.qualifiedConfigured) {
-    return head + `近 30 天带来 ${u.leads30d ?? '读不到'} 个客人；客户还没定合格客人怎么算。`
+    return head + (u.leads30d === null ? '客户还没定合格客人怎么算。' : `近 30 天带来 ${u.leads30d} 个客人；客户还没定合格客人怎么算。`)
   }
   if (u.leads30d === null || u.qualified30d === null) {
     return head + '近 30 天客人数读不到。'
@@ -127,21 +134,81 @@ export function buildModelFacts(ledger: AudienceLedger, breakpoints: Breakpoint[
 /** 给模型的系统提示 + 用户消息。 */
 export function buildModelPrompt(facts: string): { system: string; user: string } {
   const system =
-    '你是广告「找人」助手，只提议、不动手。根据下面的台账事实，提议本周最值得试的 1 到 2 群人。规则：一、只能从台账里已有的名单、种子、回报档出发，不许编新的名单或人群；二、每条必须写 refs，refs 只能用台账里出现过的 ref 值；三、不许写台账里没有的数字（包括相似比例、预算、百分比），预算由系统另算；四、怎么试：一次只变一个东西、用同一条素材、单开一个组，比的是每个合格客人花多少（合格按客户建档时定的口径），不是表单或私信条数；五、用中文大白话，不用英文缩写；六、只输出 JSON：{"proposals":[{"audience":"试哪群人","why":"为什么","test":"怎么试","refs":["…"]}]}，最多 2 条；没有值得试的就输出 {"proposals":[]}。'
+    '你是广告「找人」助手，只提议、不动手。根据下面的台账事实，提议本周最值得试的 1 到 2 群人。规则：一、只能从台账里已有的名单、种子、回报档出发，不许编新的名单或人群；二、每条必须写 refs，refs 只能用台账里出现过的 ref 值，而且至少有一个是名单或回报档；三、数字只能照抄台账里的人数、条数、天数、花费，不许写别的数字（包括相似比例、预算、百分比、预计效果），也不要用中文写数字，预算由系统另算；四、怎么试：一次只变一个东西、用同一条素材、单开一个组，比的是每个合格客人花多少（合格按客户建档时定的口径），不是表单或私信条数；五、用中文大白话，不用英文缩写；六、只输出 JSON：{"proposals":[{"audience":"试哪群人","why":"为什么","test":"怎么试","refs":["…"]}]}，最多 2 条；没有值得试的就输出 {"proposals":[]}。'
   const user = '台账事实（JSON）：\n' + facts
   return { system, user }
 }
 
-/** 文本里出现的所有数字，逐个归一化（'04' → '4'）。 */
-export function numbersIn(text: string): string[] {
-  const matches = text.match(/\d+(?:\.\d+)?/g)
-  if (matches === null) return []
-  return matches.map((m) => String(Number(m)))
+/** 核对模型输出用的台账事实：只认数值字段里的数字，名字、编号、日期里的数字不算。 */
+interface FactsForCheck {
+  numbers: Set<number>
+  dates: Set<string>
+  /** 名单名、组名、回报档名（长的在前）：模型照抄名字时，名字里的数字不算它写的数字 */
+  names: string[]
+  /** 名单的 ref（提议至少要指回一份名单或一档回报） */
+  audienceRefs: Set<string>
 }
 
-/** 台账事实里允许出现的数字集合。 */
-export function allowedNumbers(facts: string): Set<string> {
-  return new Set(numbersIn(facts))
+const round2 = (n: number): number => Math.round(n * 100) / 100
+
+function factsForCheck(facts: string): FactsForCheck {
+  const out: FactsForCheck = { numbers: new Set(), dates: new Set(), names: [], audienceRefs: new Set() }
+  let obj: unknown
+  try {
+    obj = JSON.parse(facts)
+  } catch {
+    return out
+  }
+  if (!isRecord(obj)) return out
+  const names = new Set<string>()
+  const num = (v: unknown) => {
+    if (typeof v === 'number' && Number.isFinite(v)) out.numbers.add(round2(v))
+  }
+  const name = (v: unknown) => {
+    if (typeof v === 'string' && v.trim().length > 0) names.add(v)
+  }
+  const list = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter(isRecord) : [])
+  for (const a of list(obj.audiences)) {
+    num(a.size)
+    num(a.ageDays)
+    name(a.name)
+    if (typeof a.ref === 'string') out.audienceRefs.add(a.ref)
+  }
+  for (const a of list(obj.adsets)) {
+    num(a.spend30d)
+    name(a.name)
+  }
+  for (const t of list(obj.signals)) {
+    num(t.count30d)
+    if (typeof t.lastDay === 'string') out.dates.add(t.lastDay)
+    if (typeof t.ref === 'string' && t.ref.startsWith('signal:')) name(t.ref.slice('signal:'.length))
+  }
+  num(obj.missedDays30d)
+  out.names = [...names].sort((a, b) => b.length - a.length)
+  return out
+}
+
+const DATE_RE = /\d{4}-\d{2}-\d{2}/g
+/** 「近 7 天」「近 30 天」是台账自己的窗口说法，里面的数字不算 */
+const WINDOW_PHRASE_RE = /近\s*(?:7|30)\s*天/g
+/** 中文数字、全角数字：核对不了，出现就整条不要 */
+const UNCHECKABLE_NUMBER_RE = /[０-９]|百分之|[零〇一二两三四五六七八九十百千万亿]{2,}|[两三四五六七八九十][个条天倍成人群周月年万千百]/
+/** 阿拉伯数字，认千分位和「万 / 千」：35,000 / 3.5万 / 1.2k */
+const NUMBER_RE = /(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?\s*(万|千|[kK])?/g
+
+/** 模型写的数字都对得上台账事实：日期要在事实里，数字要等于某个数值字段（名字里的数字先去掉）。 */
+function numbersCheckOut(text: string, facts: FactsForCheck): boolean {
+  let rest = text
+  for (const n of facts.names) rest = rest.split(n).join(' ')
+  for (const d of rest.match(DATE_RE) ?? []) if (!facts.dates.has(d)) return false
+  rest = rest.replace(DATE_RE, ' ').replace(WINDOW_PHRASE_RE, ' ')
+  if (UNCHECKABLE_NUMBER_RE.test(rest)) return false
+  for (const m of rest.matchAll(NUMBER_RE)) {
+    const base = Number(m[1].replace(/,/g, '') + (m[2] ? `.${m[2]}` : ''))
+    const unit = m[3] === '万' ? 10_000 : m[3] === '千' || m[3] === 'k' || m[3] === 'K' ? 1_000 : 1
+    if (!facts.numbers.has(round2(base * unit))) return false
+  }
+  return true
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -173,15 +240,16 @@ function parseProposals(rawText: string): unknown[] | null {
   return proposals
 }
 
-function toProposal(item: unknown, refs: Set<string>, allowed: Set<string>): AudienceProposal | null {
+function toProposal(item: unknown, refs: Set<string>, facts: FactsForCheck): AudienceProposal | null {
   if (!isRecord(item)) return null
   const { audience, why, test } = item
   if (!nonEmptyString(audience) || !nonEmptyString(why) || !nonEmptyString(test)) return null
   const itemRefs = item.refs
   if (!isStringArray(itemRefs) || itemRefs.length === 0) return null
   if (!itemRefs.every((r) => refs.has(r))) return null
-  const nums = numbersIn(audience + ' ' + why + ' ' + test)
-  if (!nums.every((n) => allowed.has(n))) return null
+  // 只指回「账户 / 登记表」这种通用出处，等于凭空出一群人
+  if (!itemRefs.some((r) => facts.audienceRefs.has(r) || r.startsWith('signal:'))) return null
+  if (!numbersCheckOut(audience + '\n' + why + '\n' + test, facts)) return null
   return {
     audience: audience.trim(),
     why: why.trim(),
@@ -190,17 +258,17 @@ function toProposal(item: unknown, refs: Set<string>, allowed: Set<string>): Aud
   }
 }
 
-/** 校验模型输出：refs 必须对得上台账，数字必须在事实里出现过。 */
+/** 校验模型输出：refs 必须对得上台账且至少指回一份名单或一档回报，数字必须等于台账的某个数值。 */
 export function validateProposals(rawText: string | null, refs: Set<string>, facts: string): ValidatedProposals {
   if (rawText === null) return { kept: [], dropped: 0, status: 'unreadable' }
   const items = parseProposals(rawText)
   if (items === null) return { kept: [], dropped: 0, status: 'unreadable' }
   if (items.length === 0) return { kept: [], dropped: 0, status: 'used' }
-  const allowed = allowedNumbers(facts)
+  const checks = factsForCheck(facts)
   const kept: AudienceProposal[] = []
   let dropped = 0
   for (const item of items) {
-    const p = toProposal(item, refs, allowed)
+    const p = toProposal(item, refs, checks)
     if (p === null) {
       dropped += 1
       continue
@@ -258,14 +326,20 @@ export function formatWeeklyMessage(args: {
   const { ctx, ledger, breakpoints, proposals, budget, ledgerUrl } = args
   const perf = performanceLines(ctx)
   const bpLines = breakpoints.map((b) => `• ${b.title}：${b.detail}`)
-  const lines: string[] = [
+  const perfSection = ctx.unitsReadFailed
+    ? ['这周各组成绩读不到（读库出错），断点和提议照常。']
+    : perf.length > 0 ? perf : ['上周和近 30 天都没有花钱的组。']
+  const headLines: string[] = [
     `【找人 · 每周提议】${ctx.clientLabel}（${ctx.weekLabel}）`,
     '',
     '一、各组成绩（上周花费 · 近 30 天客人）',
-    ...(perf.length > 0 ? perf : ['上周和近 30 天都没有花钱的组。']),
+    ...perfSection,
     '',
     '二、找人这条线的断点',
     ...(bpLines.length > 0 ? bpLines : ['没发现断点。']),
+  ]
+  // 第三段、链接、结尾那句永远保留；太长先砍前两段
+  const tailLines: string[] = [
     '',
     '三、本周想试',
     ...proposalSection(proposals, ledger, budget),
@@ -273,9 +347,16 @@ export function formatWeeklyMessage(args: {
     ...(ledgerUrl ? [`完整台账：${ledgerUrl}`, ''] : []),
     PROPOSAL_ENDING,
   ]
-  const text = lines.join('\n')
+  const text = [...headLines, ...tailLines].join('\n')
   if (text.length <= TELEGRAM_MAX_CHARS) return text
-  const head = text.slice(0, text.length - PROPOSAL_ENDING.length)
-  const cut = head.slice(0, TELEGRAM_MAX_CHARS - 60)
-  return cut + '\n…（太长截断了，完整的看台账页面）\n\n' + PROPOSAL_ENDING
+  const tail = tailLines.join('\n')
+  const note = '…（前面太长截断了，完整的看台账页面）'
+  const room = TELEGRAM_MAX_CHARS - tail.length - note.length - 1
+  if (room <= 0) return text.slice(0, TELEGRAM_MAX_CHARS - PROPOSAL_ENDING.length - 2) + '\n\n' + PROPOSAL_ENDING
+  let head = ''
+  for (const line of headLines) {
+    if (head.length + line.length + 1 > room) break
+    head += line + '\n'
+  }
+  return head + note + '\n' + tail
 }
