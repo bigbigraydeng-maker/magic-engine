@@ -1,0 +1,124 @@
+/**
+ * 广告「找人」每周提议（每周一新西兰 08:30）：给开着的客户各算一遍找人台账 + 断点 + 上周成绩，
+ * 请模型提 0–2 群「本周想试」，校验后推一条 Telegram 给 ME 自己人。结尾固定「以上是提议，开投要你点头。」
+ * 图纸：docs/specs/2026-12-05-ads-audience-ledger-v1.md。
+ *
+ * 🔴 只提议：不建、不改、不删任何名单，不改广告 / 预算 / 开关 / 找人目标，不花广告钱。
+ * 🔴 开着哪些客户只看 ADS_AUDIENCE_LEDGER_CLIENT_IDS（逗号隔开）；没填 = 一个都不跑，回执写「没有客户开着」。
+ * 🔴 定时叫醒 = 真推；手动事件 ads/audience.weekly_proposal.requested 默认演练（只算、消息原文进回执、不推），
+ *    data.dry_run === false 才推。data.clientId 只跑那一个客户。
+ * 回执：cron_run_logs（job_name = ads-audience-weekly-proposal），每个客户一行。新增函数部署后必须去 Inngest 后台 Sync 一次。
+ */
+import type { GetStepTools } from 'inngest'
+import { inngest, CLOUD_FN_PREFIX } from '../client'
+import { cronRunHandle, startCronRunId } from '@/lib/cron/run-logger'
+import { failedClientReceipt, runWeeklyProposalForClient, type WeeklyClientReceipt } from '@/lib/ads-strategy/audience-ledger/run'
+
+export const AUDIENCE_WEEKLY_FUNCTION_ID = `${CLOUD_FN_PREFIX}ads-audience-weekly-proposal`
+/** 每周一新西兰 08:30（PM 早上看得到）。登记表里抄这一条、去掉 TZ 前缀。 */
+export const AUDIENCE_WEEKLY_CRON = 'TZ=Pacific/Auckland 30 8 * * 1'
+export const AUDIENCE_WEEKLY_EVENT = 'ads/audience.weekly_proposal.requested'
+export const AUDIENCE_WEEKLY_JOB = 'ads-audience-weekly-proposal'
+export const AUDIENCE_WEEKLY_CLIENTS_ENV = 'ADS_AUDIENCE_LEDGER_CLIENT_IDS'
+
+export interface AudienceClientRun extends WeeklyClientReceipt {
+  /** 发出去（或演练时本该发出去）的消息原文 */
+  message: string | null
+}
+
+export interface AudienceWeeklyReceipt {
+  kind: 'tick'
+  status: 'done' | 'no_clients'
+  trigger: 'cron' | 'event'
+  dry_run: boolean
+  clients: AudienceClientRun[]
+  failures: string[]
+  note: string | null
+}
+
+export interface AudienceWeeklyDeps {
+  now: () => Date
+  enabledClientIds: () => string[]
+  runClient: (clientId: string, nowMs: number, dryRun: boolean) => Promise<AudienceClientRun>
+  startRun: () => Promise<string>
+  finishRun: (input: { runId: string; startedAt: number; processed: number; completed: number; failed: number; summary: Record<string, unknown>; error?: string }) => Promise<void>
+}
+
+type StepLike = GetStepTools<typeof inngest>
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** 逗号隔开的客户编号；不是编号的丢掉。 */
+export function parseClientIds(raw: string | undefined): string[] {
+  return [...new Set((raw ?? '').split(',').map(s => s.trim()).filter(s => UUID_RE.test(s)))]
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+/** 手动事件：clientId 只跑一个（必须在开着的名单里）；dry_run 不写 = 演练。 */
+export function requestFromEvent(data: unknown, enabled: string[]): { ids: string[]; dryRun: boolean; note: string | null } {
+  const d = isRecord(data) ? data : {}
+  const dryRun = d.dry_run !== false
+  if (typeof d.clientId !== 'string') return { ids: enabled, dryRun, note: null }
+  if (!enabled.includes(d.clientId)) return { ids: [], dryRun, note: `客户 ${d.clientId} 不在开着的名单里` }
+  return { ids: [d.clientId], dryRun, note: null }
+}
+
+async function runAll(deps: AudienceWeeklyDeps, step: StepLike, ids: string[], dryRun: boolean): Promise<AudienceClientRun[]> {
+  const out: AudienceClientRun[] = []
+  const nowMs = deps.now().getTime()
+  for (const id of ids) {
+    out.push(await step.run(`client-${id}`, () => deps.runClient(id, nowMs, dryRun)))
+  }
+  return out
+}
+
+async function tick(deps: AudienceWeeklyDeps, step: StepLike, trigger: 'cron' | 'event', data: unknown): Promise<AudienceWeeklyReceipt> {
+  const started = await step.run('start-run', async () => ({ runId: await deps.startRun(), startedAt: Date.now() }))
+  const enabled = deps.enabledClientIds()
+  const req = trigger === 'cron' ? { ids: enabled, dryRun: false, note: null } : requestFromEvent(data, enabled)
+  const clients = await runAll(deps, step, req.ids, req.dryRun)
+  const failures = clients.filter(c => !c.ok).map(c => `${c.client_id}:${c.error ?? 'unknown'}`)
+  const receipt: AudienceWeeklyReceipt = {
+    kind: 'tick', status: req.ids.length === 0 ? 'no_clients' : 'done', trigger, dry_run: req.dryRun, clients, failures,
+    note: req.note ?? (enabled.length === 0 ? `没有客户开着（${AUDIENCE_WEEKLY_CLIENTS_ENV} 没填）` : null),
+  }
+  await step.run('finish-run', async () => {
+    await deps.finishRun({
+      runId: started.runId, startedAt: started.startedAt, processed: clients.length,
+      completed: clients.filter(c => c.ok).length, failed: failures.length,
+      summary: { ...receipt }, error: failures.length > 0 ? failures.join('; ').slice(0, 500) : undefined,
+    })
+    return null
+  })
+  return receipt
+}
+
+export function createAudienceWeeklyFunction(deps: AudienceWeeklyDeps) {
+  return inngest.createFunction(
+    { id: AUDIENCE_WEEKLY_FUNCTION_ID, name: 'Ads audience ledger: weekly propose-only "which audiences to try" (read-only)', concurrency: { limit: 1 }, retries: 0 },
+    [{ cron: AUDIENCE_WEEKLY_CRON }, { event: AUDIENCE_WEEKLY_EVENT }],
+    async ({ event, step }) => tick(deps, step, event.name === AUDIENCE_WEEKLY_EVENT ? 'event' : 'cron', event.data),
+  )
+}
+
+/** 生产实例。 */
+export const adsAudienceWeeklyProposal = createAudienceWeeklyFunction({
+  now: () => new Date(),
+  enabledClientIds: () => parseClientIds(process.env[AUDIENCE_WEEKLY_CLIENTS_ENV]),
+  runClient: async (clientId, nowMs, dryRun) => {
+    try {
+      const r = await runWeeklyProposalForClient(clientId, { nowMs, dryRun })
+      return { ...r.receipt, message: r.message }
+    } catch (e) {
+      const error = (e instanceof Error ? e.message : String(e)).slice(0, 200)
+      return { ...failedClientReceipt(clientId, dryRun, error), message: null }
+    }
+  },
+  startRun: () => startCronRunId(AUDIENCE_WEEKLY_JOB),
+  finishRun: async ({ runId, startedAt, ...rest }) => {
+    await cronRunHandle(AUDIENCE_WEEKLY_JOB, runId, startedAt).finish(rest)
+  },
+})

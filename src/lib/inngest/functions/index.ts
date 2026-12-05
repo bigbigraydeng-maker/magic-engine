@@ -67,6 +67,7 @@ import { socialWeeklyDraft } from './cloud-social-weekly-draft'
 import { reelScheduledGoPublic } from './cloud-reel-scheduled-go-public'
 import { socialAccountAudit } from './cloud-social-account-audit'
 import { socialReadbackWeekly } from './cloud-social-readback-weekly'
+import { adsAudienceWeeklyProposal } from './cloud-ads-audience-weekly-proposal'
 
 export const cloudFunctions = [
   promoPlanDailyWatch,
@@ -158,6 +159,8 @@ export const cloudFunctions = [
   reelScheduledGoPublic,
   socialAccountAudit,
   socialReadbackWeekly,
+  // 广告「找人」每周一提议：只读台账 + 断点 + 0–2 群想试的人群，推 ME 自己人；不动任何名单和广告
+  adsAudienceWeeklyProposal,
 ]
 
 /** 命名空间自检：所有注册函数 id 必须以 cloud- 开头（契约测试 + 运行期双保险）。 */
