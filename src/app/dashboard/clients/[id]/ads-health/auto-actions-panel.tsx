@@ -75,7 +75,7 @@ function UndoBlock({ record, undo, canApprove, actions }: {
   const [busy, note, run] = useBusy()
   const system = record.rollback === 'none' ? null : rollbackLine(record)
   return (
-    <div className="mt-3 rounded-xl bg-black/[0.03] px-3 py-2.5 text-sm text-me-charcoal">
+    <div className="mt-3 border-t border-black/10 pt-3 text-sm text-me-charcoal">
       {system && <p className="text-me-charcoal/70">系统自己：{system}</p>}
       {!undo && <p className="text-me-charcoal/70">{rollbackLine(record)}</p>}
       {undo?.state === 'done' && <p>已撤回（{formatNzTime(undo.at)}）：{undo.line}</p>}
@@ -84,18 +84,18 @@ function UndoBlock({ record, undo, canApprove, actions }: {
       )}
       {undo?.state === 'available' && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <span className="min-w-0 flex-1">撤回后：{undo.line}。要 PM 本人批准才会改。</span>
+          <span className="min-w-0 flex-1 basis-56">撤回后：{undo.line}。要 PM 本人批准才会改。</span>
           <MeButton variant="secondary" size="sm" disabled={busy} onClick={() => run(() => actions.request(record.runId))}>申请撤回</MeButton>
         </div>
       )}
       {undo?.state === 'pending' && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <span className="min-w-0 flex-1">
+          <span className="min-w-0 flex-1 basis-56">
             等 PM 批准撤回：{undo.line}{undo.requestedBy ? `（${undo.requestedBy} 申请）` : ''}
           </span>
           {canApprove ? (
             <span className="flex gap-2">
-              <MeButton size="sm" disabled={busy} onClick={() => run(() => actions.decide(record.runId, undo, 'approve'))}>批准撤回</MeButton>
+              <MeButton variant="secondary" size="sm" disabled={busy} onClick={() => run(() => actions.decide(record.runId, undo, 'approve'))}>批准撤回</MeButton>
               <MeButton variant="ghost" size="sm" disabled={busy} onClick={() => run(() => actions.decide(record.runId, undo, 'reject'))}>不撤</MeButton>
             </span>
           ) : (
@@ -141,12 +141,12 @@ function HoldBanner({ holds, canApprove, actions }: { holds: UndoHoldView[]; can
   const [busy, note, run] = useBusy()
   if (holds.length === 0) return null
   return (
-    <div className="mt-4 rounded-xl border border-black/10 bg-[#FFF8E6] px-3 py-2.5 text-sm text-me-charcoal">
+    <div className="mt-4 border-y border-black/10 py-3 text-sm text-me-charcoal">
       <p>撤回过之后，下面这几类对这个客户改成了「要人批」，不再自动做：</p>
       <ul className="mt-2 grid gap-2">
         {holds.map(h => (
           <li key={h.actionKey} className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="min-w-0 flex-1">{h.label}（{formatNzTime(h.heldAt)} 起）</span>
+            <span className="min-w-0 flex-1 basis-56">{h.label}（{formatNzTime(h.heldAt)} 起）</span>
             {canApprove
               ? <MeButton variant="secondary" size="sm" disabled={busy} onClick={() => run(() => actions.release(h.actionKey))}>恢复自动</MeButton>
               : <span className="text-me-charcoal/60">等 PM 回「恢复」</span>}
