@@ -112,11 +112,13 @@ function sampleText(u: ScorecardUnit): string {
   return `还差 ${u.sampleGap} 个`
 }
 
-export default function ScorecardPanel({ scorecard, clientId, stoppedUnitIds }: {
+export default function ScorecardPanel({ scorecard, clientId, stoppedUnitIds, onGoConfirm }: {
   scorecard: AdsScorecard | { error: string } | undefined
   clientId?: string
   /** 快照里确认已停的系列 / 广告组 id；不传 = 不知道哪些停了，按钮照旧都显示 */
   stoppedUnitIds?: ReadonlySet<string>
+  /** 出了确认卡之后带人去那张卡；卡号读不到就传 null */
+  onGoConfirm?: (runId: string | null) => void
 }) {
   const [editing, setEditing] = React.useState<BudgetChangeDialogUnit | null>(null)
   const [refreshKey, setRefreshKey] = React.useState(0)
@@ -255,7 +257,12 @@ export default function ScorecardPanel({ scorecard, clientId, stoppedUnitIds }: 
       </p>
 
       {clientId && editing && (
-        <BudgetChangeDialog clientId={clientId} unit={editing} onClose={() => { setEditing(null); setRefreshKey(k => k + 1) }} />
+        <BudgetChangeDialog
+          clientId={clientId}
+          unit={editing}
+          onClose={() => { setEditing(null); setRefreshKey(k => k + 1) }}
+          onGoConfirm={onGoConfirm}
+        />
       )}
     </section>
   )
