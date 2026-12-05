@@ -23,12 +23,13 @@ describe('GET ad-health/auto-actions', () => {
 
   it('returns the records for an operator', async () => {
     m.access.mockResolvedValue({ ok: true, role: 'admin' })
-    m.load.mockResolvedValueOnce([{ runId: 'r1' }])
+    m.load.mockResolvedValueOnce({ records: [{ runId: 'r1' }], truncated: false })
     const res = await call()
     expect(res.status).toBe(200)
     const body = await res.json()
     expect(body.records).toHaveLength(1)
-    expect(body.records[0].runId).toBe("r1")
+    expect(body.records[0].runId).toBe('r1')
+    expect(body.truncated).toBe(false)
   })
 
   it('hides the raw error on a failed read', async () => {

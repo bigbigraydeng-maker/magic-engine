@@ -23,7 +23,7 @@ type LoadState =
   | { kind: 'loading' }
   | { kind: 'hidden' }
   | { kind: 'error' }
-  | { kind: 'ready'; records: AutoActionRecord[] }
+  | { kind: 'ready'; records: AutoActionRecord[]; truncated: boolean }
 
 const OUTCOME_PILL = {
   done: { tone: 'track', text: '已执行' },
@@ -74,7 +74,7 @@ export function AutoActionsView({ state }: { state: LoadState }) {
       <MePanel>
         <h3 className="font-display text-base font-semibold tracking-tight">自动处理记录</h3>
         <p className="mt-1 text-sm leading-relaxed text-me-charcoal/70">
-          最近 30 天经本系统执行的暂停和减预算，时间按新西兰时间。结果按每个广告组自己的结果种类算。
+          最近 30 天经本系统执行的暂停和减预算，时间按新西兰时间。留资和开聊分开数；投播放量、流量的广告组两样都是 0，只看花费。
         </p>
         {state.kind === 'error' && <p className="mt-3 text-sm text-me-charcoal/70">这次没读到记录，稍后刷新再看。</p>}
         {state.kind === 'ready' && state.records.length === 0 && (
@@ -84,6 +84,9 @@ export function AutoActionsView({ state }: { state: LoadState }) {
           <ul className="mt-4 grid gap-3">
             {state.records.map(r => <RecordRow key={r.runId} record={r} />)}
           </ul>
+        )}
+        {state.kind === 'ready' && state.truncated && (
+          <p className="mt-2 text-xs text-me-charcoal/60">记录太多，这里只列最新的 {state.records.length} 条。</p>
         )}
       </MePanel>
     </section>
@@ -99,8 +102,9 @@ export default function AutoActionsPanel({ clientId }: { clientId: string }) {
       .then(async (res): Promise<LoadState> => {
         if (res.status === 403) return { kind: 'hidden' }
         if (!res.ok) return { kind: 'error' }
-        const json = (await res.json()) as { records?: unknown }
-        return { kind: 'ready', records: Array.isArray(json.records) ? json.records as AutoActionRecord[] : [] }
+        const json = (await res.json()) as { records?: unknown; truncated?: unknown }
+        const records = Array.isArray(json.records) ? json.records as AutoActionRecord[] : []
+        return { kind: 'ready', records, truncated: json.truncated === true }
       })
       .then((next) => { if (alive) setState(next) })
       .catch(() => { if (alive) setState({ kind: 'error' }) })

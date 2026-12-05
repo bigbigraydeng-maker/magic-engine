@@ -20,8 +20,8 @@ export async function GET(
     return NextResponse.json({ error: access.error }, { status: access.status })
   }
   try {
-    const records = await loadAutoActions(params.id, supabaseAdmin)
-    return NextResponse.json({ success: true, records })
+    const { records, truncated } = await loadAutoActions(params.id, supabaseAdmin)
+    return NextResponse.json({ success: true, records, truncated })
   } catch (e) {
     console.warn('[api/ad-health/auto-actions] 读取失败', {
       error: e instanceof Error ? e.message : String(e),

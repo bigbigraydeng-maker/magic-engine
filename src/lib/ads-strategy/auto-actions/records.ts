@@ -2,13 +2,18 @@
  * 「自动处理记录」数据契约 + 纯函数（不碰数据库、不碰平台）。
  *
  * 一条记录 = Kernel 里一次真实执行过的广告收缩动作（暂停 / 减预算）：
- * 改前 → 改后、读回对不对、改前 7 天和改后 7 天各花了多少钱、来了多少个结果。
+ * 改前 → 改后、读回对不对、改前 7 天和改后 7 天各花了多少钱、来了多少留资 / 开聊。
  * 证据只认 `action_runs` + `action_run_steps`（不新建表，不读本机任务的日志）。
  *
  * 平台中立：`platform` 现在只有 meta 的动作会出现；谷歌接通后在 ACTION_SPECS
  * 里登记它的动作键即可，页面和客户卡片不用改。
  *
- * 「没测成 ≠ 0」：窗口里一天数据都没有时给 null，不给 0。
+ * 结果口径：留资和开聊**分开数，永不相加**（RL-12）；投播放量 / 流量的广告组两样都是 0，只看花费。
+ *
+ * 「没测成 ≠ 0」：某天整个客户在这个平台都没有日数据 = 那天没拉到，不算；
+ * 那天别的对象有数据、这个对象没有 = 平台没给零投放的日子出行，按 $0 算。
+ *
+ * 日期一律用广告账户自己的时区切（调用方传 `dayOf`），跟日数据的 insight_date 同一口径。
  */
 
 export type AutoActionPlatform = 'meta' | 'google'
@@ -31,7 +36,7 @@ export const ACTION_SPECS: Readonly<Record<string, ActionSpec>> = {
 }
 
 export const AUTO_ACTION_KEYS = Object.keys(ACTION_SPECS)
-/** 页面上展示的运行状态：成功、没改成、还在跑。 */
+/** 页面上展示的运行状态：成功、没做成、还在跑。 */
 export const SHOWN_RUN_STATUSES = ['succeeded', 'failed', 'dead_letter', 'running', 'authorized']
 export const WINDOW_DAYS = 7
 
@@ -41,16 +46,17 @@ export type RollbackState = 'none' | 'rolled_back' | 'rollback_failed'
 export type Initiator = 'ads_health_button' | 'system' | 'person'
 
 export interface WindowResult {
-  /** 窗口里有数据的天数（≤ 7）。 */
+  /** 窗口里数据拉到了的天数（≤ 7）。 */
   readonly days: number
   readonly spend: number
-  readonly results: number
+  readonly leads: number
+  readonly messaging: number
 }
 
 export interface AfterWindow {
   /** waiting：改完还不满 7 天；ready：满 7 天。 */
   readonly state: 'waiting' | 'ready'
-  /** 改完后已经过去的整天数（0–7）。 */
+  /** 改完后已经跑完的整天数（0–7）。 */
   readonly daysElapsed: number
   readonly window: WindowResult | null
 }
@@ -65,15 +71,17 @@ export interface AutoActionRecord {
   readonly entityId: string
   readonly entityName: string | null
   readonly occurredAt: string
-  /** 动作那天（新西兰日期，YYYY-MM-DD）。 */
+  /** 动作那天（广告账户时区，YYYY-MM-DD）。 */
   readonly actionDate: string
   readonly outcome: RunOutcome
+  /** 改动有没有真的写到平台（apply 步成功且确实改了）。没做成的记录也可能已经写过去了。 */
+  readonly applied: boolean
   readonly initiator: Initiator
   readonly rationale: string | null
   /** 减预算：分（minor unit）。暂停：null。 */
   readonly beforeBudgetMinor: number | null
   readonly afterBudgetMinor: number | null
-  /** 暂停：改前状态（ACTIVE 等）。减预算：null。 */
+  /** 暂停：改前 / 改后状态。减预算：null。 */
   readonly beforeStatus: string | null
   readonly afterStatus: string | null
   readonly readback: ReadbackState
@@ -109,7 +117,8 @@ export interface DailyRow {
   entity_id: string
   insight_date: string
   spend: number | string | null
-  results: number | string | null
+  leads: number | string | null
+  messaging_conversations: number | string | null
   entity_name: string | null
 }
 
@@ -127,17 +136,14 @@ function str(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null
 }
 
-/** 新西兰日期（YYYY-MM-DD）。CTS 等 AU/NZ 客户的广告账户日也按这个切。 */
-export function nzDate(iso: string): string {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Pacific/Auckland', year: 'numeric', month: '2-digit', day: '2-digit',
-  }).format(new Date(iso))
-}
-
 export function addDays(date: string, delta: number): string {
   const d = new Date(`${date}T00:00:00Z`)
   d.setUTCDate(d.getUTCDate() + delta)
   return d.toISOString().slice(0, 10)
+}
+
+function daysBetween(from: string, to: string): number {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000)
 }
 
 export function entityIdOf(actionKey: string, input: unknown): string | null {
@@ -145,6 +151,10 @@ export function entityIdOf(actionKey: string, input: unknown): string | null {
   if (!spec) return null
   const row = obj(input)
   return str(spec.level === 'adset' ? row.adset_id : row.campaign_id)
+}
+
+export function adAccountOf(input: unknown): string | null {
+  return str(obj(input).ad_account_id)
 }
 
 function outcomeOf(status: string): RunOutcome {
@@ -159,18 +169,23 @@ function initiatorOf(triggeredBy: string, evidence: unknown): Initiator {
   return 'system'
 }
 
+/** 读回验证在 step 失败前就已落库（gateway 先写产物 / 验证再抛），所以不看 step 状态，只看验证本身。 */
 function readbackOf(step: RawStepRow | undefined): { state: ReadbackState; detail: string | null } {
-  if (!step || step.status !== 'succeeded') return { state: 'not_checked', detail: null }
-  const v = obj(step.verification)
+  const v = obj(step?.verification)
   if (typeof v.passed !== 'boolean') return { state: 'not_checked', detail: null }
   const checks = Array.isArray(v.checks) ? v.checks.map(obj) : []
   const detail = checks.map(c => str(c.detail)).filter((d): d is string => d !== null).join('；') || null
   return { state: v.passed ? 'match' : 'mismatch', detail: v.passed ? detail : str(v.failure_reason) ?? detail }
 }
 
+/** 撤回步 skipped = 内核判定「没东西可撤」（noop），不是撤失败。 */
 function rollbackOf(step: RawStepRow | undefined): RollbackState {
-  if (!step) return 'none'
+  if (!step || step.status === 'skipped') return 'none'
   return step.status === 'succeeded' ? 'rolled_back' : 'rollback_failed'
+}
+
+function appliedOf(apply: RawStepRow | undefined): boolean {
+  return apply?.status === 'succeeded' && obj(apply.output).applied !== false
 }
 
 interface Change {
@@ -180,11 +195,15 @@ interface Change {
   afterStatus: string | null
 }
 
-function changeOf(kind: AutoActionKind, run: RawRunRow, apply: RawStepRow | undefined): Change {
-  const out = obj(apply?.output)
+function changeOf(kind: AutoActionKind, run: RawRunRow, steps: Map<string, RawStepRow>): Change {
+  const out = obj(steps.get('apply')?.output)
   if (kind === 'pause') {
-    const before = str(out.prior_effective_status) ?? str(out.prior_status)
-    return { beforeBudgetMinor: null, afterBudgetMinor: null, beforeStatus: before, afterStatus: 'PAUSED' }
+    const read = obj(steps.get('readback')?.output)
+    return {
+      beforeBudgetMinor: null, afterBudgetMinor: null,
+      beforeStatus: str(out.prior_effective_status) ?? str(out.prior_status),
+      afterStatus: str(read.status_now) ?? str(read.status) ?? 'PAUSED',
+    }
   }
   const input = obj(run.input)
   const evidence = obj(run.evidence)
@@ -196,63 +215,70 @@ function changeOf(kind: AutoActionKind, run: RawRunRow, apply: RawStepRow | unde
   }
 }
 
-/** 把 [from, to]（含两端）里的日数据加起来。一天都没有 → null（没测成，不是 0）。 */
-export function sumWindow(rows: readonly DailyRow[], from: string, to: string): WindowResult | null {
+/**
+ * 把 [from, to]（含两端）加起来。`covered` = 这个平台在这个客户下日数据拉到了的日期：
+ * 拉到了但这个对象没出行 → 那天按 0；没拉到 → 不算那天。一天都不算 → null（没测成）。
+ */
+export function sumWindow(rows: readonly DailyRow[], covered: ReadonlySet<string>, from: string, to: string): WindowResult | null {
+  const byDate = new Map(rows.map(r => [r.insight_date, r]))
   let days = 0
   let spend = 0
-  let results = 0
-  for (const row of rows) {
-    if (row.insight_date < from || row.insight_date > to) continue
+  let leads = 0
+  let messaging = 0
+  for (let date = from; date <= to; date = addDays(date, 1)) {
+    const row = byDate.get(date)
+    if (!row && !covered.has(date)) continue
     days += 1
-    spend += num(row.spend) ?? 0
-    results += num(row.results) ?? 0
+    spend += num(row?.spend) ?? 0
+    leads += num(row?.leads) ?? 0
+    messaging += num(row?.messaging_conversations) ?? 0
   }
-  return days === 0 ? null : { days, spend: Math.round(spend * 100) / 100, results }
+  return days === 0 ? null : { days, spend: Math.round(spend * 100) / 100, leads, messaging }
 }
 
-/** 改前窗口：动作那天之前的 7 天（不含当天）。改后窗口：动作第二天起 7 天。 */
-export function windowsFor(actionDate: string, today: string, rows: readonly DailyRow[]): { before: WindowResult | null; after: AfterWindow } {
-  const before = sumWindow(rows, addDays(actionDate, -WINDOW_DAYS), addDays(actionDate, -1))
+/** 改前窗口：动作那天之前的 7 天（不含当天）。改后窗口：动作第二天起 7 天，只算到昨天。 */
+export function windowsFor(
+  actionDate: string, today: string, rows: readonly DailyRow[], covered: ReadonlySet<string>,
+): { before: WindowResult | null; after: AfterWindow } {
+  const before = sumWindow(rows, covered, addDays(actionDate, -WINDOW_DAYS), addDays(actionDate, -1))
   const afterStart = addDays(actionDate, 1)
   const afterEnd = addDays(actionDate, WINDOW_DAYS)
-  // 今天的数据还不完整，只算到昨天。
   const lastComplete = addDays(today, -1)
   const end = lastComplete < afterEnd ? lastComplete : afterEnd
   const elapsed = Math.max(0, Math.min(WINDOW_DAYS, daysBetween(actionDate, lastComplete)))
-  const window = end < afterStart ? null : sumWindow(rows, afterStart, end)
+  const window = end < afterStart ? null : sumWindow(rows, covered, afterStart, end)
   return { before, after: { state: elapsed >= WINDOW_DAYS ? 'ready' : 'waiting', daysElapsed: elapsed, window } }
-}
-
-function daysBetween(from: string, to: string): number {
-  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000)
 }
 
 export interface BuildInput {
   readonly run: RawRunRow
   readonly steps: readonly RawStepRow[]
   readonly daily: readonly DailyRow[]
-  readonly today: string
+  readonly covered: ReadonlySet<string>
+  /** 把一个时间点换成广告账户时区的日期（YYYY-MM-DD）。 */
+  readonly dayOf: (iso: string) => string
+  readonly now: Date
 }
 
-export function buildRecord({ run, steps, daily, today }: BuildInput): AutoActionRecord | null {
+export function buildRecord({ run, steps, daily, covered, dayOf, now }: BuildInput): AutoActionRecord | null {
   const spec = ACTION_SPECS[run.action_key]
   const entityId = entityIdOf(run.action_key, run.input)
   if (!spec || !entityId) return null
   const byKey = new Map(steps.map(s => [s.step_key, s]))
   const occurredAt = run.finished_at ?? run.created_at
-  const actionDate = nzDate(occurredAt)
+  const actionDate = dayOf(occurredAt)
   const readback = readbackOf(byKey.get('readback'))
-  const windows = windowsFor(actionDate, today, daily)
+  const windows = windowsFor(actionDate, dayOf(now.toISOString()), daily, covered)
   const named = [...daily].reverse().find(d => d.entity_name)
   const outcome = outcomeOf(run.status)
   return {
     runId: run.id, platform: spec.platform, actionKey: run.action_key, kind: spec.kind,
     label: spec.label, level: spec.level, entityId,
-    entityName: named?.entity_name ?? str(obj(run.evidence).entity_name),
-    occurredAt, actionDate, outcome,
+    entityName: named?.entity_name ?? null,
+    occurredAt, actionDate, outcome, applied: appliedOf(byKey.get('apply')),
     initiator: initiatorOf(run.triggered_by, run.evidence),
     rationale: run.rationale,
-    ...changeOf(spec.kind, run, byKey.get('apply')),
+    ...changeOf(spec.kind, run, byKey),
     readback: readback.state, readbackDetail: readback.detail,
     rollback: rollbackOf(byKey.get('rollback')),
     before7d: windows.before, after7d: windows.after,
