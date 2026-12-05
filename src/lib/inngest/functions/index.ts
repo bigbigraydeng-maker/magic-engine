@@ -69,6 +69,7 @@ import { socialWeeklyDraft } from './cloud-social-weekly-draft'
 import { reelScheduledGoPublic } from './cloud-reel-scheduled-go-public'
 import { socialAccountAudit } from './cloud-social-account-audit'
 import { socialReadbackWeekly } from './cloud-social-readback-weekly'
+import { adsAudienceWeeklyProposal } from './cloud-ads-audience-weekly-proposal'
 import { socialLineSelftest } from './social-line-selftest'
 
 export const cloudFunctions = [
@@ -163,6 +164,8 @@ export const cloudFunctions = [
   reelScheduledGoPublic,
   socialAccountAudit,
   socialReadbackWeekly,
+  // 广告「找人」每周一提议：只读台账 + 断点 + 0–2 群想试的人群，推 ME 自己人；不动任何名单和广告
+  adsAudienceWeeklyProposal,
   // 社媒线六站自测 + 四平台体检（每天新西兰 07:25，只读库、推一行给 ME 自己人）
   socialLineSelftest,
 ]
