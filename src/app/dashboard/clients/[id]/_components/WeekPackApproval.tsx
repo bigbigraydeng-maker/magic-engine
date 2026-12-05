@@ -39,6 +39,16 @@ interface PackPage {
 
 type Load = { kind: 'loading' } | { kind: 'error'; text: string } | { kind: 'ready'; page: PackPage }
 
+/** `/youtube/status` → work order id → the plain-words line for its newest YouTube receipt; anything malformed is dropped. */
+function readYouTubeTexts(value: unknown): Record<string, string> {
+  const results = value && typeof value === 'object' ? (value as { results?: unknown }).results : null
+  if (!results || typeof results !== 'object') return {}
+  return Object.fromEntries(Object.entries(results as Record<string, unknown>).flatMap(([id, row]) => {
+    const text = row && typeof row === 'object' ? (row as { text?: unknown }).text : null
+    return typeof text === 'string' && text.trim() ? [[id, text]] : []
+  }))
+}
+
 function asText(value: unknown, fallback: string): string {
   return typeof value === 'string' && value.trim() && !/[{}[\]]/.test(value) ? value : fallback
 }
@@ -76,6 +86,8 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
   const [reelsError, setReelsError] = useState<string | null>(null)
   // True only when this client's YouTube Shorts outlet is really connected; anything else keeps the card as it was.
   const [youtube, setYoutube] = useState(false)
+  // Newest YouTube result per previewed-and-published video, in plain words (only read when the outlet is connected).
+  const [youtubeText, setYoutubeText] = useState<Record<string, string>>({})
   // Only the latest list request may write state (a slow first read must not overwrite a newer one).
   const reelsSeq = useRef(0)
 
@@ -139,6 +151,25 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
     })()
     return () => { cancelled = true }
   }, [clientId])
+
+  async function loadYouTubeResults(ids: string[]) {
+    if (ids.length === 0) return
+    try {
+      const res = await fetch(`/api/clients/${clientId}/youtube/status?workOrderIds=${ids.join(',')}`)
+      const json: unknown = await res.json().catch(() => null)
+      if (res.ok) setYoutubeText(readYouTubeTexts(json))
+    } catch {
+      // The YouTube line is extra information; the card works the same without it.
+    }
+  }
+
+  const nowReelIds = load.kind === 'ready' && load.page.reel_go_public && !load.page.reel_scheduled
+    ? load.page.reels.map((reel) => reel.work_order_id).join(',')
+    : ''
+  useEffect(() => {
+    if (youtube && nowReelIds) void loadYouTubeResults(nowReelIds.split(','))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [youtube, nowReelIds, load])
 
   function toggle(id: string) {
     setChecked((current) => {
@@ -299,8 +330,18 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
                 <button type="button" disabled={busy} onClick={() => void preview(reel.work_order_id)} className="rounded-lg border border-black/15 px-2 py-1 text-xs font-semibold">
                   {seen[reel.work_order_id] ? '已看过' : '先预览'}
                 </button>
+                {youtube && youtubeText[reel.work_order_id] && (
+                  <span className="text-xs text-me-charcoal/70">YouTube：{youtubeText[reel.work_order_id]}</span>
+                )}
               </li>
             ))}
+            {youtube && (
+              <li>
+                <button type="button" onClick={() => void loadYouTubeResults(page.reels.map((reel) => reel.work_order_id))} className="text-xs font-semibold text-me-charcoal/70 underline">
+                  刷新 YouTube 结果
+                </button>
+              </li>
+            )}
             {openPreview && (
               <li>
                 <ReelGoPublicPreviewPanel

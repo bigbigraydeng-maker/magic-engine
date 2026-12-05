@@ -39,10 +39,11 @@ async function previewTheReel() {
 
 type Outlet = { status: number; body: unknown } | 'network-error'
 
-function stub(page: Record<string, unknown>, outlet: Outlet) {
+function stub(page: Record<string, unknown>, outlet: Outlet, status: { status: number; body: unknown } = { status: 200, body: { results: {} } }) {
   const urls: string[] = []
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     urls.push(url)
+    if (url.includes('/youtube/status')) return { ok: status.status < 300, status: status.status, json: async () => status.body }
     if (url.endsWith('/youtube/outlet')) {
       if (outlet === 'network-error') throw new Error('offline')
       return { ok: outlet.status < 300, status: outlet.status, json: async () => outlet.body }
@@ -113,5 +114,33 @@ describe('WeekPackApproval · YouTube wording', () => {
     expect(await screen.findByText('下周的视频')).toBeTruthy()
     await new Promise((r) => setTimeout(r, 0))
     expect(document.body.textContent).not.toContain('YouTube')
+  })
+
+  it('connected + click-publishes mode: each video shows its newest YouTube result in plain words', async () => {
+    const text = '上传前检查没过：画面上没有价格，没传也没发'
+    const urls = stub(PAGE, { status: 200, body: { connected: true } }, { status: 200, body: { results: { [REEL]: { status: 'blocked', text } } } })
+    render(<WeekPackApproval clientId={CLIENT} />)
+    expect(await screen.findByText(`YouTube：${text}`)).toBeTruthy()
+    expect(urls).toContain(`/api/clients/${CLIENT}/youtube/status?workOrderIds=${REEL}`)
+    expect(screen.getByRole('button', { name: '刷新 YouTube 结果' })).toBeTruthy()
+  })
+
+  it('the YouTube result cannot be read (e.g. not a global admin): no YouTube line, the card is unchanged', async () => {
+    stub(PAGE, { status: 200, body: { connected: true } }, { status: 403, body: { error: 'Forbidden' } })
+    render(<WeekPackApproval clientId={CLIENT} />)
+    expect(await screen.findByRole('button', { name: '同意这一周' })).toBeTruthy()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(document.body.textContent).not.toContain('YouTube：')
+  })
+
+  it.each([
+    ['not connected', PAGE, { connected: false }],
+    ['scheduled mode', { ...PAGE, reel_scheduled: true }, { connected: true }],
+  ] as const)('%s: the YouTube result is never read', async (_name, page, outlet) => {
+    const urls = stub(page, { status: 200, body: outlet })
+    render(<WeekPackApproval clientId={CLIENT} />)
+    await screen.findByText('下一周可以批了')
+    await new Promise((r) => setTimeout(r, 0))
+    expect(urls.some((u) => u.includes('/youtube/status'))).toBe(false)
   })
 })
