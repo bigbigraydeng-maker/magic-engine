@@ -88,6 +88,7 @@ export function facts(over: Partial<LineFacts> = {}): LineFacts {
     },
     connections: [conn()],
     instagram_available: false,
+    plan_cadence: { daily: false, draft_weekday: 4 },
     ...over,
   }
 }

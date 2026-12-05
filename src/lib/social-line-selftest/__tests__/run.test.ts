@@ -117,6 +117,11 @@ describe('推给 PM 的那一行：停在某站的两种说法', () => {
     expect(line).toBe('6 站通了 1 站，停在第 2 站「出片」（这周计划没排短视频）；Facebook 通、Instagram 没连、YouTube 没连、TikTok 没连')
   })
 
+  it('回看样本还不够 → 「停在第 6 站「记下来交回选题」（回看样本还不够）」', () => {
+    const line = clientLine([pass(1), pass(2), pass(3), pass(4), pass(5), station(6, 'too_few_samples', '')], platforms)
+    expect(line).toBe('6 站通了 5 站，停在第 6 站「记下来交回选题」（回看样本还不够）；Facebook 通、Instagram 没连、YouTube 没连、TikTok 没连')
+  })
+
   it('真断了 → 「断在」，不带括号', () => {
     const line = clientLine([pass(1), station(2, 'break', ''), station(3, 'not_reached', ''), station(4, 'not_reached', ''), station(5, 'not_reached', ''), station(6, 'not_reached', '')], platforms)
     expect(line).toMatch(/^6 站通了 1 站，断在第 2 站「出片」；/)

@@ -10,10 +10,11 @@ import { platformsText } from './platforms'
 import { summarize } from './stations'
 import { SOCIAL_STATION_NAMES, type ClientExam, type PlatformCheck, type SocialStationResult, type SocialStationStatus } from './types'
 
-/** 不算「断」、只是停在这一站的两种情况，括号里给 PM 的说明。 */
+/** 不算「断」、只是停在这一站的几种情况，括号里给 PM 的说明。 */
 const PAUSED_NOTE: Partial<Record<SocialStationStatus, string>> = {
   waiting: '还没到时候',
   not_planned: '这周计划没排短视频',
+  too_few_samples: '回看样本还不够',
 }
 
 /** 单个客户那一行（不带「社媒自测：」和客户名）。 */

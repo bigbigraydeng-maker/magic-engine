@@ -4,9 +4,11 @@
  * 全部按 ME 自己库里的记录判，不去平台那头实测。哪站没有记录就判哪站断，不拿人工补的记录凑数。
  */
 
+import { addCalendarDays, isoDate, nzCalendar, WEEKDAY_ZH } from '@/lib/social/week-pack/cadence'
 import {
   FAILED_ORDER_STATUSES,
-  LEARNING_DUE_DAYS,
+  LEARNING_LOOKBACK_DAYS,
+  LEARNING_SLACK_DAYS,
   LOOKBACK_DAYS,
   MEASURED_STATUSES,
   MEASURE_DUE_HOURS,
@@ -69,12 +71,15 @@ function latestPlan(f: LineFacts, now: Date) {
   return f.plans.find(p => after(p.created_at, since) && p.item_count > 0) ?? null
 }
 
-/** 计划里一条短视频都没排、视频工厂也没自己定题：这周本来就不出片，第 2 站不考。 */
+/**
+ * 14 天内的每周计划一条短视频都没排、视频工厂也没自己定题：这段时间本来就不出片，第 2 站不考。
+ * 要 14 天内每一份都没排才算——只看最新那份（排的是下周）会把「前两周排了却没出片」的真断盖过去。
+ */
 function videoNotPlanned(f: LineFacts, now: Date): boolean {
-  const latest = latestPlan(f, now)
   const since = daysAgo(now, LOOKBACK_DAYS)
+  const plans = f.plans.filter(p => after(p.created_at, since) && p.item_count > 0)
   const systemOrders = f.orders.some(o => o.source_kind === 'system_topic' && after(o.created_at, since))
-  return latest !== null && (latest.formats[VIDEO_PLAN_FORMAT] ?? 0) === 0 && !systemOrders
+  return plans.length > 0 && plans.every(p => (p.formats[VIDEO_PLAN_FORMAT] ?? 0) === 0) && !systemOrders
 }
 
 export function judgeProduction(f: LineFacts, now: Date): SocialStationResult {
@@ -108,11 +113,16 @@ export function judgeReview(f: LineFacts, now: Date): SocialStationResult {
 
 // ─── 第 4 站：发布（PM 点头 → 发出 → 读回确认）──────────────────
 
-function publishedInWindow(f: LineFacts, now: Date): OrderFact[] {
-  const since = daysAgo(now, LOOKBACK_DAYS)
+/** 人点过头、系统发出、平台读回公开，且公开时间在最近 days 天内的片（工单按编号去重）。 */
+function publishedSince(f: LineFacts, now: Date, days: number): OrderFact[] {
+  const since = daysAgo(now, days)
   const byId = new Map<string, OrderFact>()
   for (const o of [...f.orders, ...f.public_orders]) byId.set(o.id, o)
   return [...byId.values()].filter(o => o.approved && isSystemPublic(o) && after(o.published?.published_at ?? null, since))
+}
+
+function publishedInWindow(f: LineFacts, now: Date): OrderFact[] {
+  return publishedSince(f, now, LOOKBACK_DAYS)
 }
 
 function lastSystemPublic(f: LineFacts): string | null {
@@ -167,48 +177,78 @@ export function judgeLookBack(f: LineFacts, now: Date): SocialStationResult {
 
 // ─── 第 6 站：记下来交回选题 ─────────────────────────────────────
 
-/** 第一次读到数的时刻（只算第 4 站那些公开的片）；没有为 null。 */
+/**
+ * 第一次读到数的时刻；没有为 null。只算人点过头、系统发出并读回公开的片，往回看 LEARNING_LOOKBACK_DAYS 天
+ * （比第 4 站的 14 天长，不然出草稿日排得晚的客户永远等不到期限）。用最早那次：只要它之后有计划带上了更新的回看建议，
+ * 这一圈就算转回来过；最早那次都过了期限还没带上，才算断。
+ */
 function firstMeasuredAt(f: LineFacts, now: Date): { at: string | null; count: number } {
-  const live = publishedInWindow(f, now)
+  const live = publishedSince(f, now, LEARNING_LOOKBACK_DAYS)
   const measuredAt = f.measurements
     .filter(m => MEASURED_STATUSES.includes(m.status) && live.some(o => o.published?.ref && sameReel(m.post_id, o.published.ref)))
     .map(m => m.measured_at ?? '')
-    .filter(Boolean)
+    .filter(at => Number.isFinite(Date.parse(at)))
     .sort()
   return { at: measuredAt[0] ?? null, count: measuredAt.length }
 }
 
 /**
- * 算「交回选题」的计划：读到数之后建的、回看建议读成功、而且回看建议本身的日期（新西兰日期）晚于读到数那天。
- * 每周计划每天都会重存一份、沿用周一那份回看建议，只看计划建立时间会把「旧建议」当成「带上了这次的数」。
+ * 读到数之后，这一圈最晚该转回来的那天（新西兰日期 YYYY-MM-DD）：
+ * 读到数那天之后的第一个周一出回看建议 → 当天（每天跑的客户）或之后第一个出草稿日排出带它的计划 → 再留 LEARNING_SLACK_DAYS 天。
+ * 节奏的来历见 exam.ts 的 LEARNING_SLACK_DAYS。
+ */
+export function learningDueDate(measuredAt: string, cadence: LineFacts['plan_cadence']): string {
+  const m = nzCalendar(new Date(measuredAt))
+  const monday = addCalendarDays(m.year, m.month, m.day, m.weekday === 1 ? 7 : 8 - m.weekday)
+  const plan = cadence.daily ? monday : addCalendarDays(monday.year, monday.month, monday.day, cadence.draft_weekday - 1)
+  return isoDate(addCalendarDays(plan.year, plan.month, plan.day, LEARNING_SLACK_DAYS))
+}
+
+/**
+ * 读到数之后建的、回看建议读成 read、而且回看建议本身的日期（新西兰日期）晚于读到数那天的计划。
+ * 计划可能在读到数之后才新存一行、却带着读到数之前出的那份回看建议（回看建议每周一出一次），
+ * 只看计划建立时间会把「旧建议」当成「带上了这次的数」。
  * 用「晚于」不用「不早于」：同一天先出建议、后读到数时宁可判还没到时候，也不误判通。
  */
-function plansFedAfter(f: LineFacts, measuredAt: string) {
+function plansFedAfter(f: LineFacts, measuredAt: string, read: 'ok' | 'none') {
   const measuredDay = nzDate(measuredAt) ?? ''
   return f.plans.filter(p =>
     Date.parse(p.created_at) >= Date.parse(measuredAt)
-    && p.readback_read === 'ok'
+    && p.readback_read === read
     && p.readback_as_of !== null
     && p.readback_as_of > measuredDay)
 }
 
+function cadenceText(cadence: LineFacts['plan_cadence']): string {
+  return cadence.daily ? '每天排计划' : `${WEEKDAY_ZH[cadence.draft_weekday] ?? '出草稿日'}排计划`
+}
+
 export function judgeLearning(f: LineFacts, now: Date): SocialStationResult {
   const first = firstMeasuredAt(f, now)
-  const fed = first.at ? plansFedAfter(f, first.at) : []
+  const fed = first.at ? plansFedAfter(f, first.at, 'ok') : []
+  const thin = first.at ? plansFedAfter(f, first.at, 'none') : []
+  const due = first.at ? learningDueDate(first.at, f.plan_cadence) : null
   const latest = f.plans[0] ?? null
   const evidence = {
     measured_posts: first.count,
     first_measured_on: nzDate(first.at),
+    due_on: due,
+    plan_cadence: f.plan_cadence.daily ? 'daily' : `weekday_${f.plan_cadence.draft_weekday}`,
     plans_with_readback: fed.length,
+    plans_review_too_thin: thin.length,
     latest_plan_readback: latest?.readback_read ?? null,
     latest_plan_readback_as_of: latest?.readback_as_of ?? null,
   }
-  if (first.at === null) return station(6, 'break', '没有读到数的片，没东西可记', evidence)
+  if (first.at === null || due === null) return station(6, 'break', '没有读到数的片，没东西可记', evidence)
   if (fed.length > 0) return station(6, 'pass', `${fed.length} 份每周计划带上了读到数之后的回看建议`, evidence)
-  if (after(first.at, daysAgo(now, LEARNING_DUE_DAYS))) {
-    return station(6, 'waiting', `读到数还不满 ${LEARNING_DUE_DAYS} 天，带上这次回看建议的每周计划还没到时候`, evidence)
+  if (thin.length > 0) {
+    return station(6, 'too_few_samples', '回看跑过了、也读进了这次的数，但读到数的片太少（或互动全是 0），回看没给配比建议，这站暂不考', evidence)
   }
-  return station(6, 'break', `读到数已经 ${LEARNING_DUE_DAYS} 天以上，之后排的每周计划没有带上这次的回看建议`, evidence)
+  const today = nzDate(now.toISOString()) ?? ''
+  if (today <= due) {
+    return station(6, 'waiting', `读到数在 ${nzDate(first.at)}；周一出回看建议、${cadenceText(f.plan_cadence)}，带上它的计划最晚 ${due} 该有，还没到时候`, evidence)
+  }
+  return station(6, 'break', `读到数在 ${nzDate(first.at)}，到 ${due} 该有计划带上之后的回看建议，一份都没有`, evidence)
 }
 
 // ─── 串起来 ──────────────────────────────────────────────────────

@@ -16,7 +16,8 @@ vi.mock('@/lib/supabase', () => ({
   supabaseAdmin: { from: (table: string) => state.fake!.client.from(table), rpc: (name: string) => state.fake!.client.rpc(name) },
 }))
 
-import { createSocialSelftestDeps, SOCIAL_LINE_SELFTEST_JOB } from '@/lib/inngest/functions/social-line-selftest'
+import { createSocialSelftestDeps, SOCIAL_LINE_SELFTEST_JOB, socialLineSelftest } from '@/lib/inngest/functions/social-line-selftest'
+import { cronRunIdFromInngestRun, startCronRunWithId } from '@/lib/cron/run-logger'
 import { runSocialSelftestRound } from '../run'
 import { PAGE_ID, iso } from './fixtures'
 
@@ -109,6 +110,31 @@ describe('整轮真跑（只有数据库和网络是假的）', () => {
     expect(fetchMock).not.toHaveBeenCalled()
     const log = state.fake!.db.cron_run_logs.find(r => r.status === 'failed')
     expect(String(log?.error_message ?? '')).toContain('没推出去（no_chat_ids）')
+  })
+})
+
+describe('失败收口真跑（真 onFailure、真运行记录代码、真 Telegram 发送代码；只有数据库和网络是假的）', () => {
+  type OnFailure = (ctx: { event: { name: string; ts: number; data: Record<string, unknown> }; error: Error }) => Promise<void>
+  const onFailure = (socialLineSelftest.opts as unknown as { onFailure: OnFailure }).onFailure
+
+  async function failRun(runId: string, original: { name: string; data: Record<string, unknown> }) {
+    await startCronRunWithId(SOCIAL_LINE_SELFTEST_JOB, cronRunIdFromInngestRun(runId))
+    await onFailure({ event: { name: 'inngest/function.failed', ts: Date.now(), data: { run_id: runId, event: original, error: { message: 'stories_read_failed' } } }, error: new Error('stories_read_failed') })
+    return state.fake!.db.cron_run_logs.find(r => r.id === cronRunIdFromInngestRun(runId))
+  }
+
+  it('手动叫醒那一轮失败 → 运行记录记失败，再推一次「今天这轮没跑完」', async () => {
+    const log = await failRun('fail-manual', { name: 'social.line_selftest.requested', data: {} })
+    expect(log?.status).toBe('failed')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const body = JSON.parse((fetchMock.mock.calls[0] as [string, { body: string }])[1].body) as { text: string }
+    expect(body.text).toContain('今天这轮没跑完')
+  })
+
+  it('🔴 演练那一轮失败 → 只记失败，网络一次都不碰', async () => {
+    const log = await failRun('fail-dry', { name: 'social.line_selftest.requested', data: { dry_run: true } })
+    expect(log?.status).toBe('failed')
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 })
 

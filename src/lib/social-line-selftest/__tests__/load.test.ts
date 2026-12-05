@@ -103,6 +103,12 @@ describe('读事实', () => {
     expect(ops.map(o => o.table)).not.toContain('social_sources')
   })
 
+  it('排计划的节奏跟每周出稿的分发同一套判断：默认周四；开着社媒 agent 就每天；出草稿日从客户设置读', async () => {
+    expect((await loadLineFacts(supabaseAdmin, A, NOW, opts)).plan_cadence).toEqual({ daily: false, draft_weekday: 4 })
+    state.fake!.db.clients[0].publishing_calendar_config = { weekly_loop: { enabled: true }, social_agent: { enabled: true }, weekly_pack: { draft_weekday: 7 } }
+    expect((await loadLineFacts(supabaseAdmin, A, NOW, opts)).plan_cadence).toEqual({ daily: true, draft_weekday: 7 })
+  })
+
   it('「最近一次真发出去」只认现在以前的：排到将来的帖子、没有时间的行都不算', async () => {
     state.fake!.db.daily_plan_auto_publish_attempts = [
       { client_id: A, status: 'published', scheduled_publish_time: iso(-2) },

@@ -9,9 +9,12 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { projectFactoryConfig } from '@/lib/factory/client-config'
 import type { SocialConnectionFact } from '@/lib/platform-oauth/social-onboarding'
+import { readSocialAgentSettings } from '@/lib/social/recipe/tier-defaults'
+import { cadenceFromConfig } from '@/lib/social/week-pack/cadence'
 import { listWeeklyLoopClients } from '@/lib/social/weekly-loop/run-deps'
 import { WEEKLY_SLOT_PLAN_KIND } from '@/lib/social/weekly-plan/types'
 import {
+  LEARNING_LOOKBACK_DAYS,
   LOOKBACK_DAYS,
   MEASUREMENT_READ_CAP,
   MEASURE_WINDOW_HOURS,
@@ -30,7 +33,7 @@ export interface LoaderOptions {
   instagramAvailable: boolean
 }
 
-export const CLIENT_COLUMNS = 'id, name, instagram_handle, facebook_page_url, tiktok_handle, youtube_channel_id, factory_config'
+export const CLIENT_COLUMNS = 'id, name, instagram_handle, facebook_page_url, tiktok_handle, youtube_channel_id, factory_config, publishing_calendar_config'
 export const ORDER_COLUMNS = 'id, status, created_at, angle_source, output, review_ref, published_ref'
 
 type Rows = { data: unknown; error: { message: string } | null }
@@ -54,9 +57,12 @@ async function readClient(db: SupabaseClient, clientId: string) {
   if (error) throw new Error(`client_read_failed: ${error.message}`)
   if (!isRecord(data)) throw new Error('client_read_failed: not found')
   const factory = projectFactoryConfig(data.factory_config)
+  // 跟每周出稿的分发（cloud-social-weekly-draft.ts 的 planFanOut）同一套判断：开着社媒 agent 就每天跑，否则只在出草稿日排。
+  const calendar = data.publishing_calendar_config ?? null
   return {
     name: textOf(data.name) ?? clientId,
     autoOrder: factory.auto_order_enabled,
+    cadence: { daily: readSocialAgentSettings(calendar, null).enabled, draft_weekday: cadenceFromConfig(calendar).draftWeekday },
     social: {
       instagram_handle: textOf(data.instagram_handle),
       facebook_page_url: textOf(data.facebook_page_url),
@@ -143,7 +149,7 @@ async function readLatest(db: SupabaseClient, label: string, table: string, colu
 /** 一个客户的全部事实。任何一张表读不到就抛（自测这一步重跑），不当成「没有记录」。 */
 export async function loadLineFacts(db: SupabaseClient, clientId: string, now: Date, opts: LoaderOptions): Promise<LineFacts> {
   const since = daysAgo(now, LOOKBACK_DAYS)
-  const measureSince = daysAgo(now, LOOKBACK_DAYS * 2)
+  const measureSince = daysAgo(now, LEARNING_LOOKBACK_DAYS)
   const [client, plans, recent, publicOrders, measurements, stories, dailyPlanLast, youtubeLast, connections] = await Promise.all([
     readClient(db, clientId),
     readPlans(db, clientId, since),
@@ -170,5 +176,6 @@ export async function loadLineFacts(db: SupabaseClient, clientId: string, now: D
     social_facts: client.social,
     connections,
     instagram_available: opts.instagramAvailable,
+    plan_cadence: client.cadence,
   }
 }

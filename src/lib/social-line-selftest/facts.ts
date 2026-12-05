@@ -75,6 +75,11 @@ export interface LineFacts {
   social_facts: SocialClientFacts
   connections: SocialConnectionFact[]
   instagram_available: boolean
+  /**
+   * 这个客户什么时候排每周计划（第 6 站算期限用）：开着社媒 agent = 每天跑、换目标周的那个周一新存一份；
+   * 没开 = 只在自己的出草稿日排（1 = 周一 … 7 = 周日）。跟每周出稿的分发（planFanOut）同一套判断。
+   */
+  plan_cadence: { daily: boolean; draft_weekday: number }
 }
 
 // ─── 纯函数：原始行 → 事实 ───────────────────────────────────────
