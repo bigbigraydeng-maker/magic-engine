@@ -97,7 +97,7 @@ function capRoom(over: Record<string, unknown> = {}) {
   })
 }
 
-const cap = createUndoAutoActionCapability(createFakeSupabase({}))
+const cap = createUndoAutoActionCapability(createFakeSupabase({}), { recheckMs: 0 })
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -321,6 +321,21 @@ describe('apply step · resume paused ad set', () => {
     expect(m.setAdSetStatus).not.toHaveBeenCalled()
   })
 
+  it('ad set spends from a lifetime budget → no write', async () => {
+    const plan = setup('ads.pause_unit')
+    m.getAdSetStatus.mockResolvedValue({ ...adsetLive(undefined, 'PAUSED'), lifetime_budget: '50000' })
+    await expect(cap.steps.apply(stepFor(plan))).rejects.toMatchObject({ code: 'INVALID_INPUT' })
+    expect(m.setAdSetStatus).not.toHaveBeenCalled()
+  })
+
+  it('Meta returns daily_budget "0" for an ad set without its own budget → same as none (matches the snapshot), re-activates', async () => {
+    const plan = setup('ads.pause_unit')
+    m.getAdSetStatus.mockResolvedValue({ ...adsetLive('0', 'PAUSED'), lifetime_budget: '0' })
+    capRoom({ currentCents: 0 })
+    await cap.steps.apply(stepFor(plan))
+    expect(m.setAdSetStatus).toHaveBeenCalledWith('adset-1', 'tok', 'ACTIVE')
+  })
+
   it('re-opening would exceed the cap → no write', async () => {
     const plan = setup('ads.pause_unit')
     m.getAdSetStatus.mockResolvedValue(adsetLive(undefined, 'PAUSED'))
@@ -409,6 +424,14 @@ describe('rollback of the undo itself', () => {
       const plan = setup('ads.cut_unit_budget')
       m.getAdSetStatus.mockResolvedValue(adsetLive('1000'))
       expect(await cap.rollback!(stepFor(plan), heldOnly)).toMatchObject({ ok: true, detail: { hold_released: false } })
+      expect(m.releaseHoldOfFailedUndo).not.toHaveBeenCalled()
+    })
+
+    it('first read shows the AI value but the second read shows the restored value (platform lag) → keeps the hold', async () => {
+      const plan = setup('ads.cut_unit_budget')
+      m.getAdSetStatus.mockResolvedValueOnce(adsetLive('800')).mockResolvedValueOnce(adsetLive('1000'))
+      expect(await cap.rollback!(stepFor(plan), heldOnly)).toMatchObject({ ok: true, detail: { hold_released: false } })
+      expect(m.getAdSetStatus).toHaveBeenCalledTimes(2)
       expect(m.releaseHoldOfFailedUndo).not.toHaveBeenCalled()
     })
 

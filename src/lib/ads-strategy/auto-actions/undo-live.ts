@@ -10,9 +10,12 @@ import { loadMoneyBudgetLive } from '@/lib/ads-budget-card/money-live'
 import { raiseQuotaBlock } from '@/lib/ads-budget-card/raise-quota'
 import type { LiveTarget, UndoPlan } from './undo-plan'
 
+/** 跟快照同一口径（parseBudgetMinor）：空 / 0 = 没有这项预算。 */
 function cents(raw: string | undefined): number | null {
   const text = raw?.trim() ?? ''
-  return /^\d+$/.test(text) ? Number(text) : null
+  if (!/^\d+$/.test(text)) return null
+  const n = Number(text)
+  return n > 0 ? n : null
 }
 
 /** 读平台上这个对象此刻的日预算和状态。对象不在这个广告账户下 = 读不到（null）。 */
@@ -21,11 +24,11 @@ export async function readUndoLive(plan: UndoPlan, token: string): Promise<LiveT
   if (plan.level === 'campaign') {
     const c = await getCampaignDetails(plan.entityId, token)
     if (!c || c.id !== plan.entityId || !c.account_id || canonicalAccountDigits(c.account_id) !== digits) return null
-    return { dailyBudgetCents: cents(c.daily_budget), status: c.status ?? null }
+    return { dailyBudgetCents: cents(c.daily_budget), lifetimeBudgetCents: cents(c.lifetime_budget), status: c.status ?? null }
   }
   const s = await getAdSetStatus(plan.entityId, token)
   if (!s || s.id !== plan.entityId || !s.account_id || canonicalAccountDigits(s.account_id) !== digits) return null
-  return { dailyBudgetCents: cents(s.daily_budget), status: s.status ?? null }
+  return { dailyBudgetCents: cents(s.daily_budget), lifetimeBudgetCents: cents(s.lifetime_budget), status: s.status ?? null }
 }
 
 /**

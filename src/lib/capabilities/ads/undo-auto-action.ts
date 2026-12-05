@@ -156,11 +156,20 @@ function isRestored(plan: UndoPlan, live: { dailyBudgetCents: number | null; sta
   return plan.kind === 'budget' ? live?.dailyBudgetCents === plan.restoreCents : live?.status === plan.restoreStatus
 }
 
-/** 撤回没写成：平台上读得到、且不是恢复后的样子，才解除本次撤回加的限制。 */
+/** 写平台返回失败、但其实生效了的话，平台回读可能晚几秒才变：隔一会儿再读一次。 */
+const RECHECK_MS = 5000
+
+async function notRestoredNow(plan: UndoPlan, token: string): Promise<boolean> {
+  const live = await readLive(plan, token).catch(() => null)
+  return live !== null && !isRestored(plan, live)
+}
+
+/** 撤回没写成：平台上读得到、隔几秒两次都不是恢复后的样子，才解除本次撤回加的限制。 */
 async function releaseIfNotWritten(
   sb: SupabaseClient,
   step: CapabilityStepContext,
   outputs: Readonly<Record<string, Record<string, unknown>>>,
+  recheckMs: number,
 ): Promise<OutwardRollbackResult> {
   const hold = outputs.hold
   if (hold?.hold !== 'held' || typeof hold.source_key !== 'string') {
@@ -168,12 +177,13 @@ async function releaseIfNotWritten(
   }
   const plan = planFromOutput(step)
   const token = await requireMetaToken(step.ctx.clientId).catch(() => null)
-  const live = token ? await readLive(plan, token).catch(() => null) : null
-  if (!live || isRestored(plan, live)) {
+  const first = token !== null && await notRestoredNow(plan, token)
+  if (first && recheckMs > 0) await new Promise(resolve => setTimeout(resolve, recheckMs))
+  if (!token || !first || !await notRestoredNow(plan, token)) {
     return { ok: true, rollbackKind: 'noop', detail: { reason: '读不准平台现在的样子，限制先留着，等 PM 点恢复', hold_released: false } }
   }
   const released = await releaseHoldOfFailedUndo(sb, { clientId: step.ctx.clientId, actionKey: hold.source_key, undoRunId: step.ctx.runId })
-  return { ok: true, rollbackKind: 'noop', detail: { reason: 'apply 没有写平台；本次撤回加的限制已解除', hold_released: released === 'released' } }
+  return { ok: true, rollbackKind: 'noop', detail: { reason: 'apply 没有写平台；本次撤回加的限制已解除', hold_released: released !== 'not_held' } }
 }
 
 /** 撤回本身失败要回滚：平台上正是我们刚恢复成的样子，才改回源动作改成的样子；否则不覆盖。 */
@@ -181,8 +191,9 @@ async function rollback(
   sb: SupabaseClient,
   step: CapabilityStepContext,
   outputs: Readonly<Record<string, Record<string, unknown>>>,
+  recheckMs: number,
 ): Promise<OutwardRollbackResult> {
-  if (outputs.apply?.applied !== true) return releaseIfNotWritten(sb, step, outputs)
+  if (outputs.apply?.applied !== true) return releaseIfNotWritten(sb, step, outputs, recheckMs)
   const plan = planFromOutput(step)
   const token = await requireMetaToken(step.ctx.clientId)
   const live = await readLive(plan, token)
@@ -204,7 +215,9 @@ async function rollback(
     : { ok: false, rollbackKind: 'provider_native', detail: { entity_id: plan.entityId }, failure_reason: '平台没有确认改回' }
 }
 
-export function createUndoAutoActionCapability(sb: SupabaseClient): CapabilityImplementation {
+/** `recheckMs` 只给测试调成 0。 */
+export function createUndoAutoActionCapability(sb: SupabaseClient, opts: { recheckMs?: number } = {}): CapabilityImplementation {
+  const recheckMs = opts.recheckMs ?? RECHECK_MS
   return {
     actionKey: 'ads.undo_auto_action',
     version: 1,
@@ -214,6 +227,6 @@ export function createUndoAutoActionCapability(sb: SupabaseClient): CapabilityIm
       apply: (step) => apply(sb, step),
       readback: (step) => readback(sb, step),
     },
-    rollback: (step, outputs) => rollback(sb, step, outputs),
+    rollback: (step, outputs) => rollback(sb, step, outputs, recheckMs),
   }
 }

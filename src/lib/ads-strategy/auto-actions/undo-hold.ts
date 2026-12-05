@@ -18,7 +18,7 @@
  * 只改 mode 和 metadata，不碰花费上限、有效期等其它字段。
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { UNDO_ACTION_KEY } from './undo-plan'
+import { LIVE_UNDO_STATUSES, UNDO_ACTION_KEY } from './undo-plan'
 import { targetModeFor, type AutonomyMode } from '@/lib/ads-strategy/autonomy/sync-policy'
 
 const TABLE = 'client_automation_policies'
@@ -102,7 +102,8 @@ export async function applyUndoHold(
   throw new Error('改成要人批没有写进去，没有撤')
 }
 
-export type ReleaseOutcome = 'released' | 'not_held'
+/** released = 改回自动；released_still_manual = 标记去掉了，但按客户现在的档位这一类仍要人批。 */
+export type ReleaseOutcome = 'released' | 'released_still_manual' | 'not_held'
 
 /** 这个客户现在的自动档位。读不到 / 没配 = 当观察档（要人批，往严里算）。 */
 async function currentAutonomy(sb: SupabaseClient, clientId: string): Promise<AutonomyMode> {
@@ -120,7 +121,21 @@ async function clearHold(sb: SupabaseClient, clientId: string, row: PolicyRow, u
     .update({ mode: target, metadata: rest, updated_by: updatedBy })
     .eq('id', row.id).eq('mode', 'require_approval').select('id').maybeSingle()
   if (error) throw new Error(`解除撤回后的限制失败：${error.message}`)
-  return data ? 'released' : 'not_held'
+  if (!data) return 'not_held'
+  return target === 'auto_approve' ? 'released' : 'released_still_manual'
+}
+
+/**
+ * 加限制之后，这个客户还有没有别的撤回在路上或已经撤成。有 = 限制要留着：
+ * 别的撤回（同一类、不同对象）可能拿到「已经是要人批」就撤成了，这一条失败不能顺手把它的限制也解掉（复审 2026-12-06）。
+ * 不细分动作类型：多留一个限制只是要 PM 点一下恢复，少留一个就是撤回白撤。
+ */
+async function otherUndoSince(sb: SupabaseClient, clientId: string, undoRunId: string, heldAt: string): Promise<boolean> {
+  const { data, error } = await sb.from('action_runs').select('id, status, finished_at')
+    .eq('client_id', clientId).eq('action_key', UNDO_ACTION_KEY).in('status', [...LIVE_UNDO_STATUSES]).limit(200)
+  if (error) throw new Error(`读别的撤回记录失败：${error.message}`)
+  const rows: Array<{ id: string; status: string; finished_at: string | null }> = data ?? []
+  return rows.some(r => r.id !== undoRunId && (r.status !== 'succeeded' || (r.finished_at ?? '') >= heldAt))
 }
 
 /** PM 回「恢复」：去掉撤回标记，按客户现在的档位定这一类是自动还是要人批。只认带撤回标记、当前仍是要人批的那一行。 */
@@ -142,6 +157,7 @@ export async function releaseHoldOfFailedUndo(
   const row = await activeRow(sb, args.clientId, args.actionKey)
   const mark = row ? undoHoldOf(row.metadata) : null
   if (!row || !mark || mark.undo_run_id !== args.undoRunId || row.mode !== 'require_approval') return 'not_held'
+  if (await otherUndoSince(sb, args.clientId, args.undoRunId, mark.held_at)) return 'not_held'
   return clearHold(sb, args.clientId, row, `undo-failed:${args.undoRunId}`)
 }
 

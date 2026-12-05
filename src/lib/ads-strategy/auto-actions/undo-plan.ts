@@ -60,6 +60,8 @@ export type PausedBudgetFact = { readonly cents: number | null } | 'missing' | '
 /** 平台上这个对象此刻的样子。读不到就是 null。 */
 export interface LiveTarget {
   readonly dailyBudgetCents: number | null
+  /** 总预算（分）；按日预算花钱的为 null。 */
+  readonly lifetimeBudgetCents: number | null
   readonly status: string | null
 }
 
@@ -155,6 +157,8 @@ export function liveBlock(plan: UndoPlan, live: LiveTarget | null): string | nul
       : '改完之后预算被动过（现在不是当时改成的数），为了不覆盖新的决定，没有撤'
   }
   if (live.status !== plan.expectedNowStatus) return '改完之后状态被动过（现在不是暂停），为了不覆盖新的决定，没有撤'
+  // 按总预算花钱的组：快照只记日预算，核不了暂停期间总预算有没有被调高，一律不撤（复审 2026-12-06）。
+  if (live.lifetimeBudgetCents !== null) return '这个组按总预算花钱，核不了暂停期间预算有没有被动过，没有撤'
   if (plan.budgetAtPause === 'unchecked') return '没有核对暂停那会儿的日预算，没有撤'
   return live.dailyBudgetCents === plan.budgetAtPause.cents
     ? null
