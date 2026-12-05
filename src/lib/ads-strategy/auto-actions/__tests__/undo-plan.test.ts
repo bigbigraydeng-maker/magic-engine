@@ -220,40 +220,43 @@ const resumeCboPlan: UndoPlan = { ...resumePlan, budgetAtPause: { cents: null } 
 
 describe('liveBlock', () => {
   it('budget unchanged since the AI cut → no block', () => {
-    expect(liveBlock(budgetPlan, { dailyBudgetCents: 800, status: 'ACTIVE' })).toBeNull()
+    expect(liveBlock(budgetPlan, { lifetimeBudgetCents: null, dailyBudgetCents: 800, status: 'ACTIVE' })).toBeNull()
   })
   it('budget changed by someone after the AI cut → blocked (up or down)', () => {
-    expect(liveBlock(budgetPlan, { dailyBudgetCents: 900, status: 'ACTIVE' })).toContain('预算被动过')
-    expect(liveBlock(budgetPlan, { dailyBudgetCents: 600, status: 'ACTIVE' })).toContain('预算被动过')
+    expect(liveBlock(budgetPlan, { lifetimeBudgetCents: null, dailyBudgetCents: 900, status: 'ACTIVE' })).toContain('预算被动过')
+    expect(liveBlock(budgetPlan, { lifetimeBudgetCents: null, dailyBudgetCents: 600, status: 'ACTIVE' })).toContain('预算被动过')
     // already back at the pre-AI value is also "moved", never write again
-    expect(liveBlock(budgetPlan, { dailyBudgetCents: 1000, status: 'ACTIVE' })).toContain('预算被动过')
+    expect(liveBlock(budgetPlan, { lifetimeBudgetCents: null, dailyBudgetCents: 1000, status: 'ACTIVE' })).toContain('预算被动过')
   })
   it('budget plan ignores status', () => {
-    expect(liveBlock(budgetPlan, { dailyBudgetCents: 800, status: 'PAUSED' })).toBeNull()
+    expect(liveBlock(budgetPlan, { lifetimeBudgetCents: null, dailyBudgetCents: 800, status: 'PAUSED' })).toBeNull()
   })
   it('unreadable budget / unreadable object → blocked', () => {
-    expect(liveBlock(budgetPlan, { dailyBudgetCents: null, status: 'ACTIVE' })).toContain('读不到')
+    expect(liveBlock(budgetPlan, { lifetimeBudgetCents: null, dailyBudgetCents: null, status: 'ACTIVE' })).toContain('读不到')
     expect(liveBlock(budgetPlan, null)).toContain('读不到')
     expect(liveBlock(campaignPlan, null)).toContain('读不到')
     expect(liveBlock(resumePlan, null)).toContain('读不到')
   })
   it('resume plan: still PAUSED with the same budget → no block; status moved → blocked', () => {
-    expect(liveBlock(resumePlan, { dailyBudgetCents: 5000, status: 'PAUSED' })).toBeNull()
-    expect(liveBlock(resumePlan, { dailyBudgetCents: 5000, status: 'ACTIVE' })).toContain('状态被动过')
-    expect(liveBlock(resumePlan, { dailyBudgetCents: 5000, status: 'ARCHIVED' })).toContain('状态被动过')
-    expect(liveBlock(resumePlan, { dailyBudgetCents: 5000, status: null })).toContain('状态被动过')
+    expect(liveBlock(resumePlan, { lifetimeBudgetCents: null, dailyBudgetCents: 5000, status: 'PAUSED' })).toBeNull()
+    expect(liveBlock(resumePlan, { lifetimeBudgetCents: null, dailyBudgetCents: 5000, status: 'ACTIVE' })).toContain('状态被动过')
+    expect(liveBlock(resumePlan, { lifetimeBudgetCents: null, dailyBudgetCents: 5000, status: 'ARCHIVED' })).toContain('状态被动过')
+    expect(liveBlock(resumePlan, { lifetimeBudgetCents: null, dailyBudgetCents: 5000, status: null })).toContain('状态被动过')
   })
   it('resume plan: budget raised (or lowered, or now unreadable) while paused → blocked', () => {
-    expect(liveBlock(resumePlan, { dailyBudgetCents: 8000, status: 'PAUSED' })).toContain('日预算被动过')
-    expect(liveBlock(resumePlan, { dailyBudgetCents: 4000, status: 'PAUSED' })).toContain('日预算被动过')
-    expect(liveBlock(resumePlan, { dailyBudgetCents: null, status: 'PAUSED' })).toContain('日预算被动过')
+    expect(liveBlock(resumePlan, { lifetimeBudgetCents: null, dailyBudgetCents: 8000, status: 'PAUSED' })).toContain('日预算被动过')
+    expect(liveBlock(resumePlan, { lifetimeBudgetCents: null, dailyBudgetCents: 4000, status: 'PAUSED' })).toContain('日预算被动过')
+    expect(liveBlock(resumePlan, { lifetimeBudgetCents: null, dailyBudgetCents: null, status: 'PAUSED' })).toContain('日预算被动过')
   })
   it('resume plan with no ad set budget (budget on the campaign): still none → no block; one added → blocked', () => {
-    expect(liveBlock(resumeCboPlan, { dailyBudgetCents: null, status: 'PAUSED' })).toBeNull()
-    expect(liveBlock(resumeCboPlan, { dailyBudgetCents: 3000, status: 'PAUSED' })).toContain('日预算被动过')
+    expect(liveBlock(resumeCboPlan, { lifetimeBudgetCents: null, dailyBudgetCents: null, status: 'PAUSED' })).toBeNull()
+    expect(liveBlock(resumeCboPlan, { lifetimeBudgetCents: null, dailyBudgetCents: 3000, status: 'PAUSED' })).toContain('日预算被动过')
+  })
+  it('resume plan: ad set spends from a lifetime budget → blocked (its change during the pause cannot be checked)', () => {
+    expect(liveBlock(resumeCboPlan, { lifetimeBudgetCents: 50000, dailyBudgetCents: null, status: 'PAUSED' })).toContain('总预算')
   })
   it('resume plan never checked against the budget at pause → blocked', () => {
-    expect(liveBlock({ ...resumePlan, budgetAtPause: 'unchecked' }, { dailyBudgetCents: 5000, status: 'PAUSED' })).toContain('没有核对')
+    expect(liveBlock({ ...resumePlan, budgetAtPause: 'unchecked' }, { lifetimeBudgetCents: null, dailyBudgetCents: 5000, status: 'PAUSED' })).toContain('没有核对')
   })
 })
 

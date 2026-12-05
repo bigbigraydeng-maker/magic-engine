@@ -45,7 +45,7 @@ const now = new Date('2026-12-06T01:00:00Z')
 
 function io(over: Partial<UndoIo> = {}): UndoIo & { live: ReturnType<typeof vi.fn>; cap: ReturnType<typeof vi.fn> } {
   return {
-    live: vi.fn(async () => ({ dailyBudgetCents: 800, status: 'ACTIVE' })),
+    live: vi.fn(async () => ({ lifetimeBudgetCents: null, dailyBudgetCents: 800, status: 'ACTIVE' })),
     cap: vi.fn(async () => null),
     now: () => now,
     ...over,
@@ -136,7 +136,7 @@ describe('requestUndo', () => {
   })
 
   it('someone changed the budget after the AI cut → 409, no policy write, no card', async () => {
-    const i = io({ live: vi.fn(async () => ({ dailyBudgetCents: 900, status: 'ACTIVE' })) })
+    const i = io({ live: vi.fn(async () => ({ lifetimeBudgetCents: null, dailyBudgetCents: 900, status: 'ACTIVE' })) })
     const r = await run(i)
     expect(r.status).toBe(409)
     expect(r.reason).toContain('预算被动过')
@@ -157,7 +157,7 @@ describe('requestUndo', () => {
   })
 
   it('live block is checked before the cap is even read', async () => {
-    const i = io({ live: vi.fn(async () => ({ dailyBudgetCents: 1, status: 'ACTIVE' })) })
+    const i = io({ live: vi.fn(async () => ({ lifetimeBudgetCents: null, dailyBudgetCents: 1, status: 'ACTIVE' })) })
     await run(i)
     expect(i.cap).not.toHaveBeenCalled()
   })
@@ -253,7 +253,7 @@ describe('decideUndo', () => {
   })
 
   it('PM approves but the budget was changed since the card → 409 and no execution', async () => {
-    const i = io({ live: vi.fn(async () => ({ dailyBudgetCents: 950, status: 'ACTIVE' })) })
+    const i = io({ live: vi.fn(async () => ({ lifetimeBudgetCents: null, dailyBudgetCents: 950, status: 'ACTIVE' })) })
     expect(await approve('pm@example.com', i)).toMatchObject({ status: 409, reason: expect.stringContaining('预算被动过') })
     expect(m.approveAndRun).not.toHaveBeenCalled()
   })
@@ -321,6 +321,13 @@ describe('releaseUndoHoldByPm', () => {
     m.releaseUndoHold.mockResolvedValue('released')
     expect(await release('PM@example.com', key)).toMatchObject({ status: 200, wroteMeta: false })
     expect(m.releaseUndoHold).toHaveBeenCalledWith(sb, { clientId: 'c1', actionKey: key, by: 'pm@example.com' })
+  })
+
+  it('released but the client is on observe → 200 and says it still needs approval (does not claim auto)', async () => {
+    m.releaseUndoHold.mockResolvedValue('released_still_manual')
+    const r = await release('pm@example.com', 'ads.cut_unit_budget')
+    expect(r.status).toBe(200)
+    expect(JSON.stringify(r)).toContain('仍然要人批')
   })
 
   it('nothing to release (no mark / wrong mode) → 409', async () => {

@@ -154,7 +154,7 @@ describe('releaseUndoHold', () => {
   it('released while the client is now on observe (or has no config) → mark removed but mode stays require_approval (not the stale prior_mode)', async () => {
     for (const mode of ['observe', null]) {
       const { sb, ops } = fakeDb({ single: [heldRow(), autonomy(mode), ok({ id: 'p1' })] })
-      expect(await releaseUndoHold(sb, { clientId: 'c1', actionKey: 'ads.cut_unit_budget', by: 'pm@x.com' })).toBe('released')
+      expect(await releaseUndoHold(sb, { clientId: 'c1', actionKey: 'ads.cut_unit_budget', by: 'pm@x.com' })).toBe('released_still_manual')
       expect(opsOf(ops, 'update')[0].args[0]).toEqual({ mode: 'require_approval', metadata: {}, updated_by: 'undo-release:pm@x.com' })
     }
   })
@@ -174,10 +174,35 @@ describe('releaseHoldOfFailedUndo', () => {
   const held = (undoRunId: string) =>
     ok({ id: 'p1', action_key: 'ads.cut_unit_budget', mode: 'require_approval', metadata: { undo_hold: { ...mark, undo_run_id: undoRunId } } })
 
-  it('the hold this undo put on → lifted, mode follows the client autonomy, tagged with the undo id', async () => {
-    const { sb, ops } = fakeDb({ single: [held('undo-1'), ok({ autonomy_mode: 'bounded_auto' }), ok({ id: 'p1' })] })
+  it('the hold this undo put on, no other undo since → lifted, mode follows the client autonomy, tagged with the undo id', async () => {
+    const others = ok([
+      { id: 'undo-1', status: 'running', finished_at: null }, // itself
+      { id: 'undo-0', status: 'succeeded', finished_at: '2026-12-05T00:00:00.000Z' }, // finished before this hold
+    ])
+    const { sb, ops } = fakeDb({ single: [held('undo-1'), ok({ autonomy_mode: 'bounded_auto' }), ok({ id: 'p1' })], list: [others] })
     expect(await releaseHoldOfFailedUndo(sb, { clientId: 'c1', actionKey: 'ads.cut_unit_budget', undoRunId: 'undo-1' })).toBe('released')
     expect(opsOf(ops, 'update')[0].args[0]).toEqual({ mode: 'auto_approve', metadata: {}, updated_by: 'undo-failed:undo-1' })
+  })
+
+  it('🔴 another undo succeeded after this hold (it found the row already held) → hold stays', async () => {
+    const others = ok([{ id: 'undo-2', status: 'succeeded', finished_at: '2026-12-06T02:00:00.000Z' }])
+    const { sb, ops } = fakeDb({ single: [held('undo-1')], list: [others] })
+    expect(await releaseHoldOfFailedUndo(sb, { clientId: 'c1', actionKey: 'ads.cut_unit_budget', undoRunId: 'undo-1' })).toBe('not_held')
+    expect(opsOf(ops, 'update')).toHaveLength(0)
+  })
+
+  it('another undo still waiting or running → hold stays', async () => {
+    for (const status of ['pending_approval', 'authorized', 'queued', 'running']) {
+      const { sb, ops } = fakeDb({ single: [held('undo-1')], list: [ok([{ id: 'undo-2', status, finished_at: null }])] })
+      expect(await releaseHoldOfFailedUndo(sb, { clientId: 'c1', actionKey: 'ads.cut_unit_budget', undoRunId: 'undo-1' })).toBe('not_held')
+      expect(opsOf(ops, 'update')).toHaveLength(0)
+    }
+  })
+
+  it('reading other undos fails → throws, hold not touched', async () => {
+    const { sb, ops } = fakeDb({ single: [held('undo-1')], list: [{ data: null, error: { message: 'runs down' } }] })
+    await expect(releaseHoldOfFailedUndo(sb, { clientId: 'c1', actionKey: 'ads.cut_unit_budget', undoRunId: 'undo-1' })).rejects.toThrow('runs down')
+    expect(opsOf(ops, 'update')).toHaveLength(0)
   })
 
   it('a hold put on by a different undo → not touched', async () => {

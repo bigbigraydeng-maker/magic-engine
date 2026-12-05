@@ -188,7 +188,9 @@ export async function releaseUndoHoldByPm(
   if (!email || !isSpendApproverEmail(email)) return stop(403, '恢复自动处理只有 PM 本人能点。')
   if (!isUndoableKey(args.actionKey)) return stop(400, '这类动作没有撤回后的限制可恢复。')
   const outcome = await releaseUndoHold(sb, { clientId: args.clientId, actionKey: args.actionKey, by: email })
-  return outcome === 'released'
-    ? stop(200, '已恢复：这类动作对这个客户重新按原来的规则自动处理。')
-    : stop(409, '这类动作现在没有撤回后的限制，不用恢复。')
+  if (outcome === 'released') return stop(200, '已恢复：这类动作对这个客户重新自动处理。')
+  if (outcome === 'released_still_manual') {
+    return stop(200, '撤回后的限制已去掉；这个客户现在是「只观察」档（或这类本来就要人批），所以这类动作仍然要人批。')
+  }
+  return stop(409, '这类动作现在没有撤回后的限制，不用恢复。')
 }
