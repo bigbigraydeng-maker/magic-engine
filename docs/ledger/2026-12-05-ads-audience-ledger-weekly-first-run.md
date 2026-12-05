@@ -8,7 +8,7 @@ source: doc:docs/specs/2026-12-05-ads-audience-ledger-v1.md
 verify_by: 2026-12-07
 verify_how: 查 cron_run_logs 里 job_name=ads-audience-weekly-proposal 在 2026-12-07 新西兰 08:30 之后有一条；CTS 那一行 ok=true、dry_run=false、delivery=sent，且 PM 的 Telegram 收到「【找人 · 每周提议】」一条、最后一句是「以上是提议，开投要你点头。」= 成。记录写 no_clients = 服务器没填 ADS_AUDIENCE_LEDGER_CLIENT_IDS；没有记录 = 没上线或 Inngest 没 Sync；delivery=no_chat_ids 或 telegram_unconfigured = 对话编号或机器人没配——这几种都判不成，交 PM。
 done_on: 2026-12-05
-done_ref: commit:PENDING
+done_ref: commit:40e488812
 ---
 只读台账页 /dashboard/clients/[id]/ads-health/audience-ledger + 每周一 08:30 Telegram 提议；不建 / 改 / 删任何名单，不改广告和预算。
 本机当场试跑用 CTS 真实数据（只读取数）跑过台账、断点、拼消息；线上整条链路要等上线后第一次运行才算验过。
