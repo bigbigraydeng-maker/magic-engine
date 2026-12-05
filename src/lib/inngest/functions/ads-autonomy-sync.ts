@@ -97,7 +97,7 @@ async function readConfig(sb: SupabaseClient, clientId: string): Promise<ConfigS
  * 读最近回执，算出每个 action_key 的「已同步到哪个 source_updated_at」。
  *
  * 返回**普通对象**（不是 Map）—— step 返回值必须可 JSON 序列化。
- * `sync_failed:` 前缀的行不算「已同步」，否则一次失败会把该键永久锁死。
+ * `sync_failed:` 前缀的行、因撤回限制跳过的行不算「已同步」，否则会把该键永久锁死。
  */
 async function readLastSynced(sb: SupabaseClient, clientId: string): Promise<Record<string, LastSyncedReceipt>> {
   const { data, error } = await sb
@@ -113,6 +113,8 @@ async function readLastSynced(sb: SupabaseClient, clientId: string): Promise<Rec
     if (key === null || key in record) continue
     const skipped = typeof row.skipped_reason === 'string' ? row.skipped_reason : null
     if (skipped !== null && skipped.startsWith('sync_failed:')) continue
+    // 因撤回限制跳过的不算「已同步」：限制解除后同一版设置还要能再同步一次。
+    if (skipped === LOCKED_BY_UNDO_HOLD) continue
     record[key] = {
       sourceUpdatedAt: String(row.source_updated_at),
       toMode: typeof row.to_mode === 'string' ? row.to_mode : null,
@@ -160,8 +162,9 @@ async function applyOne(
   const fromMode = typeof current?.mode === 'string' ? current.mode : null
 
   // 🔴 撤回之后这一类动作被改成了要人批（PM 回「恢复」才放开）。
-  //    设置面板一改就把它改回自动 = 撤回白撤。跟 deny 一样跳过，只记回执。
-  if (fromMode === 'require_approval' && undoHoldOf(current?.metadata) !== null) {
+  //    设置面板一改就把它改回自动 = 撤回白撤。只在「要改成自动」时跳过、记回执；
+  //    改成要人批照常走（SQL 函数只改 mode，撤回标记留着，PM 恢复时按那时的档位重算）。
+  if (item.mode === 'auto_approve' && fromMode === 'require_approval' && undoHoldOf(current?.metadata) !== null) {
     await writeReceipt(sb, clientId, sourceUpdatedAt, item, fromMode, LOCKED_BY_UNDO_HOLD)
     return { key: item.key, from_mode: fromMode, to_mode: item.mode, outcome: LOCKED_BY_UNDO_HOLD }
   }

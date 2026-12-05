@@ -64,7 +64,9 @@ export function undoViewOf(run: RawRunRow, steps: readonly RawStepRow[], undos: 
       requestedAt: pending.created_at,
     }
   }
-  const running = mine.find(u => u.status !== 'pending_approval' && LIVE_UNDO_STATUSES.some(s => s === u.status))
+  // 等批但还没挂上审批单号的（刚建、还在写审批记录）也算在路上：不再给「申请撤回」。
+  if (mine.some(u => u.status === 'pending_approval')) return { state: 'blocked', reason: '撤回正在等批，刷新再看', lastTry: null }
+  const running = mine.find(u => LIVE_UNDO_STATUSES.some(s => s === u.status))
   if (running) return { state: 'blocked', reason: '撤回正在执行，刷新再看', lastTry: null }
   if (!planned.ok) return { state: 'blocked', reason: planned.reason, lastTry: lastFailure(mine) }
   return { state: 'available', line: undoPlanLine(planned.plan) }

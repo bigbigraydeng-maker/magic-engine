@@ -277,6 +277,8 @@ describe('🔴 批准人来源：approveRun / approveAndRun 的生产调用点�
     'src/lib/action-submission/pause-ad-set.ts': /approveAndRun\(deps, pending\.run\.id, email, \{ expectedDecisionId: decisionId \}\)/,
     'src/lib/kernel-approval/service.ts': /approveRun\(deps, run\.id, actorEmail,/,
     'src/lib/kernel/runner.ts': /approveRun\(deps, runId, approvedByUser, options\)/,
+    // 12-06 撤回自动处理：email 只来自登录会话（emailOf(access)），批准前还要 isSpendApproverEmail。
+    'src/lib/action-submission/undo-auto-action.ts': /approveAndRun\(kernel, pending\.id, email, \{ expectedDecisionId: args\.expectedDecisionId \}\)/,
   }
 
   it('仓库里调 approveRun / approveAndRun 的生产文件恰好是登记过的这几个，且实参形状没变', async () => {

@@ -13,6 +13,8 @@
  *   readback     —— 回读平台，确认真的恢复成改前的样子。
  *
  * 撤回失败要回滚撤回本身时：只在平台上现在正是我们刚恢复成的样子时，才改回源动作改成的样子。
+ * 撤回没写成平台（apply 拒绝 / 出错）时：平台上确实不是恢复后的样子，才解除本次撤回加的「要人批」——
+ * 撤回没发生，就不该留一个「撤回之后」的限制（复审 2026-12-06）。读不到平台就留着（往严里算）。
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -28,7 +30,7 @@ import { setCampaignDailyBudget } from '@/lib/meta/campaign-writes'
 import { loadUndoSource } from '@/lib/ads-strategy/auto-actions/undo-source'
 import { inputMatchesPlan, liveBlock, planUndo, type UndoPlan } from '@/lib/ads-strategy/auto-actions/undo-plan'
 import { readUndoLive as readLive, undoCapBlock } from '@/lib/ads-strategy/auto-actions/undo-live'
-import { applyUndoHold } from '@/lib/ads-strategy/auto-actions/undo-hold'
+import { applyUndoHold, releaseHoldOfFailedUndo } from '@/lib/ads-strategy/auto-actions/undo-hold'
 import { createCutUnitBudgetCapability } from './cut-unit-budget'
 import { createCutCampaignBudgetCapability } from './cut-campaign-budget'
 import { createPauseUnitCapability } from './pause-unit'
@@ -55,7 +57,7 @@ async function loadPlan(sb: SupabaseClient, step: CapabilityStepContext): Promis
   const source = await loadUndoSource(sb, step.ctx.clientId, sourceRunId(step), step.ctx.runId)
     .catch((error: unknown) => { throw new RetryableCapabilityError(error instanceof Error ? error.message : String(error)) })
   if (!source) throw new KernelError('INVALID_INPUT', '找不到要撤回的那条记录，或者它不属于这个客户')
-  const result = planUndo(source.run, source.steps, source.liveUndoCount)
+  const result = planUndo(source.run, source.steps, source.liveUndoCount, source.pausedBudget)
   if (!result.ok) throw new KernelError('INVALID_INPUT', result.reason)
   if (!inputMatchesPlan(step.runInput, result.plan)) {
     throw new KernelError('INVALID_INPUT', '这次要撤回的内容跟那条记录对不上（可能卡出得太早），没有撤')
@@ -136,7 +138,11 @@ function planFromOutput(step: CapabilityStepContext): UndoPlan {
   if (!entityId || !account) throw new KernelError('INVALID_INPUT', 'input 里没有对象编号或广告账户')
   const base = { sourceRunId: sourceRunId(step), entityId, adAccountId: account }
   if (input.restore_status === 'ACTIVE' && adset) {
-    return { ...base, kind: 'resume', sourceKey: 'ads.pause_unit', level: 'adset', expectedNowStatus: 'PAUSED', restoreStatus: 'ACTIVE' }
+    const atPause = typeof input.expected_now_cents === 'number' ? input.expected_now_cents : null
+    return {
+      ...base, kind: 'resume', sourceKey: 'ads.pause_unit', level: 'adset',
+      expectedNowStatus: 'PAUSED', restoreStatus: 'ACTIVE', budgetAtPause: { cents: atPause },
+    }
   }
   const expected = input.expected_now_cents
   const restore = input.restore_cents
@@ -146,19 +152,41 @@ function planFromOutput(step: CapabilityStepContext): UndoPlan {
     : { ...base, kind: 'budget', sourceKey: 'ads.cut_unit_budget', level: 'adset', expectedNowCents: expected, restoreCents: restore }
 }
 
-/** 撤回本身失败要回滚：平台上正是我们刚恢复成的样子，才改回源动作改成的样子；否则不覆盖。 */
-async function rollback(
+function isRestored(plan: UndoPlan, live: { dailyBudgetCents: number | null; status: string | null } | null): boolean {
+  return plan.kind === 'budget' ? live?.dailyBudgetCents === plan.restoreCents : live?.status === plan.restoreStatus
+}
+
+/** 撤回没写成：平台上读得到、且不是恢复后的样子，才解除本次撤回加的限制。 */
+async function releaseIfNotWritten(
+  sb: SupabaseClient,
   step: CapabilityStepContext,
   outputs: Readonly<Record<string, Record<string, unknown>>>,
 ): Promise<OutwardRollbackResult> {
-  if (outputs.apply?.applied !== true) {
-    return { ok: true, rollbackKind: 'noop', detail: { reason: 'apply 没有写平台，不需撤' } }
+  const hold = outputs.hold
+  if (hold?.hold !== 'held' || typeof hold.source_key !== 'string') {
+    return { ok: true, rollbackKind: 'noop', detail: { reason: 'apply 没有写平台，也没有加限制，不需撤' } }
   }
+  const plan = planFromOutput(step)
+  const token = await requireMetaToken(step.ctx.clientId).catch(() => null)
+  const live = token ? await readLive(plan, token).catch(() => null) : null
+  if (!live || isRestored(plan, live)) {
+    return { ok: true, rollbackKind: 'noop', detail: { reason: '读不准平台现在的样子，限制先留着，等 PM 点恢复', hold_released: false } }
+  }
+  const released = await releaseHoldOfFailedUndo(sb, { clientId: step.ctx.clientId, actionKey: hold.source_key, undoRunId: step.ctx.runId })
+  return { ok: true, rollbackKind: 'noop', detail: { reason: 'apply 没有写平台；本次撤回加的限制已解除', hold_released: released === 'released' } }
+}
+
+/** 撤回本身失败要回滚：平台上正是我们刚恢复成的样子，才改回源动作改成的样子；否则不覆盖。 */
+async function rollback(
+  sb: SupabaseClient,
+  step: CapabilityStepContext,
+  outputs: Readonly<Record<string, Record<string, unknown>>>,
+): Promise<OutwardRollbackResult> {
+  if (outputs.apply?.applied !== true) return releaseIfNotWritten(sb, step, outputs)
   const plan = planFromOutput(step)
   const token = await requireMetaToken(step.ctx.clientId)
   const live = await readLive(plan, token)
-  const restored = plan.kind === 'budget' ? live?.dailyBudgetCents === plan.restoreCents : live?.status === plan.restoreStatus
-  if (!restored) {
+  if (!isRestored(plan, live)) {
     return {
       ok: false,
       rollbackKind: 'provider_native',
@@ -186,6 +214,6 @@ export function createUndoAutoActionCapability(sb: SupabaseClient): CapabilityIm
       apply: (step) => apply(sb, step),
       readback: (step) => readback(sb, step),
     },
-    rollback,
+    rollback: (step, outputs) => rollback(sb, step, outputs),
   }
 }
