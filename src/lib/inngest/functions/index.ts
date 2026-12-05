@@ -68,6 +68,7 @@ import { socialWeeklyDraft } from './cloud-social-weekly-draft'
 import { reelScheduledGoPublic } from './cloud-reel-scheduled-go-public'
 import { socialAccountAudit } from './cloud-social-account-audit'
 import { socialReadbackWeekly } from './cloud-social-readback-weekly'
+import { socialLineSelftest } from './social-line-selftest'
 
 export const cloudFunctions = [
   promoPlanDailyWatch,
@@ -160,6 +161,8 @@ export const cloudFunctions = [
   reelScheduledGoPublic,
   socialAccountAudit,
   socialReadbackWeekly,
+  // 社媒线六站自测 + 四平台体检（每天新西兰 07:25，只读库、推一行给 ME 自己人）
+  socialLineSelftest,
 ]
 
 /** 命名空间自检：所有注册函数 id 必须以 cloud- 开头（契约测试 + 运行期双保险）。 */
