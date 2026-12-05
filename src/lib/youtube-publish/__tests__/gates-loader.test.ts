@@ -1,6 +1,7 @@
 /**
- * The pre-upload gate check: same builders and facts as the full check, minus the two gates that need the copy on
- * YouTube. It must never let through what the full check would block — it only stops earlier, before an upload.
+ * The pre-upload gate check: same builders and facts as the full check, before any copy exists on YouTube. The five
+ * work-order gates answer as the full check does; the long-video link (only possible on an uploaded copy) is always
+ * missing, so a click never uploads a film that could not go public. Only the thumbnail is left to the full check.
  */
 import { describe, expect, it, vi } from 'vitest'
 import { PUBLISH_GATE_IDS } from '../gates'
@@ -40,10 +41,12 @@ function order(over: { caption?: string; shots?: unknown; music?: string } = {})
   }
 }
 
-function deps(row: GateOrderRow | null, recentMusicId: string | null = null) {
+const LINKED = { url: 'https://www.youtube.com/watch?v=long1', recordedBy: 'editor@example.com', recordedAt: '2026-12-05T09:00:00.000Z' }
+
+function deps(row: GateOrderRow | null, recentMusicId: string | null = null, linked = false) {
   const back: VideoReadback = { videoId: 'yt1', channelId: 'UC_x', title: TITLE, privacyStatus: 'private', publishAt: null, thumbnailUrl: 'https://i.ytimg.com/vi/yt1/hq.jpg', rawStatus: {} }
   const readBack = vi.fn(async (): Promise<VideoReadback | null> => back)
-  const getLongVideo = vi.fn(async () => null)
+  const getLongVideo = vi.fn(async () => (linked ? LINKED : null))
   const d: GateLoaderDeps = {
     getOrderRow: async () => row,
     getDomain: async () => 'example.com',
@@ -56,19 +59,28 @@ function deps(row: GateOrderRow | null, recentMusicId: string | null = null) {
 }
 
 describe('loadPreUploadGates', () => {
-  it('checks only the five gates that need no uploaded copy, and never reads YouTube or the long-video record', async () => {
-    const { d, readBack, getLongVideo } = deps(order())
+  it('checks every gate except the thumbnail, never reads YouTube or the long-video record, and the long video is missing', async () => {
+    const { d, readBack, getLongVideo } = deps(order(), null, true)
     const gates = await loadPreUploadGates('c1', 'w1', TITLE, d)
     expect(gates.map((g) => g.id)).toEqual([...PRE_UPLOAD_GATE_IDS])
-    expect(gates.every((g) => g.status === 'pass' && g.evidence)).toBe(true)
-    expect(PUBLISH_GATE_IDS.filter((id) => !PRE_UPLOAD_GATE_IDS.includes(id))).toEqual(['thumbnail_9x16_verified', 'linked_long_video_saved'])
+    expect(gates.filter((g) => g.id !== 'linked_long_video_saved').every((g) => g.status === 'pass' && g.evidence)).toBe(true)
+    expect(gates.find((g) => g.id === 'linked_long_video_saved')?.status).toBe('unknown')
+    expect(PUBLISH_GATE_IDS.filter((id) => !PRE_UPLOAD_GATE_IDS.includes(id))).toEqual(['thumbnail_9x16_verified'])
     expect(readBack).not.toHaveBeenCalled()
     expect(getLongVideo).not.toHaveBeenCalled()
   })
 
   it('an unreadable work order makes every checked gate unknown (so nothing is uploaded)', async () => {
     const { d } = deps(null)
-    expect((await loadPreUploadGates('c1', 'w1', TITLE, d)).map((g) => g.status)).toEqual(Array(5).fill('unknown'))
+    expect((await loadPreUploadGates('c1', 'w1', TITLE, d)).map((g) => g.status)).toEqual(Array(6).fill('unknown'))
+  })
+
+  it('a film whose uploaded copy has its long video recorded passes that gate in the full check, never before upload', async () => {
+    const { d } = deps(order(), null, true)
+    const full = await loadGateResults('c1', { videoId: 'yt1', channelId: 'UC_x', workOrderId: 'w1', thumbnailUrl: null, gates: [] }, 'tok', d)
+    expect(full.find((g) => g.id === 'linked_long_video_saved')?.status).toBe('pass')
+    const pre = await loadPreUploadGates('c1', 'w1', TITLE, d)
+    expect(pre.find((g) => g.id === 'linked_long_video_saved')?.status).toBe('unknown')
   })
 
   it.each([
@@ -77,10 +89,11 @@ describe('loadPreUploadGates', () => {
     ['no shot review', order({ shots: [] }), null],
     ['music used on YouTube this week', order(), 'music/track_a.mp3'],
     ['title words not in the footage', order({ shots: [{ t_start: 0, t_end: 3, shown: 'Mountain lake', text_seen: 'LAKE' }] }), null],
-  ] as const)('%s: each checked gate has the same status as in the full check after upload', async (_label, row, recent) => {
+  ] as const)('%s: each work-order gate has the same status as in the full check after upload', async (_label, row, recent) => {
     const { d } = deps(row, recent)
+    const workOrderGate = (id: string) => id !== 'linked_long_video_saved' && PRE_UPLOAD_GATE_IDS.some((g) => g === id)
     const pre = await loadPreUploadGates('c1', 'w1', TITLE, d)
     const full = await loadGateResults('c1', { videoId: 'yt1', channelId: 'UC_x', workOrderId: 'w1', thumbnailUrl: null, gates: [] }, 'tok', d)
-    expect(pre.map((g) => [g.id, g.status])).toEqual(full.filter((g) => PRE_UPLOAD_GATE_IDS.includes(g.id)).map((g) => [g.id, g.status]))
+    expect(pre.filter((g) => workOrderGate(g.id)).map((g) => [g.id, g.status])).toEqual(full.filter((g) => workOrderGate(g.id)).map((g) => [g.id, g.status]))
   })
 })

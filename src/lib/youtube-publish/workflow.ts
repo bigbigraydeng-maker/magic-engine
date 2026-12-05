@@ -19,7 +19,7 @@ import {
   readBackVideo,
   uploadStagingVideo,
 } from './client'
-import { publishStagedVideo, type PublishReceipt } from './publish'
+import { AUTHORIZATION_TTL_MS, publishStagedVideo, type PublishReceipt } from './publish'
 import type { ApprovedWorkOrder, ReceiptRow, StagedVideo } from './store'
 import type { GateWithNote } from './gate-evidence'
 
@@ -216,6 +216,8 @@ export interface GoPublicDeps {
    * request id and claim time, is there — the event alone is never trusted.
    */
   verifyClick: (ev: GoPublicEventData) => Promise<boolean>
+  /** A click older than the one-time grant's life is refused before anything is read or uploaded. */
+  now: () => Date
   getChannelId: (clientId: string) => Promise<string | null>
   findStaged: (clientId: string, workOrderId: string) => Promise<StagedVideo | null>
   /**
@@ -234,10 +236,10 @@ const notPassing = (gates: GateWithNote[]) => gates
   .map((g) => ({ id: g.id, reason: g.status === 'pass' ? 'pass without evidence' : g.status }))
 
 /**
- * One confirmed click -> verified against the Facebook record -> reuse the private upload of this film, or check
- * the work-order gates and only then make it -> one-time grant bound to that video and dated at the click ->
- * public step in execute mode. Never uploads twice: an existing staged video is reused, and staging itself
- * refuses when an earlier attempt is unresolved.
+ * One confirmed click -> verified against the Facebook record -> still within the grant's life -> reuse the private
+ * upload of this film, or check the gates that need no copy (the long-video link always fails there) and only then
+ * make it -> one-time grant bound to that video and dated at the click -> public step in execute mode. Never uploads
+ * twice: an existing staged video is reused, and staging itself refuses when an earlier attempt is unresolved.
  */
 export async function runGoPublic(ev: GoPublicEventData, deps: GoPublicDeps): Promise<ReceiptRow> {
   const stopped = async (r: Partial<ReceiptRow> & Pick<ReceiptRow, 'status' | 'reason' | 'channelId'>) => {
@@ -251,6 +253,10 @@ export async function runGoPublic(ev: GoPublicEventData, deps: GoPublicDeps): Pr
   let staged: StagedVideo | null
   try {
     if (!(await deps.verifyClick(ev))) return await stopped({ status: 'blocked', reason: 'click_not_found', channelId: 'unknown' })
+    const age = deps.now().getTime() - Date.parse(ev.clickedAt)
+    if (!(age >= 0 && age <= AUTHORIZATION_TTL_MS)) {
+      return await stopped({ status: 'blocked', reason: 'click_expired', channelId: 'unknown', detail: { clickedAt: ev.clickedAt, ageMs: Number.isFinite(age) ? age : null } })
+    }
     staged = await deps.findStaged(ev.clientId, ev.workOrderId)
     if (!staged) {
       const pre = await deps.preUploadGates(ev.clientId, ev.workOrderId)

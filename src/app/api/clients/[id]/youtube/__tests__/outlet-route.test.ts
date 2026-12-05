@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ requireGlobalAdmin: vi.fn(), readYouTubeOutlet: vi.fn() }))
+const mocks = vi.hoisted(() => ({ requireGlobalAdmin: vi.fn(), readYouTubeOutlet: vi.fn(), longVideoRecordReady: vi.fn(() => false) }))
 vi.mock('@/lib/auth/require-admin', () => ({ requireGlobalAdmin: mocks.requireGlobalAdmin }))
 vi.mock('@/lib/youtube-publish/outlet', () => ({ readYouTubeOutlet: mocks.readYouTubeOutlet }))
+vi.mock('@/lib/youtube-publish/gates-loader', () => ({ longVideoRecordReady: mocks.longVideoRecordReady }))
 
 import { GET } from '../outlet/route'
 
@@ -27,13 +28,19 @@ describe('GET youtube/outlet', () => {
     expect(mocks.readYouTubeOutlet).not.toHaveBeenCalled()
   })
 
-  it.each([true, false])('answers only connected=%s, never the channel id', async (connected) => {
+  it.each([true, false])('answers only connected=%s and whether the long video is recorded, never the channel id', async (connected) => {
     mocks.readYouTubeOutlet.mockResolvedValue({ connected, channelId: CH })
     const res = await get()
     const text = await res.text()
-    expect(JSON.parse(text)).toEqual({ connected })
+    expect(JSON.parse(text)).toEqual({ connected, long_video_record_ready: false })
     expect(text).not.toContain(CH)
     expect(mocks.readYouTubeOutlet).toHaveBeenCalledWith(CLIENT)
+  })
+
+  it('passes on whether the long-video link is recorded', async () => {
+    mocks.readYouTubeOutlet.mockResolvedValue({ connected: true, channelId: CH })
+    mocks.longVideoRecordReady.mockReturnValueOnce(true)
+    expect(await (await get()).json()).toEqual({ connected: true, long_video_record_ready: true })
   })
 
   it('502 when the configuration cannot be read (the card then keeps its old wording)', async () => {

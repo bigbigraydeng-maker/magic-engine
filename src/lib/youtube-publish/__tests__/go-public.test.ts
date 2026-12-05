@@ -120,6 +120,7 @@ function goDeps(over: Partial<GoPublicDeps> = {}) {
   const saved: ReceiptRow[] = []
   const deps = {
     verifyClick: vi.fn(async () => true),
+    now: () => new Date('2026-12-06T01:05:00.000Z'),
     getChannelId: vi.fn(async (): Promise<string | null> => CHANNEL),
     preUploadGates: vi.fn(async (): Promise<GateWithNote[] | null> => preUploadPass),
     findStaged: vi.fn(async (): Promise<StagedVideo | null> => ({ videoId: 'v9', channelId: CHANNEL, workOrderId: 'w1', thumbnailUrl: null, gates: [] })),
@@ -149,6 +150,24 @@ describe('runGoPublic', () => {
     expect(r).toMatchObject({ stage: 'public_step', status: 'blocked', reason: 'click_not_found', noPublish: true, workOrderId: 'w1' })
     expect(saved).toHaveLength(1)
     for (const fn of [deps.findStaged, deps.preUploadGates, deps.stage, deps.grant, deps.publicStep]) expect(fn).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['31 minutes after the click', '2026-12-06T01:31:00.000Z', click.clickedAt],
+    ['a click time in the future', '2026-12-06T00:59:00.000Z', click.clickedAt],
+    ['a click time that is not a time', '2026-12-06T01:05:00.000Z', 'not-a-time'],
+  ])('%s -> blocked click_expired before anything is read, uploaded or granted', async (_label, now, clickedAt) => {
+    const { deps, saved } = goDeps({ now: () => new Date(now) })
+    const r = await runGoPublic({ ...click, clickedAt }, deps)
+    expect(r).toMatchObject({ stage: 'public_step', status: 'blocked', reason: 'click_expired', noPublish: true, workOrderId: 'w1' })
+    expect(saved).toHaveLength(1)
+    for (const fn of [deps.findStaged, deps.preUploadGates, deps.stage, deps.grant, deps.publicStep]) expect(fn).not.toHaveBeenCalled()
+  })
+
+  it('exactly 30 minutes after the click is still in time', async () => {
+    const { deps } = goDeps({ now: () => new Date('2026-12-06T01:30:00.000Z') })
+    await runGoPublic(click, deps)
+    expect(deps.publicStep).toHaveBeenCalledTimes(1)
   })
 
   it('the click check itself failing -> failed receipt, nothing uploaded or granted', async () => {
@@ -304,6 +323,7 @@ function realChain(fetchImpl: typeof fetch, longVideo: GateLoaderDeps['getLongVi
   }
   const deps: GoPublicDeps = {
     verifyClick: async () => true,
+    now: () => new Date(),
     getChannelId: async () => CHANNEL,
     preUploadGates: async (c, w) => {
       const order = reviewedOrderForUpload(ORDER, process.env.NEXT_PUBLIC_SUPABASE_URL)
@@ -333,14 +353,30 @@ function realChain(fetchImpl: typeof fetch, longVideo: GateLoaderDeps['getLongVi
 const recorded = async () => ({ url: 'https://www.youtube.com/watch?v=long1', recordedBy: 'pm@example.com', recordedAt: new Date().toISOString() })
 const nowClick = (nonce: string): GoPublicEventData => ({ ...click, nonce, clickedAt: new Date().toISOString() })
 
+/** The admin tool's private upload made before the click (the only way a long video can be linked in time). */
+const preStage = (deps: GoPublicDeps) => deps.stage({ requestId: '99999999-9999-4999-8999-999999999999', clientId: 'c1', workOrderId: 'w1' })
+
 describe('confirmed click -> YouTube, real workflow code over a fake network', () => {
-  it('uploads once privately with the on-screen title, proves all seven gates, goes public, reads back public', async () => {
+  it('no private copy yet: stopped before upload on the long-video link (only possible on an uploaded copy), nothing left on the channel', async () => {
     const net = fakeNetwork()
     const { deps, receipts } = realChain(net.fetchImpl, recorded)
+    const r = await runGoPublic(nowClick('55555555-5555-4555-8555-555555555555'), deps)
+    expect(r).toMatchObject({ status: 'blocked', reason: 'gates_not_passed', noPublish: true, detail: { preflight: true } })
+    expect((r.detail as { blockingGates: unknown[] }).blockingGates).toEqual([{ id: 'linked_long_video_saved', reason: 'unknown' }])
+    expect(net.state).toMatchObject({ uploads: 0, statusWrites: 0 })
+    expect(net.state.unexpected).toEqual([])
+    expect(receipts.map((x) => `${x.stage}:${x.status}`)).toEqual(['public_step:blocked'])
+  })
+
+  it('copy uploaded privately in advance with its long video recorded: the click proves all seven gates, goes public, reads back public', async () => {
+    const net = fakeNetwork()
+    const { deps, receipts } = realChain(net.fetchImpl, recorded)
+    await preStage(deps)
+    expect(net.state).toMatchObject({ uploads: 1, privacy: 'private', uploadedTitle: 'Harbour At Dusk' })
     const r = await runGoPublic(nowClick('22222222-2222-4222-8222-222222222222'), deps)
     expect(net.state.unexpected).toEqual([])
     expect(r).toMatchObject({ stage: 'public_step', status: 'published', noPublish: false, videoId: 'yt1', authorizedBy: 'pm@example.com' })
-    expect(net.state).toMatchObject({ uploads: 1, statusWrites: 1, privacy: 'public', uploadedTitle: 'Harbour At Dusk' })
+    expect(net.state).toMatchObject({ uploads: 1, statusWrites: 1, privacy: 'public' })
     const gates = (r.detail as { gates: Array<{ status: string; evidence?: string }> }).gates
     expect(gates.map((g) => g.status)).toEqual(Array(7).fill('pass'))
     expect(gates.every((g) => g.evidence)).toBe(true)
@@ -350,6 +386,7 @@ describe('confirmed click -> YouTube, real workflow code over a fake network', (
   it('a second click reuses the same YouTube video (no second upload) and refuses because it is already public', async () => {
     const net = fakeNetwork()
     const { deps } = realChain(net.fetchImpl, recorded)
+    await preStage(deps)
     await runGoPublic(nowClick('33333333-3333-4333-8333-333333333333'), deps)
     const again = await runGoPublic(nowClick('44444444-4444-4444-8444-444444444444'), deps)
     expect(again).toMatchObject({ status: 'blocked', reason: 'already_public', noPublish: true })
@@ -357,10 +394,11 @@ describe('confirmed click -> YouTube, real workflow code over a fake network', (
     expect(net.state.statusWrites).toBe(1)
   })
 
-  it('without a long-video record: private upload happens, nothing goes public, the receipt says which gate', async () => {
+  it('copy uploaded in advance but no long-video record: nothing goes public, the receipt says which gate', async () => {
     const net = fakeNetwork()
     const { deps } = realChain(net.fetchImpl, async () => null)
-    const r = await runGoPublic(nowClick('55555555-5555-4555-8555-555555555555'), deps)
+    await preStage(deps)
+    const r = await runGoPublic(nowClick('88888888-8888-4888-8888-888888888888'), deps)
     expect(r).toMatchObject({ status: 'blocked', reason: 'gates_not_passed', noPublish: true })
     expect((r.detail as { blockingGates: unknown[] }).blockingGates).toEqual([{ id: 'linked_long_video_saved', reason: 'unknown' }])
     expect(net.state).toMatchObject({ uploads: 1, statusWrites: 0, privacy: 'private' })
@@ -372,7 +410,10 @@ describe('confirmed click -> YouTube, real workflow code over a fake network', (
     const { deps, receipts } = realChain(net.fetchImpl, recorded, priced)
     const r = await runGoPublic(nowClick('77777777-7777-4777-8777-777777777777'), deps)
     expect(r).toMatchObject({ status: 'blocked', reason: 'gates_not_passed', noPublish: true, detail: { preflight: true } })
-    expect((r.detail as { blockingGates: unknown[] }).blockingGates).toEqual([{ id: 'no_price_on_screen', reason: 'fail' }])
+    expect((r.detail as { blockingGates: unknown[] }).blockingGates).toEqual([
+      { id: 'linked_long_video_saved', reason: 'unknown' },
+      { id: 'no_price_on_screen', reason: 'fail' },
+    ])
     expect(net.state).toMatchObject({ uploads: 0, statusWrites: 0 })
     expect(net.state.unexpected).toEqual([])
     expect(receipts.map((x) => `${x.stage}:${x.status}`)).toEqual(['public_step:blocked'])
@@ -381,6 +422,7 @@ describe('confirmed click -> YouTube, real workflow code over a fake network', (
   it('read-back still private after the update -> receipt is not published', async () => {
     const net = fakeNetwork({ stayPrivate: true })
     const { deps } = realChain(net.fetchImpl, recorded)
+    await preStage(deps)
     const r = await runGoPublic(nowClick('66666666-6666-4666-8666-666666666666'), deps)
     expect(r.status).not.toBe('published')
     expect(r).toMatchObject({ status: 'failed', reason: 'status_unknown' })

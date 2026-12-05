@@ -36,6 +36,14 @@ export const productionGateLoaderDeps: GateLoaderDeps = {
   now: () => new Date(),
 }
 
+/**
+ * Whether anything records the Studio-only long-video link yet. While it does not, that gate is `unknown` for every
+ * film, so no click can make a Short public; the week card says so instead of promising YouTube.
+ */
+export function longVideoRecordReady(): boolean {
+  return productionGateLoaderDeps.getLongVideo !== noLongVideoRecord
+}
+
 export async function loadGateResults(
   clientId: string,
   staged: StagedVideo,
@@ -62,21 +70,26 @@ export async function loadGateResults(
 }
 
 /**
- * The gates whose facts come only from the work order and the client, not from the copy on YouTube. The other two
- * (YouTube's thumbnail; the long video linked to that copy in Studio) can only be judged after an upload.
+ * The gates checked before any upload. Five depend only on the work order and the client. The long-video link is
+ * included on purpose: it can only be made in Studio on a copy already on YouTube, so a film with no private copy
+ * can never pass it at the click (the click uploads and goes public in one go, with no moment for a person to link
+ * it). Checking it here means a click never leaves a private copy that cannot go public. Only YouTube's thumbnail
+ * is left to the full check after an upload.
  */
 export const PRE_UPLOAD_GATE_IDS: readonly PublishGateId[] = [
   'title_matches_footage',
   'best_frame_in_first_second',
+  'linked_long_video_saved',
   'bgm_not_repeated_in_7_days',
   'no_price_on_screen',
   'facts_have_website_evidence',
 ]
 
 /**
- * Same builders and facts as loadGateResults, before any upload: `title` is the one staging would send. Never
- * passes what the full check would block; it only stops earlier, so a film that cannot go public leaves no
- * private copy behind. Read-only (database reads only).
+ * Same builders and facts as loadGateResults, before any upload: `title` is the one staging would send and there is
+ * no copy yet (no video id, thumbnail or linked long video). On the five work-order gates it gives the same answer
+ * as the full check; the long-video link is always missing here; the thumbnail is left to the full check. So it
+ * only stops earlier, and a film that cannot go public leaves no private copy behind. Read-only (database reads).
  */
 export async function loadPreUploadGates(
   clientId: string,

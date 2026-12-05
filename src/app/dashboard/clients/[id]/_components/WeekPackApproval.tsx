@@ -39,15 +39,29 @@ interface PackPage {
 
 type Load = { kind: 'loading' } | { kind: 'error'; text: string } | { kind: 'ready'; page: PackPage }
 
-/** `/youtube/status` → work order id → the plain-words line for its newest YouTube receipt; anything malformed is dropped. */
-function readYouTubeTexts(value: unknown): Record<string, string> {
+interface YouTubeLine { text: string; at: string | null; title: string | null }
+
+/** `/youtube/status` → work order id → its newest YouTube result in plain words; anything malformed is dropped. */
+function readYouTubeResults(value: unknown): Record<string, YouTubeLine> {
   const results = value && typeof value === 'object' ? (value as { results?: unknown }).results : null
   if (!results || typeof results !== 'object') return {}
   return Object.fromEntries(Object.entries(results as Record<string, unknown>).flatMap(([id, row]) => {
-    const text = row && typeof row === 'object' ? (row as { text?: unknown }).text : null
-    return typeof text === 'string' && text.trim() ? [[id, text]] : []
+    const r = row && typeof row === 'object' ? (row as { text?: unknown; at?: unknown; title?: unknown }) : null
+    if (!r || typeof r.text !== 'string' || !r.text.trim()) return []
+    return [[id, { text: r.text, at: typeof r.at === 'string' ? r.at : null, title: typeof r.title === 'string' && r.title.trim() ? r.title : null }]]
   }))
 }
+
+/** When a YouTube result was written, as MM-DD HH:mm on this computer's clock, so an old line reads as old. */
+function stamp(at: string | null): string {
+  const d = at ? new Date(at) : null
+  if (!d || Number.isNaN(d.getTime())) return ''
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `（${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}）`
+}
+
+const LONG_VIDEO_PENDING = 'YouTube Shorts：「已挂关联长视频」这一项怎么记录还等 PM 定。定之前点「同意这一周」只发 Facebook，YouTube 一条都不会上传或公开，每条只记一句原因。'
+const YOUTUBE_SENT_HINT = '已交给 YouTube 后台。结果要等它跑完，过一会儿点「刷新 YouTube 结果」看。'
 
 function asText(value: unknown, fallback: string): string {
   return typeof value === 'string' && value.trim() && !/[{}[\]]/.test(value) ? value : fallback
@@ -86,10 +100,16 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
   const [reelsError, setReelsError] = useState<string | null>(null)
   // True only when this client's YouTube Shorts outlet is really connected; anything else keeps the card as it was.
   const [youtube, setYoutube] = useState(false)
-  // Newest YouTube result per previewed-and-published video, in plain words (only read when the outlet is connected).
-  const [youtubeText, setYoutubeText] = useState<Record<string, string>>({})
+  // Whether anything records the long video linked in Studio yet; without it no Short can go public on a click.
+  const [longVideoReady, setLongVideoReady] = useState(false)
+  // Previewed videos the click would really turn public (not ones already public that would only be synced).
+  const [promotable, setPromotable] = useState<Set<string>>(new Set())
+  // Newest YouTube result per video (this week's list + the client's last 7 days), only read when connected.
+  const [youtubeResults, setYoutubeResults] = useState<Record<string, YouTubeLine>>({})
+  const [youtubeHint, setYoutubeHint] = useState<string | null>(null)
   // Only the latest list request may write state (a slow first read must not overwrite a newer one).
   const reelsSeq = useRef(0)
+  const youtubeSeq = useRef(0)
 
   async function loadWeekReels() {
     const seq = ++reelsSeq.current
@@ -144,7 +164,10 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
       try {
         const res = await fetch(`/api/clients/${clientId}/youtube/outlet`)
         const json: unknown = await res.json().catch(() => null)
-        if (!cancelled) setYoutube(res.ok && !!json && typeof json === 'object' && (json as { connected?: unknown }).connected === true)
+        const body = res.ok && json && typeof json === 'object' ? (json as { connected?: unknown; long_video_record_ready?: unknown }) : null
+        if (cancelled) return
+        setYoutube(body?.connected === true)
+        setLongVideoReady(body?.long_video_record_ready === true)
       } catch {
         if (!cancelled) setYoutube(false)
       }
@@ -152,24 +175,25 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
     return () => { cancelled = true }
   }, [clientId])
 
-  async function loadYouTubeResults(ids: string[]) {
-    if (ids.length === 0) return
+  /** This week's videos by id plus every video with a YouTube result in the last 7 days (kept after a reload). */
+  async function loadYouTubeResults(idsCsv: string) {
+    const seq = ++youtubeSeq.current
     try {
-      const res = await fetch(`/api/clients/${clientId}/youtube/status?workOrderIds=${ids.join(',')}`)
+      const res = await fetch(`/api/clients/${clientId}/youtube/status?recent=1${idsCsv ? `&workOrderIds=${idsCsv}` : ''}`)
       const json: unknown = await res.json().catch(() => null)
-      if (res.ok) setYoutubeText(readYouTubeTexts(json))
+      if (seq !== youtubeSeq.current) return
+      if (res.ok) setYoutubeResults(readYouTubeResults(json))
     } catch {
       // The YouTube line is extra information; the card works the same without it.
     }
   }
 
-  const nowReelIds = load.kind === 'ready' && load.page.reel_go_public && !load.page.reel_scheduled
-    ? load.page.reels.map((reel) => reel.work_order_id).join(',')
-    : ''
+  const clickPublishes = load.kind === 'ready' && load.page.reel_go_public && !load.page.reel_scheduled
+  const nowReelIds = clickPublishes && load.kind === 'ready' ? load.page.reels.map((reel) => reel.work_order_id).join(',') : ''
   useEffect(() => {
-    if (youtube && nowReelIds) void loadYouTubeResults(nowReelIds.split(','))
+    if (youtube && clickPublishes) void loadYouTubeResults(nowReelIds)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [youtube, nowReelIds, load])
+  }, [youtube, clickPublishes, nowReelIds, load])
 
   function toggle(id: string) {
     setChecked((current) => {
@@ -216,8 +240,10 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
         setNote(error || '没点成，请刷新后再试。')
         return
       }
+      if (youtube && action === 'confirm' && preview_tokens.length > 0) setYoutubeHint(YOUTUBE_SENT_HINT)
       setLoad({ kind: 'ready', page: json })
       setSeen({})
+      setPromotable(new Set())
       setOpenPreview(null)
       if (json.reel_scheduled === true) void loadWeekReels()
     } catch {
@@ -248,6 +274,11 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
         delete next[workOrderId]
         return next
       })
+      setPromotable((current) => {
+        const next = new Set(current)
+        next.delete(workOrderId)
+        return next
+      })
       setOpenPreview({ ...preview, work_order_id: workOrderId })
     } catch {
       setNote('预览没做成，请再到视频工厂点一次。')
@@ -263,8 +294,12 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
   // While the list is still loading the click would send no reels and read as "send none": wait for it.
   const reelsLoading = page.reel_scheduled === true && weekReels === null && reelsError === null
   // Used only in click-publishes mode: a person's click reaches YouTube; scheduled go-public at the day's hour does not.
-  // Only videos previewed before the click go public, so YouTube is named only once at least one was previewed.
-  const youtubeNow = youtube && page.reel_go_public && page.reels.length > 0 && Object.keys(seen).length > 0
+  // Only videos previewed before the click go public, so YouTube is named only once at least one previewed video
+  // would really turn public (one already public is only synced and never reaches YouTube), and only while a Short
+  // can actually pass every gate (the long-video link has a record source).
+  const youtubeNow = youtube && longVideoReady && page.reel_go_public && page.reels.length > 0 && promotable.size > 0
+  const reelIds = new Set(page.reels.map((reel) => reel.work_order_id))
+  const earlierYouTube = Object.entries(youtubeResults).filter(([id]) => !reelIds.has(id))
   const checkedReelCount = weekReels
     ? weekReels.items.filter((item) => checked.has(item.work_order_id) && item.selectable && item.fingerprint).length
     : 0
@@ -330,18 +365,11 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
                 <button type="button" disabled={busy} onClick={() => void preview(reel.work_order_id)} className="rounded-lg border border-black/15 px-2 py-1 text-xs font-semibold">
                   {seen[reel.work_order_id] ? '已看过' : '先预览'}
                 </button>
-                {youtube && youtubeText[reel.work_order_id] && (
-                  <span className="text-xs text-me-charcoal/70">YouTube：{youtubeText[reel.work_order_id]}</span>
+                {youtube && youtubeResults[reel.work_order_id] && (
+                  <span className="text-xs text-me-charcoal/70">YouTube：{youtubeResults[reel.work_order_id].text}{stamp(youtubeResults[reel.work_order_id].at)}</span>
                 )}
               </li>
             ))}
-            {youtube && (
-              <li>
-                <button type="button" onClick={() => void loadYouTubeResults(page.reels.map((reel) => reel.work_order_id))} className="text-xs font-semibold text-me-charcoal/70 underline">
-                  刷新 YouTube 结果
-                </button>
-              </li>
-            )}
             {openPreview && (
               <li>
                 <ReelGoPublicPreviewPanel
@@ -352,6 +380,7 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
                       disabled={busy}
                       onClick={() => {
                         setSeen((current) => ({ ...current, [openPreview.work_order_id]: openPreview.preview_token }))
+                        if (openPreview.mode === 'promote') setPromotable((current) => new Set(current).add(openPreview.work_order_id))
                         setOpenPreview(null)
                       }}
                       className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
@@ -363,6 +392,23 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
             <li className="text-xs text-me-charcoal/70">看过公开内容之后，这条才会算预览过。还没看过的不会公开。预览只有几分钟，过了要再点一次。</li>
           </ul>
         )
+      )}
+      {youtube && page.reel_go_public && !page.reel_scheduled && (
+        <div className="space-y-1 text-xs text-me-charcoal/70">
+          {!longVideoReady && <p>{LONG_VIDEO_PENDING}</p>}
+          {youtubeHint && <p>{youtubeHint}</p>}
+          {earlierYouTube.length > 0 && (
+            <>
+              <p className="font-semibold">最近 7 天 YouTube 那边：</p>
+              <ul className="space-y-1">
+                {earlierYouTube.map(([id, line]) => <li key={id}>{line.title ?? '一条视频'}：{line.text}{stamp(line.at)}</li>)}
+              </ul>
+            </>
+          )}
+          <button type="button" onClick={() => void loadYouTubeResults(nowReelIds)} className="font-semibold underline">
+            刷新 YouTube 结果
+          </button>
+        </div>
       )}
       {page.receipt_lines.length > 0 && (
         <ul className="space-y-1 text-sm text-me-charcoal">

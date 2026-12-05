@@ -4,9 +4,10 @@
  *   youtube.staging.requested   -> private upload of a reviewed factory video + read-back receipt
  *   youtube.public.authorized   -> admin tool: one-time grant consumed -> public step, DRY RUN
  *   youtube.go_public.requested -> a person confirmed going public for this film: the click is re-read
- *                                  from the Facebook record, then reuse the private upload (or check
- *                                  the work-order gates and only then make it) -> one-time grant dated
- *                                  at the click -> public step
+ *                                  from the Facebook record and must be under 30 minutes old, then reuse
+ *                                  the private upload (or check the gates that need no copy — the
+ *                                  long-video link never passes there — and only then make it) -> one-time
+ *                                  grant dated at the click -> public step
  *                                  in EXECUTE mode (still blocked unless all seven gates pass with
  *                                  evidence and YouTube reads back the right channel; `published`
  *                                  only after the read-back says public)
@@ -127,6 +128,7 @@ export const youtubePublicStep = inngest.createFunction(
       const data = event.data as GoPublicEventData
       return step.run('go-public', () => runGoPublic(data, {
         verifyClick: (ev) => verifyRecordedClick(ev),
+        now: () => new Date(),
         getChannelId: getClientChannelId,
         findStaged: (c, w) => findStagedReceipt(c, { workOrderId: w }),
         preUploadGates: async (c, w) => {

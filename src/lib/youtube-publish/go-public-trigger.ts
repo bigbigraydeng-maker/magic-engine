@@ -99,11 +99,16 @@ export async function recordScheduledNoClick(run: PromoteClick, deps: GoPublicTr
   return ok ? 'recorded' : 'failed'
 }
 
+/** The Facebook side's claimed click -> the YouTube request it queues (the click id is the request's nonce). */
+export function goPublicEventFromClick(click: PromoteClick): GoPublicEventData {
+  return { clientId: click.clientId, nonce: click.requestId, workOrderId: click.workOrderId, clickedBy: click.by, clickedAt: click.at }
+}
+
 /** The production `PromoteYouTube` port (wired in promote/deps.ts). Both methods resolve, never reject. */
 export function createPromoteYouTube(deps: GoPublicTriggerDeps = productionDeps): PromoteYouTube {
   return {
     personConfirmed: async (click) => {
-      await requestYouTubeGoPublic({ clientId: click.clientId, nonce: click.requestId, workOrderId: click.workOrderId, clickedBy: click.by, clickedAt: click.at }, deps)
+      await requestYouTubeGoPublic(goPublicEventFromClick(click), deps)
     },
     scheduledRan: async (run) => {
       await recordScheduledNoClick(run, deps)

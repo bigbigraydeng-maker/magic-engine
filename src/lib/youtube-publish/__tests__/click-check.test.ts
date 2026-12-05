@@ -15,7 +15,7 @@ const ev: GoPublicEventData = {
   clickedBy: 'pm@example.com',
   clickedAt: '2026-12-06T01:00:00.000Z',
 }
-const auth = { status: 'consumed', request_id: ev.nonce, work_order_id: ev.workOrderId, authorized_by: ev.clickedBy, claimed_at: ev.clickedAt }
+const auth = { status: 'consumed', request_id: ev.nonce, work_order_id: ev.workOrderId, authorized_by: ev.clickedBy, authorized_at: ev.clickedAt, claimed_at: ev.clickedAt }
 const rec = (a: Record<string, unknown> | null = auth, scheduled: Record<string, unknown> | null = null): PromoteClickRecord => ({ auth: a, scheduled })
 
 describe('isRecordedClick', () => {
@@ -28,6 +28,8 @@ describe('isRecordedClick', () => {
     ['another request id (a different or forged click)', { request_id: '33333333-3333-4333-8333-333333333333' }],
     ['another person', { authorized_by: 'someone@example.com' }],
     ['another claim time', { claimed_at: '2026-12-06T01:00:01.000Z' }],
+    ['authorized at another moment than the claim (a week-card grant, not a click)', { authorized_at: '2026-12-05T20:00:00.000Z' }],
+    ['no authorization time', { authorized_at: undefined }],
     ['another film', { work_order_id: '44444444-4444-4444-8444-444444444444' }],
     ['a claim that failed', { status: 'failed' }],
     ['Facebook published but its record is not settled', { status: 'meta_published_db_pending' }],

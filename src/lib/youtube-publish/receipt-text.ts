@@ -40,6 +40,7 @@ const PUBLIC_REASON: Record<string, string> = {
   go_public_error: '后台出错，没发',
   queue_failed: 'Facebook 照常；YouTube 这一下没排上（后台队列出错），没发——找技术窗口用这次点击补发',
   click_not_found: '后台核对不到这次点击的记录（或这条已被别的请求接手），没传也没发',
+  click_expired: '这次点击过了 30 分钟才轮到后台处理，授权已过期，没传也没发',
   outlet_not_connected: 'Facebook 照常；YouTube 授权断了（频道还绑着，但没有对得上的有效授权），没发——要频道主人重新授权',
   scheduled_no_click: '这条是排了时间、到点自动公开的，当时没人点，YouTube 不跟着发',
 }
@@ -56,13 +57,18 @@ function blockingText(detail: Record<string, unknown> | null): string {
   const names = blocking.map((b) => GATE_LABEL[b.id as PublishGateId] ?? String(b.id)).filter(Boolean)
   const list = names.length > 0 ? `：${names.join('、')}` : ''
   // Checked before any upload: nothing was put on the channel.
-  if (detail?.['preflight'] === true) return `上传前检查没过${list}，没传也没发`
+  if (detail?.['preflight'] === true) {
+    const longVideo = blocking.some((b) => b.id === 'linked_long_video_saved')
+      ? '（关联长视频只能挂在已经传上去的那份上：要先私享上传、挂好，再点公开）'
+      : ''
+    return `上传前检查没过${list}，没传也没发${longVideo}`
+  }
   return `七项检查没全过${list}，没发`
 }
 
 export function receiptText(r: ReceiptLike): string {
   if (r.status === 'published') return '已公开，YouTube 读回确认是公开'
-  if (r.status === 'staged') return '已私享上传，等人点「转公开」'
+  if (r.status === 'staged') return '已私享上传，还没公开'
   if (r.status === 'pending') return '正在私享上传'
   if (r.status === 'dry_run_ok') return '演练通过（没发）'
   if (r.reason === 'gates_not_passed') return blockingText(r.detail)

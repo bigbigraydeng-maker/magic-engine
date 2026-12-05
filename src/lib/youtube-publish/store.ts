@@ -13,6 +13,7 @@ import { shortsDescription, shortsTitle } from './shorts-copy'
 import { musicIdOf, type GateOrderRow } from './gate-facts'
 import type { RecentYouTubeMusic } from './gate-evidence'
 import { TRAFFIC_ACTION_TYPE } from '@/lib/factory/publish/promote/types'
+import { SCHEDULED_GRANT_KEY } from '@/lib/factory/publish/promote/scheduled-grant'
 
 export type ReceiptStage = 'staging' | 'public_step'
 export type ReceiptStatus = 'pending' | 'blocked' | 'staged' | 'dry_run_ok' | 'published' | 'failed'
@@ -210,11 +211,18 @@ export interface PromoteClickRecord {
 const objOrNull = (v: unknown): Record<string, unknown> | null =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
 
+/**
+ * Where the Facebook go-public action keeps a click's claim and a week-card schedule's grant in the promote record.
+ * The cross-module test runs the real Facebook action and reads its stored record through these same keys.
+ */
+export const PROMOTE_AUTH_KEY = 'promote_authorization'
+export const SCHEDULED_GO_PUBLIC_KEY = SCHEDULED_GRANT_KEY
+
 /** Read-only; selects only those two JSON fields of the film's promote record(s). */
 export async function readPromoteClickRecords(clientId: string, workOrderId: string): Promise<PromoteClickRecord[]> {
   const { data, error } = await supabaseAdmin
     .from('flywheel_actions')
-    .select('auth:payload->promote_authorization, scheduled:payload->scheduled_go_public')
+    .select(`auth:payload->${PROMOTE_AUTH_KEY}, scheduled:payload->${SCHEDULED_GO_PUBLIC_KEY}`)
     .eq('client_id', clientId)
     .eq('action_type', TRAFFIC_ACTION_TYPE)
     .eq('payload->>work_order_id', workOrderId)
@@ -353,12 +361,50 @@ export async function latestYouTubeResults(clientId: string, workOrderIds: strin
     .order('created_at', { ascending: false })
     .limit(500)
   if (error) throw error
+  return newestPerWorkOrder(data)
+}
+
+type ReceiptReadRow = { work_order_id: string; stage: string; status: string; reason: string | null; video_id: string | null; detail: Record<string, unknown> | null; created_at: string }
+
+/** Rows ordered newest first -> the first (newest) one per work order. */
+function newestPerWorkOrder(data: unknown): LatestYouTubeResult[] {
   const seen = new Set<string>()
   const out: LatestYouTubeResult[] = []
-  for (const r of (data ?? []) as Array<{ work_order_id: string; stage: string; status: string; reason: string | null; video_id: string | null; detail: Record<string, unknown> | null; created_at: string }>) {
-    if (seen.has(r.work_order_id)) continue
+  for (const r of (Array.isArray(data) ? data : []) as ReceiptReadRow[]) {
+    if (!r.work_order_id || seen.has(r.work_order_id)) continue
     seen.add(r.work_order_id)
     out.push({ workOrderId: r.work_order_id, stage: r.stage, status: r.status, reason: r.reason, videoId: r.video_id, detail: r.detail, createdAt: r.created_at })
   }
   return out
+}
+
+export interface RecentYouTubeResult extends LatestYouTubeResult {
+  /** The film's Shorts title, or null when it cannot be read. */
+  title: string | null
+}
+
+/**
+ * Newest YouTube receipt per work order of this client since `sinceIso`, newest first, with each film's Shorts
+ * title — so the go-public result stays visible after the film has left the week card's list. Read-only.
+ */
+export async function recentYouTubeResults(clientId: string, sinceIso: string, max = 20): Promise<RecentYouTubeResult[]> {
+  const { data, error } = await supabaseAdmin
+    .from('youtube_publish_receipts')
+    .select('work_order_id, stage, status, reason, video_id, detail, created_at')
+    .eq('client_id', clientId)
+    .gte('created_at', sinceIso)
+    .not('work_order_id', 'is', null)
+    .order('created_at', { ascending: false })
+    .limit(500)
+  if (error) throw error
+  const newest = newestPerWorkOrder(data).slice(0, max)
+  if (newest.length === 0) return []
+  const { data: orders, error: orderError } = await supabaseAdmin
+    .from('content_work_orders')
+    .select('id, brief')
+    .eq('client_id', clientId)
+    .in('id', newest.map((r) => r.workOrderId))
+  if (orderError) throw orderError
+  const titles = new Map(((orders ?? []) as Array<{ id: string; brief: unknown }>).map((o) => [o.id, shortsTitle(o.brief)]))
+  return newest.map((r) => ({ ...r, title: titles.get(r.workOrderId) ?? null }))
 }

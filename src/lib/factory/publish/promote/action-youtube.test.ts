@@ -16,6 +16,9 @@ import { runPromote, YOUTUBE_NOTIFY_TIMEOUT_MS } from './action'
 import { authorizeScheduledReel } from './scheduled-authorize'
 import { runScheduledPromote } from './scheduled-action'
 import type { PromoteClick, PromoteDeps, PromoteResult, PromoteYouTube, TrafficRow } from './types'
+import { clickRecordFromPayload, isRecordedClick } from '@/lib/youtube-publish/click-check'
+import { createPromoteYouTube, goPublicEventFromClick } from '@/lib/youtube-publish/go-public-trigger'
+import type { GoPublicEventData } from '@/lib/youtube-publish/workflow'
 
 const ORDER_ID = 'c0000000-0000-4000-8000-0000000000a1'
 const CLIENT_ID = 'c0000000-0000-4000-8000-0000000000c1'
@@ -279,6 +282,42 @@ describe('scheduled go-public (nobody clicking at the time) → YouTube does not
       return runScheduledPromote(deps, { orderId: ORDER_ID, executedBy: 'system:week-card:run-1', isApprover: () => true, dryRun: false })
     }
     expect(await runIt(recorder('throws'))).toEqual(await runIt())
+  })
+})
+
+describe('the YouTube job reads back what this Facebook action really stores (no copied field names)', () => {
+  it('a person-confirmed click, queued by the production port, is found in the stored record by the job\'s check', async () => {
+    const sent: GoPublicEventData[] = []
+    const port = createPromoteYouTube({
+      outlet: async () => ({ connected: true, channelId: 'UC_x' }),
+      send: async (event) => {
+        const d = event.data
+        sent.push({ clientId: String(d['clientId']), nonce: String(d['nonce']), workOrderId: String(d['workOrderId']), clickedBy: String(d['clickedBy']), clickedAt: String(d['clickedAt']) })
+        return { event_ids: ['e1'] }
+      },
+      saveReceipt: async () => undefined,
+      log: () => undefined,
+    })
+    const deps = makeDeps(w, port)
+    const r = await confirm(deps, await previewToken(deps))
+    expect(r.ok && r.kind).toBe('promoted')
+    expect(sent).toHaveLength(1)
+    expect(isRecordedClick([clickRecordFromPayload(w.row.payload)], sent[0])).toBe(true)
+    // the same record does not vouch for an event that differs in any bound field
+    for (const change of [{ clickedBy: 'someone@example.com' }, { clickedAt: new Date(w.now + 1).toISOString() }, { nonce: '00000000-0000-4000-8000-0000000000ff' }]) {
+      expect(isRecordedClick([clickRecordFromPayload(w.row.payload)], { ...sent[0], ...change })).toBe(false)
+    }
+  })
+
+  it('the claim a scheduled run leaves behind never passes as a click', async () => {
+    const yt = recorder()
+    const deps = makeDeps(w, yt)
+    await authorizeScheduledReel(deps, { orderId: ORDER_ID, adminEmail: ADMIN, previewToken: await previewToken(deps), source: 'run-1' })
+    w.now += 5 * 60 * 60 * 1000
+    const res = await runScheduledPromote(deps, { orderId: ORDER_ID, executedBy: 'system:week-card:run-1', isApprover: (e) => e === ADMIN, dryRun: false })
+    expect(res.outcome).toBe('published')
+    expect(yt.calls.scheduled).toHaveLength(1)
+    expect(isRecordedClick([clickRecordFromPayload(w.row.payload)], goPublicEventFromClick(yt.calls.scheduled[0]))).toBe(false)
   })
 })
 
