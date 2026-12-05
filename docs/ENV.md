@@ -159,7 +159,7 @@
 | `UNSUBSCRIBE_SIGNING_SECRET` / `_PREV` | 自动信里一键退订链接的签名密钥（至少 32 位；`_PREV` 只在换密钥时短暂保留旧的）。缺了退订页显示「Sorry, that did not work」、自动信不会发 | Render-web | ✅ |
 | `TELEGRAM_BOT_TOKEN_ME` | FDE 广告预警 Telegram 机器人（BotFather token；未配则 Telegram 通道返回 `telegram_unconfigured`） | Render-web | ✅ |
 | `ADS_ALERT_OPS_CHAT_IDS` | 广告预警发给 ME 自己人的 Telegram 对话编号（逗号分隔，只收数字）。任何打开了「广告当天变差的提醒」的客户都会推到这里；空 = 只发给该客户的 FDE | Render-web | ❌ |
-| `TELEGRAM_WEBHOOK_SECRET_ME` | Telegram webhook `secret_token`（可选；设了则 `/api/webhooks/telegram/me-ads-alerts` 校验 `X-Telegram-Bot-Api-Secret-Token`） | Render-web | ❌ |
+| `TELEGRAM_WEBHOOK_SECRET_ME` | Telegram webhook `secret_token`（`/api/webhooks/telegram/me-ads-alerts` 校验 `X-Telegram-Bot-Api-Secret-Token`；没配 = 该接口一律拒绝，FDE 自助绑定不可用，发预警不受影响） | Render-web | ❌ |
 | `ME_MAIL_FROM` / `ME_MAIL_TO` | ME 内部通知收发件人 | Render-web | ❌ |
 | `FACTORY_REVIEWER_EMAILS` | Factory 审核通知收件人 | Render-web | ❌ |
 | `OUTREACH_FROM_EMAIL` / `_REPLY_EMAIL` | 线索外联邮件收发地址（P35） | Render-web | ❌ |
