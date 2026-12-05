@@ -14,6 +14,7 @@ import {
   usedWindowFromProps,
 } from './music-vocal-gate.mjs'
 import { MAX_UPLOAD_BYTES, oversizeUploadMessage } from './engines/remotion/encode-cap.mjs'
+import { OpenerCardGateError, assertOpenerCardMatches } from './opener-card-gate.mjs'
 
 /** Directory that holds the Remotion package (schema.ts, timing.ts, render.mjs). */
 export const REMOTION_ENGINE_DIR = join(import.meta.dirname, 'engines', 'remotion')
@@ -91,8 +92,12 @@ export async function loadRemotionEngine(engineDir = REMOTION_ENGINE_DIR) {
     const postcard = await import(pathToFileURL(join(engineDir, 'src', 'postcard.ts')).href)
     const atmosphere = await import(pathToFileURL(join(engineDir, 'src', 'atmosphere.ts')).href)
     const substance = await import(pathToFileURL(join(engineDir, 'src', 'contentSubstance.ts')).href)
+    const opener = await import(pathToFileURL(join(engineDir, 'src', 'opener.ts')).href)
     let catalog = null
     return {
+      parseOpener: opener.parseOpener,
+      openerFrames: opener.openerFrames,
+      openerMusicPlan: opener.openerMusicPlan,
       computeTimingFromProps: timing.computeTimingFromProps,
       FPS: timing.FPS,
       isTemplateId: templates.isTemplateId,
@@ -322,6 +327,37 @@ export function assertFrameTextVisible(props) {
       throw new RemotionOrderError(`${name}含不可见或双向控制字符：屏幕上显示的和红线复扫看到的可能不一致，请删掉这些字符`)
     }
   }
+}
+
+// The opener card's declared wording is painted on screen, so it gets the same invisible-character refusal.
+export function assertOpenerTextVisible(opener) {
+  opener.lines.forEach((t, i) => {
+    if (clean(t) === '' || clean(t) !== String(t).trim().normalize('NFKC')) {
+      throw new RemotionOrderError(`开场卡第 ${i + 1} 行文字为空，或含不可见 / 双向控制字符，请删掉这些字符`)
+    }
+  })
+}
+
+// Card wording goes first in the red-line rescan caption.
+export function withOpenerCaption(opener, caption) {
+  const text = opener.lines.map(clean).join(' · ')
+  return caption ? `${text} · ${caption}` : text
+}
+
+const srtSeconds = (stamp) => {
+  const [h, m, rest] = stamp.split(':')
+  return Number(h) * 3600 + Number(m) * 60 + Number(rest.replace(',', '.'))
+}
+
+// Add the card as the first cue and move every template cue back by the card's length.
+export function withOpenerSrt(opener, openerSec, srt) {
+  const shifted = srt.split('\n\n').filter((cue) => cue !== '').map((cue, i) => {
+    const [, times, ...text] = cue.split('\n')
+    const [from, to] = times.split(' --> ').map((t) => fmtTime(srtSeconds(t) + openerSec))
+    return `${i + 2}\n${from} --> ${to}\n${text.join('\n')}\n\n`
+  })
+  const card = `1\n${fmtTime(0)} --> ${fmtTime(openerSec)}\n${opener.lines.map(clean).join(' ')}\n\n`
+  return card + shifted.join('')
 }
 
 // Build the SRT captions from the timing layout.
@@ -739,6 +775,7 @@ export function runRemotionRender({
   outFile,
   publicDir,
   tmpDir,
+  openerFile,
   template = 'list',
   aspect = '9:16',
   engineDir = REMOTION_ENGINE_DIR,
@@ -757,6 +794,7 @@ export function runRemotionRender({
       '--timeout-sec', String(timeoutSec),
     ]
     if (aspect !== '9:16') argv.push('--aspect', aspect)
+    if (openerFile) argv.push('--opener', openerFile)
     const child = spawnFn(process.execPath, argv, {
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -1030,6 +1068,26 @@ export async function processRemotionOrder({ wo, tmp, deps }) {
     timing = eng.computeAtmosphereTiming(props)
   }
   if (template === 'list') assertFrameTextVisible(props)
+  // Optional full-frame card in front of the template (brief.remotion.opener).
+  let opener = null
+  let openerLength = 0
+  if (remotion.opener !== undefined && remotion.opener !== null) {
+    if (typeof eng.parseOpener !== 'function') {
+      throw retryableOrderError('出片机不认识开场卡（opener），拒绝出片：请先升级出片机')
+    }
+    try {
+      opener = eng.parseOpener(remotion.opener)
+    } catch (e) {
+      throw new RemotionOrderError('工单里的开场卡参数不合格：' + e.message)
+    }
+    assertOpenerTextVisible(opener)
+    if (extraSlots.length > 0) throw new RemotionOrderError('带开场卡的单只出 9:16：开场卡是按竖屏设计的，请去掉额外画幅')
+    if (opener.image === props.logoFile || opener.image === props.musicFile) {
+      throw new RemotionOrderError('开场卡图片不能和 logo 或音乐用同一个文件名')
+    }
+    openerLength = eng.openerFrames(opener)
+    totalFrames += openerLength
+  }
   // After the text checks, before any staging, probing, vocal gate or rendering.
   const contentSubstance = assessContentSubstance(eng, template, remotion, props)
 
@@ -1074,14 +1132,36 @@ export async function processRemotionOrder({ wo, tmp, deps }) {
     }
     const musicRoot = musicSource ? join(deps.studioRoot, musicSource.folder) : null
     const musicPath = musicSource ? join(musicRoot, musicSource.file) : null
-    stageRemotionAssets({ props, files, stageDir, brandkitDir, assetLibDir, clientRootDir, musicPath, musicRoot, musicFolder: musicSource ? musicSource.folder : '' })
+    const stagedFiles = opener && !files.includes(opener.image) ? [...files, opener.image] : files
+    stageRemotionAssets({ props, files: stagedFiles, stageDir, brandkitDir, assetLibDir, clientRootDir, musicPath, musicRoot, musicFolder: musicSource ? musicSource.folder : '' })
     hb.assertAlive()
+
+    let openerGate = null
+    if (opener) {
+      const cardFn = deps.openerCardGateFn ?? assertOpenerCardMatches
+      const imagePath = join(stageDir, opener.image)
+      try {
+        openerGate = { ...cardFn({ imagePath, lines: opener.lines }), sha256: await sha256File(imagePath) }
+      } catch (e) {
+        const reason = e instanceof OpenerCardGateError ? `${e.code}: ${e.message}` : `检查本身出错：${e.message}`
+        throw new RemotionOrderError('开场卡文字核对没过（出片已拦下）：' + reason)
+      }
+      hb.assertAlive()
+    }
 
     let vocalGate = null
     if (props.musicFile) {
       const gateFn = deps.musicVocalGateFn ?? defaultMusicVocalGate
       try {
-        vocalGate = await gateFn({ stagedPath: join(stageDir, props.musicFile), props, totalFrames, fps: eng.FPS, label: props.musicFile })
+        // With an opener the track may start earlier or later than the template asked: check what is really played.
+        const plan = opener ? eng.openerMusicPlan(template, openerLength, props.musicStartSec) : null
+        vocalGate = await gateFn({
+          stagedPath: join(stageDir, props.musicFile),
+          props: plan ? { ...props, musicStartSec: plan.trackStartFrame / eng.FPS } : props,
+          totalFrames: plan ? totalFrames - plan.fromFrame : totalFrames,
+          fps: eng.FPS,
+          label: props.musicFile,
+        })
       } catch (e) {
         const reason = e instanceof MusicVocalGateError ? `${e.code}: ${e.message}` : `检查本身出错：${e.message}`
         throw new RemotionOrderError('音乐人声检查没过（出片已拦下）：' + reason)
@@ -1102,6 +1182,8 @@ export async function processRemotionOrder({ wo, tmp, deps }) {
     const propsFile = join(root, 'props.json')
     writeFileSync(propsFile, JSON.stringify(props, null, 2))
     const finalPath = join(outDir, 'final.mp4')
+    const openerFile = opener ? join(root, 'opener.json') : null
+    if (openerFile) writeFileSync(openerFile, JSON.stringify(opener, null, 2))
 
     await hb.pulse()
     hb.assertAlive()
@@ -1117,6 +1199,7 @@ export async function processRemotionOrder({ wo, tmp, deps }) {
         template,
         timeoutSec,
         signal: hb.signal,
+        ...(openerFile ? { openerFile } : {}),
       })
       hb.assertAlive()
       if (res.code === 0) break
@@ -1150,8 +1233,10 @@ export async function processRemotionOrder({ wo, tmp, deps }) {
     }
     const builders = Object.hasOwn(textBuilders, template) ? textBuilders[template] : null
     if (builders === null) throw new RemotionOrderError(`出片机没有「${String(template).slice(0, 40)}」模板的文字复扫接线，拒绝出片`)
-    const srtText = builders[0]()
-    const caption = builders[1]()
+    const templateSrt = builders[0]()
+    const templateCaption = builders[1]()
+    const srtText = opener ? withOpenerSrt(opener, openerLength / eng.FPS, templateSrt) : templateSrt
+    const caption = opener ? withOpenerCaption(opener, templateCaption) : templateCaption
     const expectedSeconds = totalFrames / eng.FPS
     const evidence = deps.probeMediaEvidenceFn(finalPath, srtText)
     assertAspectFile(evidence, { aspect: '9:16', width: 1080, height: 1920 }, expectedSeconds, props.musicFile)
@@ -1177,6 +1262,7 @@ export async function processRemotionOrder({ wo, tmp, deps }) {
           ? { source: 'catalog', id: musicSource.id, folder: musicSource.folder, file: musicSource.file, status: musicSource.status }
           : (props.musicFile ? { source: 'client_library', file: props.musicFile } : null),
         props,
+        ...(opener ? { opener, opener_card_gate: openerGate } : {}),
         music_vocal_gate: vocalGate,
         content_substance: contentSubstance,
         atmosphere_preflight: atmospherePreflight,

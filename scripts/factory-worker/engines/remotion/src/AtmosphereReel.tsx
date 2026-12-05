@@ -1,5 +1,5 @@
 import React from 'react'
-import { AbsoluteFill, Audio, interpolate, OffthreadVideo, Sequence, staticFile, useCurrentFrame, useVideoConfig } from 'remotion'
+import { AbsoluteFill, interpolate, OffthreadVideo, Sequence, staticFile, useCurrentFrame, useVideoConfig } from 'remotion'
 import { Logo } from './components'
 import { FrameOverlay } from './FrameOverlay'
 import { brandColorOf, overlayWindows, resolveFramePlan } from './frame'
@@ -8,6 +8,7 @@ import { FPS } from './timing'
 import { fontFamily } from './theme'
 import { aspectFromCanvas, coverRect, portraitCoverBox, subjectAnchorY, templateProps } from './aspect'
 import { useStage } from './stage'
+import { TemplateAudio } from './templateAudio'
 
 function atmosphereVideoStyle(props: AtmosphereProps, width: number, height: number): React.CSSProperties {
   const crop = props.crop
@@ -85,7 +86,7 @@ export const AtmosphereReel: React.FC<Record<string, unknown>> = (rawProps) => {
       <AbsoluteFill style={{ background: '#000', opacity: cover }} />
       {logoUntil > logoFrom ? <Sequence from={logoFrom} durationInFrames={logoUntil - logoFrom}><Logo file={props.logoFile} /></Sequence> : null}
       <FrameOverlay totalFrames={timing.totalFrames} hook={plan.hook} endCard={plan.endCard} brandColor={brandColorOf(props)} />
-      {props.musicFile !== null ? <Audio src={staticFile(props.musicFile)} volume={vol * 0.9 * (props.musicGain ?? 1)} startFrom={Math.round((props.musicStartSec ?? 0) * FPS)} /> : null}
+      {props.musicFile !== null ? <TemplateAudio src={staticFile(props.musicFile)} volume={vol * 0.9 * (props.musicGain ?? 1)} startFrom={Math.round((props.musicStartSec ?? 0) * FPS)} /> : null}
     </AbsoluteFill>
   )
 }
