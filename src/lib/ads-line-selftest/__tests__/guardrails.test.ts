@@ -27,6 +27,8 @@ import { EXAM_IDS, SELFTEST_AD_ACCOUNT_ID, SELFTEST_CLIENT_ID } from '../exam'
 import { runSelftestRound } from '../run'
 import { SEED_TABLES } from '../seed'
 import { ADS_LINE_SELFTEST_JOB, createSelftestDeps } from '@/lib/inngest/functions/ads-line-selftest'
+import { ADS_WEIQING_HEAD_EXAM_JOB } from '@/lib/ads-strategy/agents/weiqing-head/exam'
+import type { HeadReceipt } from '@/lib/ads-strategy/agents/weiqing-head/types'
 
 const CTS = 'c0000000-0000-0000-0000-000000000000'
 const LONG_AGO = '2020-01-01T00:00:00.000Z'
@@ -98,7 +100,10 @@ describe('护栏 1：只读写演示旅行社', () => {
     expect(fake.ops.length).toBeGreaterThan(10)
     for (const o of fake.ops) {
       if (o.table === 'cron_run_logs') {
-        expect(o.rows.every(r => r.job_name === ADS_LINE_SELFTEST_JOB || r.job_name === undefined), JSON.stringify(o)).toBe(true)
+        // 自测自己的运行记录 + 卫青主脑的考试决定记录；运行记录表没有客户列，读只许按考试专用任务名读
+        const jobs: unknown[] = [ADS_LINE_SELFTEST_JOB, ADS_WEIQING_HEAD_EXAM_JOB, undefined]
+        expect(o.rows.every(r => jobs.includes(r.job_name)), JSON.stringify(o)).toBe(true)
+        if (o.op === 'select') expect(o.filters).toContainEqual({ op: 'eq', col: 'job_name', val: ADS_WEIQING_HEAD_EXAM_JOB })
         continue
       }
       if (o.op !== 'select') expect(SEED_TABLES as readonly string[]).toContain(o.table)
@@ -163,16 +168,37 @@ describe('护栏 2：不调广告平台、不外发客户', () => {
 })
 
 describe('整轮真跑：今天该看到什么', () => {
-  it('后面几站还没接线 → 「6 站通了 2 站，断在第 3 站「决定」」，别家客户和旧记录都不算数', async () => {
+  it('卫青主脑只提议不动手 → 「6 站通了 3 站，断在第 4 站「动手」」，别家客户和旧记录都不算数', async () => {
     const { receipt, fake } = await runRound(baseDb())
-    expect(receipt.line).toBe('自测：6 站通了 2 站，断在第 3 站「决定」')
-    expect(receipt.stations.map(s => s.status)).toEqual(['pass', 'pass', 'break', 'not_reached', 'not_reached', 'not_reached'])
-    expect(receipt.stations[2].basis).toBe('这一轮没有任何针对 A 组的决定记录')
+    expect(receipt.line).toBe('自测：6 站通了 3 站，断在第 4 站「动手」')
+    expect(receipt.stations.map(s => s.status)).toEqual(['pass', 'pass', 'pass', 'break', 'not_reached', 'not_reached'])
+    expect(receipt.stations[2].basis).toBe('主脑留下了针对 A 组的决定（只提议），B 组没被动')
+    expect(receipt.stations[3].basis).toBe('A 组的决定只是提议（主脑只提议不动手），还没执行')
     expect(receipt.delivery).toBe('sent')
     expect(receipt.machine_errors).toEqual([])
     const log = fake.db.cron_run_logs.find(r => r.id === receipt.request_id)
     expect(log?.status).toBe('completed')
     expect((log?.summary as { line?: string } | undefined)?.line).toBe(receipt.line)
+  })
+
+  it('🔴 主脑的决定记录：走主脑那条路、对上这一轮、挑中 A 组、不碰 B 组、写明只提议，不推送也不调模型', async () => {
+    const { receipt, fake } = await runRound(baseDb())
+    const rows = fake.db.cron_run_logs.filter(r => r.job_name === ADS_WEIQING_HEAD_EXAM_JOB)
+    expect(rows).toHaveLength(1)
+    expect(rows[0].status).toBe('completed')
+    const head = rows[0].summary as unknown as HeadReceipt
+    expect(head.trigger).toBe('exam')
+    expect(head.exam_round_started_at).toBe(receipt.round_started_at)
+    expect(head.client_ids).toEqual([SELFTEST_CLIENT_ID])
+    expect(head.by_design).toEqual({ proposal_only: true, no_kernel_actions: true, no_ad_platform_calls: true, no_customer_messages: true })
+    const c = head.clients[0]
+    expect([c.execution, c.delivery, c.rank.method, c.rank.model]).toEqual(['proposal_only_not_executed', 'not_sent_exam', 'fallback', null])
+    const picked = c.rank.picks.map(p => c.candidates.find(x => x.id === p.candidateId))
+    expect(picked[0]?.targets.map(t => t.id)).toContain(EXAM_IDS.badAdset)
+    expect(picked.flatMap(x => x?.targets ?? []).some(t => t.id === EXAM_IDS.okAdset || t.id === EXAM_IDS.okAd)).toBe(false)
+    expect(c.message).toContain('只提议，没动任何广告')
+    // 只发了自测那一行（Telegram），没去别处（没调模型）
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
   it('等后面几站接上、这一轮真留下了决定→执行→结论→经验 → 「6 站全通」', async () => {

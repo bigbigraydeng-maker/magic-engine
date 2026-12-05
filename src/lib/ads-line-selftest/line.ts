@@ -50,25 +50,25 @@ export function deliveryPassed(status: DeliveryStatus): boolean {
   return status === 'sent' || status === 'partial_sent'
 }
 
-/** 发不出去时，给 PM 的三件套：缺什么 / 去哪填 / 直达链接。发出去了返回 null。 */
-export function deliveryFix(status: DeliveryStatus): { what: string; how: string; href: string } | null {
+/** 发不出去时，给 PM 的三件套：缺什么 / 去哪填 / 直达链接。发出去了返回 null。subject = 推的是什么（自测结果 / 卫青早报）。 */
+export function deliveryFix(status: DeliveryStatus, subject = '自测结果'): { what: string; how: string; href: string } | null {
   if (status === 'telegram_unconfigured') {
     return {
-      what: '服务器上没有 ME 广告提醒机器人的密钥，自测结果推不到你的 Telegram',
+      what: `服务器上没有 ME 广告提醒机器人的密钥，${subject}推不到你的 Telegram`,
       how: '在 Render 的 crazycontent 服务 → Environment 加一项 TELEGRAM_BOT_TOKEN_ME，值是 BotFather 给这个机器人的那串密钥；保存后会自动重新部署',
       href: RENDER_ENV_HREF,
     }
   }
   if (status === 'no_chat_ids') {
     return {
-      what: '服务器上没填你的 Telegram 对话编号，自测结果不知道推给谁',
+      what: `服务器上没填你的 Telegram 对话编号，${subject}不知道推给谁`,
       how: `在 Render 的 crazycontent 服务 → Environment 加一项 ${OPS_CHAT_IDS_ENV}，值是你跟 ME 广告提醒机器人的对话编号（纯数字，多个用逗号隔开）`,
       href: RENDER_ENV_HREF,
     }
   }
   if (status === 'send_failed') {
     return {
-      what: 'Telegram 拒收了自测结果（机器人密钥不对，或你还没跟这个机器人说过话）',
+      what: `Telegram 拒收了${subject}（机器人密钥不对，或你还没跟这个机器人说过话）`,
       how: `先在 Telegram 里给 ME 广告提醒机器人发一句 /start；再核对 Render 上 TELEGRAM_BOT_TOKEN_ME 和 ${OPS_CHAT_IDS_ENV} 是不是这个机器人和这个对话的`,
       href: RENDER_ENV_HREF,
     }

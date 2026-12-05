@@ -65,3 +65,18 @@ export interface AdsLineSelftestRequestedData {
   /** 谁叫醒的 / 为什么；只进日志 */
   readonly reason?: string
 }
+
+// ─── 卫青 · 主脑每天早报（docs/specs/2026-12-05-ads-weiqing-head-v1.md）─────────────────────────
+
+/**
+ * 手动叫醒一轮主脑早报（定时之外，例如部署后当场试跑）。`dry_run: true` 照样读数、调模型、拼消息，只是不推 Telegram。
+ * 🔴 只提议：不动任何广告、不向内核提交动作、不调广告平台、不给客户发东西。
+ */
+export const ADS_WEIQING_HEAD_REQUESTED = 'ads.weiqing_head.requested'
+
+export interface AdsWeiqingHeadRequestedData {
+  /** 默认演练（不推送）；只有写 false 才真推 */
+  readonly dry_run?: boolean
+  /** 谁叫醒的 / 为什么；只进日志 */
+  readonly reason?: string
+}
