@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { PUBLISH_GATE_IDS, type GateResult } from '../gates'
 import { runPublicStep, runStaging, type PublicStepDeps, type StagingDeps } from '../workflow'
-import type { ReceiptRow } from '../store'
+import type { ReceiptRow, StagedVideo } from '../store'
 
 const CHANNEL = 'UCmJJDRx88y0IuZXJJQuGNFw'
 const json = (body: unknown, init?: ResponseInit) => new Response(JSON.stringify(body), { status: 200, ...init })
@@ -127,13 +127,17 @@ describe('runStaging', () => {
 const grantedAt = new Date().toISOString()
 const allPass: GateResult[] = PUBLISH_GATE_IDS.map((id) => ({ id, videoId: 'v1', status: 'pass', evidence: 'doc:x' }))
 
+const staged = (over: Partial<StagedVideo> = {}): StagedVideo =>
+  ({ videoId: 'v1', channelId: CHANNEL, workOrderId: 'w1', thumbnailUrl: null, gates: [], ...over })
+
 function publicDeps(over: Partial<PublicStepDeps> = {}) {
   const saved: ReceiptRow[] = []
   const deps: PublicStepDeps = {
     consume: async (_n: string, _c: string) => ({ clientId: 'c1', channelId: CHANNEL, videoId: 'v1', grantedBy: 'ray', grantedAt }),
-    getStaged: async () => ({ gates: allPass, channelId: CHANNEL }),
+    getStaged: async () => staged(),
     getChannelId: async () => CHANNEL,
     getToken: async () => 'tok',
+    buildGates: async () => allPass,
     saveReceipt: async (r) => void saved.push(r),
     ...over,
   }
@@ -174,8 +178,8 @@ describe('runPublicStep', () => {
     expect(saved).toHaveLength(1)
   })
 
-  it('missing gate evidence blocks (staging records no passing gates)', async () => {
-    const { deps } = publicDeps({ getStaged: async () => ({ gates: [], channelId: CHANNEL }), fetchImpl: vi.fn() })
+  it('missing gate evidence blocks (no gate results at all)', async () => {
+    const { deps } = publicDeps({ buildGates: async () => [], fetchImpl: vi.fn() })
     const r = await runPublicStep({ clientId: 'c1', nonce: 'n' }, deps)
     expect(r).toMatchObject({ status: 'blocked', reason: 'gates_not_passed', noPublish: true })
   })

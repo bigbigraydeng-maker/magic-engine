@@ -78,7 +78,7 @@ export function facts(over: Partial<LineFacts> = {}): LineFacts {
     factory_auto_order: false,
     stories: { sent_in_window: 0, last_sent_at: null },
     daily_plan_posts: { last_published_at: null },
-    youtube: { last_published_at: null },
+    youtube: { last_published_at: null, published_in_window: 0 },
     social_facts: {
       instagram_handle: null,
       facebook_page_url: 'https://www.facebook.com/demo',

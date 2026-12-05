@@ -114,6 +114,14 @@ describe('第 4 站 发布（PM 点头 → 发出 → 读回确认）', () => {
   it('从没公开过 → 写明「系统从没公开过一条」', () => {
     expect(judgePublish(facts(), NOW).basis).toContain('系统从没公开过一条')
   })
+
+  it('YouTube 有经人授权、读回是公开的回执 → 也算通，并分平台写明条数', () => {
+    const onlyYouTube = judgePublish(facts({ youtube: { last_published_at: iso(1), published_in_window: 2 } }), NOW)
+    expect(onlyYouTube).toMatchObject({ status: 'pass', basis: 'YouTube 2 条片经人点头后公开，平台读回确认是公开' })
+    expect(onlyYouTube.evidence).toMatchObject({ public_after_approval: 0, youtube_public_after_approval: 2 })
+    const both = judgePublish(facts({ public_orders: [publicOrder('p1', 3)], youtube: { last_published_at: iso(1), published_in_window: 1 } }), NOW)
+    expect(both.basis).toBe('Facebook 1 条、YouTube 1 条片经人点头后公开，平台读回确认是公开')
+  })
 })
 
 describe('第 5 站 回头看', () => {

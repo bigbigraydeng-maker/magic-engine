@@ -146,6 +146,27 @@ async function readLatest(db: SupabaseClient, label: string, table: string, colu
   return isRecord(row) ? textOf(row[column]) : null
 }
 
+/**
+ * YouTube 公开回执（status published + no_publish false = 读回是公开，只有公开那一步会写）。
+ * 窗口里的条数只认带授权人的（经人点头）；「最近一次」跟其它平台一样只认现在以前的。
+ */
+const YOUTUBE_READ_CAP = 200
+
+async function readYouTube(db: SupabaseClient, clientId: string, since: string, now: Date): Promise<LineFacts['youtube']> {
+  const res = await db
+    .from('youtube_publish_receipts')
+    .select('created_at, authorized_by')
+    .eq('client_id', clientId)
+    .eq('status', 'published')
+    .eq('no_publish', false)
+    .lte('created_at', now.toISOString())
+    .order('created_at', { ascending: false })
+    .limit(YOUTUBE_READ_CAP)
+  const rows = rowsOf('youtube_receipts', res).filter(isRecord)
+  const inWindow = rows.filter(r => textOf(r.authorized_by) && Date.parse(textOf(r.created_at) ?? '') >= Date.parse(since))
+  return { last_published_at: textOf(rows[0]?.created_at) ?? null, published_in_window: inWindow.length }
+}
+
 /** 一个客户的全部事实。任何一张表读不到就抛（自测这一步重跑），不当成「没有记录」。 */
 export async function loadLineFacts(db: SupabaseClient, clientId: string, now: Date, opts: LoaderOptions): Promise<LineFacts> {
   const since = daysAgo(now, LOOKBACK_DAYS)
@@ -158,7 +179,7 @@ export async function loadLineFacts(db: SupabaseClient, clientId: string, now: D
     readMeasurements(db, clientId, measureSince),
     readStories(db, clientId, since),
     readLatest(db, 'daily_plan_posts', 'daily_plan_auto_publish_attempts', 'scheduled_publish_time', { status: 'published' }, clientId, now),
-    readLatest(db, 'youtube_receipts', 'youtube_publish_receipts', 'created_at', { status: 'published', no_publish: false }, clientId, now),
+    readYouTube(db, clientId, since, now),
     opts.loadConnections(clientId),
   ])
   return {
@@ -172,7 +193,7 @@ export async function loadLineFacts(db: SupabaseClient, clientId: string, now: D
     factory_auto_order: client.autoOrder,
     stories,
     daily_plan_posts: { last_published_at: dailyPlanLast },
-    youtube: { last_published_at: youtubeLast },
+    youtube: youtubeLast,
     social_facts: client.social,
     connections,
     instagram_available: opts.instagramAvailable,

@@ -42,11 +42,9 @@ export const RENEWS_ITSELF: Readonly<Record<CheckedPlatform, boolean>> = {
   tiktok: true,
 }
 
-const YOUTUBE_OUTLET_NOTE = '审核页没有 YouTube 出口；另有一条私享上传通道，公开那一步代码里写死只演练'
-
 function outletFor(platform: CheckedPlatform): { wired: boolean; note: string } {
   const outlet = REVIEW_OUTLETS.find(o => o.key === platform)
-  if (!outlet) return { wired: false, note: platform === 'youtube' ? YOUTUBE_OUTLET_NOTE : '审核页没有这个出口' }
+  if (!outlet) return { wired: false, note: '审核页没有这个出口' }
   return { wired: outlet.connected, note: outlet.note }
 }
 

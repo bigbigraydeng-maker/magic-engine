@@ -14,7 +14,7 @@ import { evaluatePublishGates, type GateResult, type PublishGateId } from './gat
 
 const API = 'https://www.googleapis.com/youtube/v3'
 /** An authorization is for one video and goes stale quickly. */
-const AUTHORIZATION_TTL_MS = 30 * 60 * 1000
+export const AUTHORIZATION_TTL_MS = 30 * 60 * 1000
 
 export interface PublishAuthorization {
   videoId: string
