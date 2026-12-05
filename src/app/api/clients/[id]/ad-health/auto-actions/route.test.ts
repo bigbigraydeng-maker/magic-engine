@@ -22,14 +22,26 @@ describe('GET ad-health/auto-actions', () => {
   })
 
   it('returns the records for an operator', async () => {
-    m.access.mockResolvedValue({ ok: true, role: 'admin' })
-    m.load.mockResolvedValueOnce({ records: [{ runId: 'r1' }], truncated: false })
+    m.access.mockResolvedValue({ ok: true, role: 'admin', user: { email: 'fde@example.com' } })
+    m.load.mockResolvedValueOnce({ records: [{ runId: 'r1' }], truncated: false, undo: { r1: { state: 'blocked', reason: 'x', lastTry: null } }, holds: [] })
     const res = await call()
     expect(res.status).toBe(200)
     const body = await res.json()
     expect(body.records).toHaveLength(1)
     expect(body.records[0].runId).toBe('r1')
     expect(body.truncated).toBe(false)
+    expect(body.undo.r1.state).toBe('blocked')
+    expect(body.holds).toEqual([])
+  })
+
+  it('canApprove is true only for an email on the spend-approver list (buttons only; the server re-checks)', async () => {
+    vi.stubEnv('ADS_SPEND_APPROVER_EMAILS', 'pm@example.com')
+    for (const [email, want] of [['pm@example.com', true], ['fde@example.com', false]] as const) {
+      m.access.mockResolvedValue({ ok: true, role: 'admin', user: { email } })
+      m.load.mockResolvedValueOnce({ records: [], truncated: false, undo: {}, holds: [] })
+      expect((await (await call()).json()).canApprove).toBe(want)
+    }
+    vi.unstubAllEnvs()
   })
 
   it('hides the raw error on a failed read', async () => {

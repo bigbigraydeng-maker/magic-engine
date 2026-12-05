@@ -9,7 +9,6 @@ import { CORE_METRIC_NOUN } from '@/lib/ads-strategy/rules/core-metric'
 import { summarizeResultsByType, type ResultSummary } from '@/lib/ads-strategy/portfolio/result-summary'
 import type { LiveTodayView } from '@/lib/ads-strategy/heartbeat/live-view'
 import { HeldCards, type CardFocus } from '@/components/confirmation-card/HeldCards'
-import { AdsExecutionReviewPanel } from '../_components/AdsExecutionReviewPanel'
 import { MeButton, MePill, MeStatCard, MeTable } from '@/components/ui/me-primitives'
 import AdsNextStepCard from './ads-next-step-card'
 import OutsideChangePanel from './outside-change-panel'
@@ -229,9 +228,7 @@ export function AdsHealthTodayTab(props: TodayTabProps) {
         <HeldCards clientId={clientId} refreshKey={refreshKey + (cardFocus?.nonce ?? 0)} hideWhenEmpty focus={cardFocus} onWaitingCount={setConfirmCardCount} />
       </section>
 
-      <section className="mb-6">
-        <AdsExecutionReviewPanel clientId={clientId} />
-      </section>
+      {/* 「改完后的成绩」已并进上面的「自动处理记录」（每条带改前 / 改后 7 天）。PM 2026-12-06 */}
 
       <AdsNextStepCard clientId={clientId} refreshKey={refreshKey} />
 

@@ -18,6 +18,9 @@ import {
   type RawRunRow,
   type RawStepRow,
 } from './records'
+import { UNDO_ACTION_KEY, UNDOABLE_KEYS } from './undo-plan'
+import { undoViewOf, type UndoRunRow, type UndoView } from './undo-view'
+import { listUndoHolds } from './undo-hold'
 
 export const LOOKBACK_DAYS = 30
 export const MAX_RUNS = 50
@@ -27,6 +30,16 @@ export interface AutoActionsResult {
   readonly records: AutoActionRecord[]
   /** 最近 30 天的动作多于 MAX_RUNS 条，只列了最新的那些。 */
   readonly truncated: boolean
+  /** 每条记录（按 runId）能不能撤回、撤到哪一步了。暂停整个系列等不在这里撤的，也给一句原因。 */
+  readonly undo: Record<string, UndoView>
+  /** 撤回之后改成「要人批」、等 PM 回「恢复」的那几类动作。 */
+  readonly holds: UndoHoldView[]
+}
+
+export interface UndoHoldView {
+  readonly actionKey: string
+  readonly label: string
+  readonly heldAt: string
 }
 
 async function pageAll<T>(
@@ -61,6 +74,21 @@ async function loadSteps(sb: SupabaseClient, clientId: string, runIds: string[])
   if (error) throw new Error(`读动作回执失败：${error.message}`)
   const rows: RawStepRow[] = data ?? []
   return rows
+}
+
+async function loadUndoRuns(sb: SupabaseClient, clientId: string, since: string): Promise<UndoRunRow[]> {
+  const { data, error } = await sb.from('action_runs')
+    .select('id, status, input, authorization_decision_id, triggered_by_ref, created_at, finished_at, last_error')
+    .eq('client_id', clientId).eq('action_key', UNDO_ACTION_KEY)
+    .gte('created_at', since).order('created_at', { ascending: false }).limit(200)
+  if (error) throw new Error(`读撤回记录失败：${error.message}`)
+  const rows: UndoRunRow[] = data ?? []
+  return rows
+}
+
+async function loadHolds(sb: SupabaseClient, clientId: string): Promise<UndoHoldView[]> {
+  const holds = await listUndoHolds(sb, clientId, UNDOABLE_KEYS)
+  return holds.map(h => ({ actionKey: h.actionKey, label: ACTION_SPECS[h.actionKey]?.label ?? h.actionKey, heldAt: h.mark.held_at }))
 }
 
 /** 每个广告账户最新一次快照里的时区。读不到的账户不出现在结果里（调用方按 UTC 兜底，同 accountDayKey）。 */
@@ -144,6 +172,8 @@ export async function loadAutoActions(
   const covered = await loadCovered(sb, clientId, [...new Set(keys.map(k => k.platform))], from)
   const accounts = [...new Set(runs.map(r => adAccountOf(r.input)).filter((a): a is string => a !== null))]
   const timezones = await loadTimezones(sb, accounts)
+  const undoRuns = await loadUndoRuns(sb, clientId, since)
+  const undo: Record<string, UndoView> = {}
   const records: AutoActionRecord[] = []
   for (const run of runs) {
     const key = keyOf(run)
@@ -157,7 +187,9 @@ export async function loadAutoActions(
       dayOf: (iso) => accountDayKey(tz, new Date(iso)),
       now,
     })
-    if (record) records.push(record)
+    if (!record) continue
+    records.push(record)
+    undo[run.id] = undoViewOf(run, steps.filter(s => s.run_id === run.id), undoRuns)
   }
-  return { records, truncated: fetched.length > MAX_RUNS }
+  return { records, truncated: fetched.length > MAX_RUNS, undo, holds: await loadHolds(sb, clientId) }
 }
