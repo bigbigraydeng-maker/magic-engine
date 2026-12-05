@@ -13,6 +13,7 @@ import { averageBaselineCpr, evaluateEntityEarlyWarning, isOverPct, type EntityD
 import { defaultEarlyWarningChannels, headline, type EarlyWarningChannels, type EarlyWarningEmailFacts } from './notify-email'
 import { deliverEarlyWarning, loadEarlyWarningRecipients, type EarlyWarningRecipients } from './fde-outreach'
 import { dayMessages, emptyDay, loadEarlyWarningState, pruneState, type DayState, type EarlyWarningState } from './state'
+import { runStopChecks, type StopCheckSender } from './stop-checks'
 import {
   parsePredictiveEarlyWarningConfig,
   predictiveEarlyWarningEnabled,
@@ -82,6 +83,17 @@ export async function runPredictiveEarlyWarning(
       console.error('[early-warning] client round failed', clientId, err instanceof Error ? err.message : err)
       dayOf(state, clientId, clientSnaps[0].accountDay).lines[ROUND_FAILED] = '广告预警这一轮没跑完，可能漏报'
     }
+  }
+  // Stopped ads leave no live sample, so these run for every switched-on client, not only the groups above.
+  try {
+    await runStopChecks({
+      sb, now, channels, state, receipt,
+      isSendHour: (hour) => hour >= SEND_FROM_HOUR && hour < SEND_UNTIL_HOUR,
+      send: (target, key, facts) => send(target, key, 0, facts),
+    })
+  } catch (err) {
+    receipt.clientErrors += 1
+    console.error('[early-warning] stop checks could not list clients', err instanceof Error ? err.message : err)
   }
   receipt.state = pruneState(state, now.toISOString().slice(0, 10))
   return receipt
@@ -227,7 +239,7 @@ async function checkCap(r: ClientRound): Promise<void> {
 }
 
 /** Remembers the alert only when someone got it, so an undelivered one is tried again next round. */
-async function send(r: ClientRound, key: string, cost: number, facts: EarlyWarningEmailFacts): Promise<void> {
+async function send(r: StopCheckSender, key: string, cost: number, facts: EarlyWarningEmailFacts): Promise<void> {
   r.day.lines[key] = headline(facts)
   const { delivered, telegram } = await deliverEarlyWarning(r.sb, r.channels, r.recipients, facts)
   if (telegram !== 'sent' && telegram !== 'skipped') r.day.lines[key] += '（Telegram 没全发出去）'
