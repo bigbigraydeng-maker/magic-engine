@@ -128,10 +128,14 @@ async function readStories(db: SupabaseClient, clientId: string, since: string) 
   return { sent_in_window: sent.filter(at => Date.parse(at) >= Date.parse(since)).length, last_sent_at: sent[0] ?? null }
 }
 
-async function readLatest(db: SupabaseClient, label: string, table: string, column: string, filters: Record<string, string | boolean>, clientId: string): Promise<string | null> {
+/**
+ * 某张表里这个客户最近一次的时间。只认「现在以前」的：排到将来的（还没到点的排期）和空值都不算「最近一次真发出去」。
+ * （SQL 里空值跟任何时间比较都不成立，lte 一并把空值排除掉。）
+ */
+async function readLatest(db: SupabaseClient, label: string, table: string, column: string, filters: Record<string, string | boolean>, clientId: string, now: Date): Promise<string | null> {
   let q = db.from(table).select(column).eq('client_id', clientId)
   for (const [k, v] of Object.entries(filters)) q = q.eq(k, v)
-  const res = await q.order(column, { ascending: false }).limit(1)
+  const res = await q.lte(column, now.toISOString()).order(column, { ascending: false }).limit(1)
   const row = rowsOf(label, res)[0]
   return isRecord(row) ? textOf(row[column]) : null
 }
@@ -147,8 +151,8 @@ export async function loadLineFacts(db: SupabaseClient, clientId: string, now: D
     readPublicOrders(db, clientId),
     readMeasurements(db, clientId, measureSince),
     readStories(db, clientId, since),
-    readLatest(db, 'daily_plan_posts', 'daily_plan_auto_publish_attempts', 'scheduled_publish_time', { status: 'published' }, clientId),
-    readLatest(db, 'youtube_receipts', 'youtube_publish_receipts', 'created_at', { status: 'published', no_publish: false }, clientId),
+    readLatest(db, 'daily_plan_posts', 'daily_plan_auto_publish_attempts', 'scheduled_publish_time', { status: 'published' }, clientId, now),
+    readLatest(db, 'youtube_receipts', 'youtube_publish_receipts', 'created_at', { status: 'published', no_publish: false }, clientId, now),
     opts.loadConnections(clientId),
   ])
   return {

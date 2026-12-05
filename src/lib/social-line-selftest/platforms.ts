@@ -35,7 +35,7 @@ const PROVIDER: Record<CheckedPlatform, string> = {
  * - YouTube：每次用的时候自己续。
  * - TikTok：短期凭据每次用的时候拿长期凭据换新的（src/lib/tiktok/token.ts），记录上的到期时间过了不代表断了。
  */
-const RENEWS_ITSELF: Record<CheckedPlatform, boolean> = {
+export const RENEWS_ITSELF: Readonly<Record<CheckedPlatform, boolean>> = {
   facebook: false,
   instagram: false,
   youtube: true,
@@ -83,14 +83,17 @@ function lastPublished(platform: CheckedPlatform, f: LineFacts): PlatformCheck['
   return { at: null, source: 'no_dated_record' }
 }
 
-/** 一个平台的短词。顺序 = 先说最挡路的：没连 → 授权已过期 → 要处理 → 要核对 → 没接 → 授权快到期 → 通。 */
+/**
+ * 一个平台的短词。顺序 = 先说最挡路的：没连 → 授权已过期 → 要处理 → 要核对 → 授权快到期 → 没接 → 通。
+ * 「授权快到期」排在「没接」前面：不能自己续的平台（Instagram 出口还没接）也要提前预警，不然只会从「没接」直接跳成「授权已过期」。
+ */
 export function platformWord(input: { authorization: string; renewsItself: boolean; daysLeft: number | null; outletWired: boolean }): PlatformWord {
   const { authorization, renewsItself, daysLeft, outletWired } = input
   if (authorization === 'not_connected' || authorization === 'target_missing' || authorization === 'not_available') return '没连'
   if (authorization === 'needs_attention') return !renewsItself && daysLeft !== null && daysLeft < 0 ? '授权已过期' : '要处理'
   if (authorization !== 'saved' && authorization !== 'refresh_pending') return '要核对'
-  if (!outletWired) return '没接'
   if (!renewsItself && daysLeft !== null && daysLeft < EXPIRY_WARN_DAYS) return daysLeft < 0 ? '授权已过期' : '授权快到期'
+  if (!outletWired) return '没接'
   return '通'
 }
 

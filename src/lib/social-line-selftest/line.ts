@@ -8,7 +8,13 @@
 
 import { platformsText } from './platforms'
 import { summarize } from './stations'
-import { SOCIAL_STATION_NAMES, type ClientExam, type PlatformCheck, type SocialStationResult } from './types'
+import { SOCIAL_STATION_NAMES, type ClientExam, type PlatformCheck, type SocialStationResult, type SocialStationStatus } from './types'
+
+/** 不算「断」、只是停在这一站的两种情况，括号里给 PM 的说明。 */
+const PAUSED_NOTE: Partial<Record<SocialStationStatus, string>> = {
+  waiting: '还没到时候',
+  not_planned: '这周计划没排短视频',
+}
 
 /** 单个客户那一行（不带「社媒自测：」和客户名）。 */
 export function clientLine(stations: readonly SocialStationResult[], platforms: readonly PlatformCheck[]): string {
@@ -17,8 +23,9 @@ export function clientLine(stations: readonly SocialStationResult[], platforms: 
   if (brokenAt !== null) {
     const name = SOCIAL_STATION_NAMES[brokenAt - 1]
     const stop = stations.find(s => s.station === brokenAt)
-    head = stop?.status === 'waiting'
-      ? `6 站通了 ${passedCount} 站，停在第 ${brokenAt} 站「${name}」（还没到时候）`
+    const note = stop ? PAUSED_NOTE[stop.status] : undefined
+    head = note
+      ? `6 站通了 ${passedCount} 站，停在第 ${brokenAt} 站「${name}」（${note}）`
       : `6 站通了 ${passedCount} 站，断在第 ${brokenAt} 站「${name}」`
   }
   return `${head}；${platformsText(platforms)}`

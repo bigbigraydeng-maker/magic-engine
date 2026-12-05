@@ -69,28 +69,50 @@ export interface FailureTools {
   notify: (text: string) => Promise<unknown>
 }
 
-const DEFAULT_FAILURE_TOOLS: FailureTools = { closeRun: finishCronRunIfOpen, notify: sendToOps }
+/**
+ * 失败的那一轮是不是演练：onFailure 拿到的是「函数失败」事件，原来叫醒它的事件在 event.data.event 里。
+ * 跟 requestFromEvent 同一个口径：定时器叫醒的永远不是演练；手动叫醒看 data.dry_run === true。
+ */
+export function failedRunWasDryRun(original: unknown): boolean {
+  if (typeof original !== 'object' || original === null) return false
+  const ev = original as { name?: unknown; data?: unknown }
+  if (ev.name === SCHEDULED_TIMER_EVENT) return false
+  const data = typeof ev.data === 'object' && ev.data !== null ? (ev.data as { dry_run?: unknown }) : {}
+  return data.dry_run === true
+}
 
-/** 重跑也不行（读库失败 / 别的意外）：给 PM 推「今天这轮没跑完」→ 收口自己这一轮的运行记录（记失败）。 */
+/**
+ * 重跑也不行（读库失败 / 别的意外）：先收口自己这一轮的运行记录（记失败），再给 PM 推「今天这轮没跑完」。
+ * 先收口：推送卡住或报错都不会让运行记录一直挂着「进行中」。演练那一轮不推，只记失败。
+ * 默认工具在调用时才取（不在文件加载时取），测试替换运行记录模块时不会因为少一个导出而整文件加载失败。
+ */
 export async function handleSocialSelftestFailure(
-  input: { runId: string | null; message: string; failedAt: Date },
-  tools: FailureTools = DEFAULT_FAILURE_TOOLS,
+  input: { runId: string | null; message: string; failedAt: Date; dryRun?: boolean },
+  tools?: FailureTools,
 ): Promise<'closed' | 'already_terminal' | 'no_run_id'> {
+  const t = tools ?? { closeRun: finishCronRunIfOpen, notify: sendToOps }
+  let closed: 'closed' | 'already_terminal' | 'no_run_id' = 'no_run_id'
   try {
-    await tools.notify(buildSocialAbortLine(input.message))
-  } catch (err) {
-    console.error('[social-line-selftest] abort line not delivered', err instanceof Error ? err.message : String(err))
+    if (input.runId) {
+      closed = await t.closeRun(
+        SOCIAL_LINE_SELFTEST_JOB,
+        cronRunIdFromInngestRun(input.runId),
+        { processed: 0, completed: 0, failed: 1, error: `retries exhausted: ${input.message}`.slice(0, 500) },
+        input.failedAt,
+      )
+    } else {
+      console.error('[social-line-selftest] onFailure without run_id', input.message)
+    }
+  } finally {
+    if (!input.dryRun) {
+      try {
+        await t.notify(buildSocialAbortLine(input.message))
+      } catch (err) {
+        console.error('[social-line-selftest] abort line not delivered', err instanceof Error ? err.message : String(err))
+      }
+    }
   }
-  if (!input.runId) {
-    console.error('[social-line-selftest] onFailure without run_id', input.message)
-    return 'no_run_id'
-  }
-  return tools.closeRun(
-    SOCIAL_LINE_SELFTEST_JOB,
-    cronRunIdFromInngestRun(input.runId),
-    { processed: 0, completed: 0, failed: 1, error: `retries exhausted: ${input.message}`.slice(0, 500) },
-    input.failedAt,
-  )
+  return closed
 }
 
 export const socialLineSelftest = inngest.createFunction(
@@ -106,6 +128,7 @@ export const socialLineSelftest = inngest.createFunction(
         runId: typeof event.data.run_id === 'string' ? event.data.run_id : null,
         message: error?.message || 'unknown error',
         failedAt,
+        dryRun: failedRunWasDryRun(event.data.event),
       })
     },
   },

@@ -14,6 +14,15 @@ export const MEASURE_DUE_HOURS = 96
 /** 读数窗口：只认 72 小时那一次（4 小时那次太早，不算回头看）。 */
 export const MEASURE_WINDOW_HOURS = 72
 
+/**
+ * 读到数之后，多少天内还算「下一份带回看建议的每周计划还没到时候」：每周一早上出回看建议、
+ * 当天的每周计划带上它，一周 7 天 + 一天余量。过了这么久还没有计划带上读数之后的回看建议，才算断。
+ */
+export const LEARNING_DUE_DAYS = 8
+
+/** 每周计划里算「短视频」的条目形式（第 2 站：计划里一条都没排时，这站不考）。 */
+export const VIDEO_PLAN_FORMAT = 'reel'
+
 /** 回头看算「读到了」的回执状态：ok = 全读到；partial = 读到一部分。unmeasurable 不算。 */
 export const MEASURED_STATUSES: readonly string[] = ['ok', 'partial']
 

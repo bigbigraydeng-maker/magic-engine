@@ -3,7 +3,10 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import type { CronRunFinishOpts } from '@/lib/cron/run-logger'
+import { clientLine } from '../line'
+import { checkPlatforms } from '../platforms'
 import { runSocialSelftestRound, type SocialSelftestDeps } from '../run'
+import { station } from '../stations'
 import type { DeliveryStatus } from '../types'
 import { NOW, facts, iso, order } from './fixtures'
 
@@ -97,5 +100,25 @@ describe('社媒自测一轮', () => {
     const { d } = deps()
     await runSocialSelftestRound({ run: <T,>(id: string, fn: () => Promise<T>) => { ids.push(id); return fn() } }, d, 'run-1', { trigger: 'cron', dryRun: false })
     expect(ids).toEqual(['log-start', 'exam-round', 'deliver-line', 'log-finish'])
+  })
+})
+
+describe('推给 PM 的那一行：停在某站的两种说法', () => {
+  const platforms = checkPlatforms(facts(), NOW)
+  const pass = (n: 1 | 2 | 3 | 4 | 5 | 6) => station(n, 'pass', '')
+
+  it('还没到时候 → 「停在」+「（还没到时候）」，不说「断在」', () => {
+    const line = clientLine([pass(1), pass(2), pass(3), pass(4), station(5, 'waiting', ''), station(6, 'not_reached', '')], platforms)
+    expect(line).toBe('6 站通了 4 站，停在第 5 站「回头看」（还没到时候）；Facebook 通、Instagram 没连、YouTube 没连、TikTok 没连')
+  })
+
+  it('这周计划没排短视频 → 「停在第 2 站「出片」（这周计划没排短视频）」', () => {
+    const line = clientLine([pass(1), station(2, 'not_planned', ''), station(3, 'not_reached', ''), station(4, 'not_reached', ''), station(5, 'not_reached', ''), station(6, 'not_reached', '')], platforms)
+    expect(line).toBe('6 站通了 1 站，停在第 2 站「出片」（这周计划没排短视频）；Facebook 通、Instagram 没连、YouTube 没连、TikTok 没连')
+  })
+
+  it('真断了 → 「断在」，不带括号', () => {
+    const line = clientLine([pass(1), station(2, 'break', ''), station(3, 'not_reached', ''), station(4, 'not_reached', ''), station(5, 'not_reached', ''), station(6, 'not_reached', '')], platforms)
+    expect(line).toMatch(/^6 站通了 1 站，断在第 2 站「出片」；/)
   })
 })

@@ -3,8 +3,8 @@
  *
  * 六站名字固定、跟系统无关（考卷 §1）：
  *   1 选题 → 2 出片 → 3 审 → 4 发布 → 5 回头看 → 6 记下来交回选题。
- * 每站四种结果：pass（通）/ break（断，带原因）/ waiting（零件在、只是还没到时候，例如发出去还不满 72 小时）/
- * not_reached（前一站没通，这站没轮到；原始结果留在 evidence.raw_status）。
+ * 每站五种结果：pass（通）/ break（断，带原因）/ waiting（零件在、只是还没到时候，例如发出去还不满 96 小时）/
+ * not_planned（这周计划本来就没排短视频，第 2 站不考）/ not_reached（前一站没通，这站没轮到；原始结果留在 evidence.raw_status）。
  * 「通了 N 站」= 从第 1 站起连续通过的站数；「断在第 X 站」= 第一个不通的站。
  *
  * 🔴 全部按 ME 自己库里的记录判，没有去平台那头实测（考卷 §5）。
@@ -16,7 +16,7 @@ export type { DeliveryStatus }
 
 export const SOCIAL_STATION_NAMES = ['选题', '出片', '审', '发布', '回头看', '记下来交回选题'] as const
 export type SocialStationNo = 1 | 2 | 3 | 4 | 5 | 6
-export type SocialStationStatus = 'pass' | 'break' | 'waiting' | 'not_reached'
+export type SocialStationStatus = 'pass' | 'break' | 'waiting' | 'not_planned' | 'not_reached'
 
 export type EvidenceValue = string | number | boolean | null | string[]
 

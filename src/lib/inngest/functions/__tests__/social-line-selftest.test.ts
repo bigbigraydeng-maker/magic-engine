@@ -6,6 +6,7 @@ import {
   SOCIAL_LINE_SELFTEST_CRON,
   SOCIAL_LINE_SELFTEST_FUNCTION_ID,
   SOCIAL_LINE_SELFTEST_JOB,
+  failedRunWasDryRun,
   handleSocialSelftestFailure,
   requestFromEvent,
   socialLineSelftest,
@@ -43,6 +44,39 @@ describe('social-line-selftest 外壳', () => {
     expect(out).toBe('closed')
     expect(t.notify).toHaveBeenCalledWith('社媒自测：今天这轮没跑完（自测自己出了问题，不是社媒线断了）——orders_read_failed: timeout')
     expect(t.closeRun).toHaveBeenCalledWith(SOCIAL_LINE_SELFTEST_JOB, expect.any(String), expect.objectContaining({ failed: 1, error: 'retries exhausted: orders_read_failed: timeout' }), expect.any(Date))
+  })
+
+  it('先收口运行记录、再推送（推送卡住也不会让运行记录一直挂着「进行中」）', async () => {
+    const order: string[] = []
+    const t = tools({
+      closeRun: vi.fn(async () => { order.push('close'); return 'closed' as const }),
+      notify: vi.fn(async () => { order.push('notify'); return 'sent' }),
+    })
+    await handleSocialSelftestFailure({ runId: 'r-1', message: 'boom', failedAt: new Date() }, t)
+    expect(order).toEqual(['close', 'notify'])
+  })
+
+  it('收口本身抛错 → 照样把「今天这轮没跑完」推出去', async () => {
+    const t = tools({ closeRun: vi.fn(async () => { throw new Error('db down') }) })
+    await expect(handleSocialSelftestFailure({ runId: 'r-1', message: 'boom', failedAt: new Date() }, t)).rejects.toThrow('db down')
+    expect(t.notify).toHaveBeenCalledTimes(1)
+  })
+
+  it('🔴 演练那一轮失败 → 只记失败，不推送', async () => {
+    const t = tools()
+    await expect(handleSocialSelftestFailure({ runId: 'r-1', message: 'boom', failedAt: new Date(), dryRun: true }, t)).resolves.toBe('closed')
+    expect(t.closeRun).toHaveBeenCalledTimes(1)
+    expect(t.notify).not.toHaveBeenCalled()
+  })
+
+  it('失败的那一轮是不是演练：跟 requestFromEvent 同一口径（定时器叫醒永远不是演练）', () => {
+    expect(failedRunWasDryRun({ name: SOCIAL_LINE_SELFTEST_REQUESTED, data: { dry_run: true } })).toBe(true)
+    expect(failedRunWasDryRun({ name: 'inngest/function.invoked', data: { dry_run: true } })).toBe(true)
+    expect(failedRunWasDryRun({ name: SOCIAL_LINE_SELFTEST_REQUESTED, data: { dry_run: 'yes' } })).toBe(false)
+    expect(failedRunWasDryRun({ name: 'inngest/scheduled.timer', data: { dry_run: true } })).toBe(false)
+    expect(failedRunWasDryRun({ name: SOCIAL_LINE_SELFTEST_REQUESTED })).toBe(false)
+    expect(failedRunWasDryRun(undefined)).toBe(false)
+    expect(failedRunWasDryRun('not-an-event')).toBe(false)
   })
 
   it('推送本身也失败 → 不影响收口运行记录；没有运行编号 → 不收口', async () => {

@@ -2,7 +2,7 @@
  * 四平台体检：每个平台一个短词 + 回执细节（考卷 §6）。全部按库里的记录判。
  */
 import { describe, expect, it } from 'vitest'
-import { checkPlatforms, platformWord, platformsText } from '../platforms'
+import { RENEWS_ITSELF, checkPlatforms, platformWord, platformsText } from '../platforms'
 import { CHANNEL_ID, NOW, conn, facts, iso, publicOrder } from './fixtures'
 
 const YT_SCOPES = [
@@ -65,11 +65,20 @@ describe('四平台体检', () => {
     expect(p.tiktok.last_published).toEqual({ at: null, source: 'no_dated_record' })
   })
 
+  it('🔴 谁能自己续授权：钉死。Facebook、Instagram 不能（要提前预警）；YouTube、TikTok 用的时候自己续', () => {
+    // TikTok 记成能自己续：src/lib/tiktok/token.ts 每次用都拿长期凭据换新的。
+    // connection-health.ts 的心跳表把 TikTok 记成不能续，那是它的误报（考卷「老版对照」写了），这里不跟着错。
+    expect(RENEWS_ITSELF).toEqual({ facebook: false, instagram: false, youtube: true, tiktok: true })
+  })
+
   it('短词的先后：最挡路的先说', () => {
     expect(platformWord({ authorization: 'needs_attention', renewsItself: false, daysLeft: -3, outletWired: false })).toBe('授权已过期')
     expect(platformWord({ authorization: 'needs_attention', renewsItself: false, daysLeft: 20, outletWired: true })).toBe('要处理')
     expect(platformWord({ authorization: 'ambiguous', renewsItself: false, daysLeft: 20, outletWired: true })).toBe('要核对')
-    expect(platformWord({ authorization: 'saved', renewsItself: false, daysLeft: 2, outletWired: false })).toBe('没接')
+    // 不能自己续、出口也没接（Instagram 的样子）：快到期要先说，不能一直报「没接」直到过期
+    expect(platformWord({ authorization: 'saved', renewsItself: false, daysLeft: 2, outletWired: false })).toBe('授权快到期')
+    expect(platformWord({ authorization: 'saved', renewsItself: false, daysLeft: 30, outletWired: false })).toBe('没接')
+    expect(platformWord({ authorization: 'saved', renewsItself: true, daysLeft: 2, outletWired: false })).toBe('没接')
     expect(platformWord({ authorization: 'saved', renewsItself: true, daysLeft: -5, outletWired: true })).toBe('通')
     expect(platformWord({ authorization: 'saved', renewsItself: false, daysLeft: 7, outletWired: true })).toBe('通')
     expect(platformWord({ authorization: 'saved', renewsItself: false, daysLeft: 6, outletWired: true })).toBe('授权快到期')

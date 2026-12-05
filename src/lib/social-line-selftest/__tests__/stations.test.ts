@@ -47,6 +47,19 @@ describe('第 2 站 出片', () => {
     const r = judgeProduction(facts({ orders: [order({ status: 'failed' }), order({ id: 'b', has_video: false }), order({ id: 'c', created_at: iso(20) })] }), NOW)
     expect(r.status).toBe('break')
   })
+
+  it('这周计划一条短视频都没排、工厂也没自己定题 → 这站不考（not_planned），不算断', () => {
+    const r = judgeProduction(facts({ plans: [plan({ formats: { story: 3, image_post: 1 } })], orders: [] }), NOW)
+    expect(r.status).toBe('not_planned')
+    expect(r.basis).toContain('2026-11-30 那周的计划没排短视频')
+  })
+
+  it('计划排了短视频却没出片，或工厂自己定了题却没出片 → 断（不能借「没排」躲过去）', () => {
+    expect(judgeProduction(facts({ plans: [plan({ formats: { reel: 1 } })], orders: [] }), NOW).status).toBe('break')
+    const sysTopic = order({ source_kind: 'system_topic', has_video: false, created_at: iso(2) })
+    expect(judgeProduction(facts({ plans: [plan({ formats: { story: 3 } })], orders: [sysTopic] }), NOW).status).toBe('break')
+    expect(judgeProduction(facts({ plans: [], orders: [] }), NOW).status).toBe('break')
+  })
 })
 
 describe('第 3 站 审', () => {
@@ -94,11 +107,14 @@ describe('第 4 站 发布（PM 点头 → 发出 → 读回确认）', () => {
 })
 
 describe('第 5 站 回头看', () => {
-  it('公开还不满 96 小时 → 还没到时候（waiting），不算断', () => {
-    expect(judgeLookBack(facts({ public_orders: [publicOrder('p1', 2)] }), NOW).status).toBe('waiting')
+  it('公开还不满 96 小时（95 小时）→ 还没到时候（waiting），不算断，说明里写 96 小时', () => {
+    const r = judgeLookBack(facts({ public_orders: [publicOrder('p1', 95 / 24)] }), NOW)
+    expect(r.status).toBe('waiting')
+    expect(r.basis).toContain('96 小时')
   })
 
-  it('满了没读到数 → 断；读不出来（unmeasurable）也不算读到', () => {
+  it('满 96 小时（97 小时）没读到数 → 断；读不出来（unmeasurable）也不算读到', () => {
+    expect(judgeLookBack(facts({ public_orders: [publicOrder('p1', 97 / 24)] }), NOW).status).toBe('break')
     const f = facts({ public_orders: [publicOrder('p1', 6)], measurements: [{ post_id: `${'9'.repeat(10)}_v-p1`, status: 'unmeasurable', measured_at: iso(3) }] })
     expect(judgeLookBack(f, NOW).status).toBe('break')
   })
@@ -107,18 +123,49 @@ describe('第 5 站 回头看', () => {
     const f = facts({ public_orders: [publicOrder('p1', 6)], measurements: [{ post_id: '1234567890_v-p1', status: 'partial', measured_at: iso(3) }] })
     expect(judgeLookBack(f, NOW).status).toBe('pass')
   })
+
+  it('不满 96 小时但已经读到数了 → 通（不是「还没到时候」）', () => {
+    const f = facts({ public_orders: [publicOrder('p1', 3.5)], measurements: [{ post_id: 'v-p1', status: 'ok', measured_at: iso(0, 12) }] })
+    const r = judgeLookBack(f, NOW)
+    expect(r.status).toBe('pass')
+    expect(r.basis).toBe('1 条片读到了 72 小时的数')
+  })
+
+  it('🔴 编号只是包含、不是「等于」或「_ 结尾」的读数不算这条片的', () => {
+    const f = facts({ public_orders: [publicOrder('p1', 6)], measurements: [{ post_id: 'v-p1-other', status: 'ok', measured_at: iso(3) }, { post_id: 'xv-p1', status: 'ok', measured_at: iso(3) }] })
+    expect(judgeLookBack(f, NOW).status).toBe('break')
+  })
 })
 
 describe('第 6 站 记下来交回选题', () => {
+  // 读到数在 iso(3) = 新西兰 2026-12-03；回看建议日期要晚于这天才算带上了这次的数
   const measured = { public_orders: [publicOrder('p1', 6)], measurements: [{ post_id: 'v-p1', status: 'ok', measured_at: iso(3) }] }
+  const longAgo = { public_orders: [publicOrder('p1', 12)], measurements: [{ post_id: 'v-p1', status: 'ok', measured_at: iso(9) }] }
 
-  it('读到数之后排的每周计划带上了回看建议 → 通', () => {
-    expect(judgeLearning(facts({ ...measured, plans: [plan({ created_at: iso(1), readback_read: 'ok' })] }), NOW).status).toBe('pass')
+  it('读到数之后排的每周计划带上了更新的回看建议 → 通', () => {
+    const r = judgeLearning(facts({ ...measured, plans: [plan({ created_at: iso(1), readback_read: 'ok', readback_as_of: '2026-12-05' })] }), NOW)
+    expect(r.status).toBe('pass')
+    expect(r.evidence).toMatchObject({ plans_with_readback: 1, first_measured_on: '2026-12-03', latest_plan_readback_as_of: '2026-12-05' })
   })
 
-  it('计划没带回看建议，或者是读到数之前排的 → 断', () => {
-    expect(judgeLearning(facts({ ...measured, plans: [plan({ created_at: iso(1), readback_read: 'none' })] }), NOW).status).toBe('break')
-    expect(judgeLearning(facts({ ...measured, plans: [plan({ created_at: iso(5), readback_read: 'ok' })] }), NOW).status).toBe('break')
+  it('🔴 计划是读到数之后重存的，但沿用的是旧回看建议（日期不晚于读到数那天）→ 不算通', () => {
+    for (const asOf of ['2026-11-30', '2026-12-03']) {
+      const r = judgeLearning(facts({ ...measured, plans: [plan({ created_at: iso(1), readback_read: 'ok', readback_as_of: asOf })] }), NOW)
+      expect(r.status).not.toBe('pass')
+    }
+    expect(judgeLearning(facts({ ...measured, plans: [plan({ created_at: iso(1), readback_read: 'ok', readback_as_of: null })] }), NOW).status).not.toBe('pass')
+  })
+
+  it('读到数还不满 8 天、还没有新计划带上它 → 还没到时候（waiting），不算断', () => {
+    expect(judgeLearning(facts({ ...measured, plans: [] }), NOW).status).toBe('waiting')
+    expect(judgeLearning(facts({ ...measured, plans: [plan({ created_at: iso(1), readback_read: 'none' })] }), NOW).status).toBe('waiting')
+    expect(judgeLearning(facts({ ...measured, plans: [plan({ created_at: iso(5), readback_read: 'ok', readback_as_of: '2026-12-05' })] }), NOW).status).toBe('waiting')
+  })
+
+  it('读到数已经 8 天以上，之后的计划都没带上 → 断', () => {
+    const r = judgeLearning(facts({ ...longAgo, plans: [plan({ created_at: iso(1), readback_read: 'none' })] }), NOW)
+    expect(r.status).toBe('break')
+    expect(r.basis).toContain('8 天以上')
   })
 
   it('没有读到数的片 → 断', () => {
@@ -132,6 +179,12 @@ describe('串起来', () => {
     expect(chained.map(s => s.status)).toEqual(['pass', 'break', 'not_reached', 'not_reached', 'not_reached', 'not_reached'])
     expect(chained[2].evidence).toMatchObject({ raw_status: 'pass', raw_basis: 'c' })
     expect(summarize(chained)).toEqual({ passedCount: 1, brokenAt: 2 })
+  })
+
+  it('第 2 站「这周没排短视频」也算停在这一站，后面都没轮到', () => {
+    const chained = chainStations([station(1, 'pass', ''), station(2, 'not_planned', ''), station(3, 'break', ''), station(4, 'break', ''), station(5, 'break', ''), station(6, 'break', '')])
+    expect(summarize(chained)).toEqual({ passedCount: 1, brokenAt: 2 })
+    expect(chained.slice(2).every(s => s.status === 'not_reached')).toBe(true)
   })
 
   it('「还没到时候」也算停在这一站', () => {
@@ -151,7 +204,7 @@ describe('串起来', () => {
 
   it('整条走通 → 6 站全通', () => {
     const f = facts({
-      plans: [plan({ created_at: iso(1), readback_read: 'ok' })],
+      plans: [plan({ created_at: iso(1), readback_read: 'ok', readback_as_of: '2026-12-05' })],
       public_orders: [publicOrder('p1', 6)],
       measurements: [{ post_id: 'v-p1', status: 'ok', measured_at: iso(3) }],
     })

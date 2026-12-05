@@ -103,6 +103,21 @@ describe('读事实', () => {
     expect(ops.map(o => o.table)).not.toContain('social_sources')
   })
 
+  it('「最近一次真发出去」只认现在以前的：排到将来的帖子、没有时间的行都不算', async () => {
+    state.fake!.db.daily_plan_auto_publish_attempts = [
+      { client_id: A, status: 'published', scheduled_publish_time: iso(-2) },
+      { client_id: A, status: 'published', scheduled_publish_time: null },
+      { client_id: A, status: 'published', scheduled_publish_time: iso(6) },
+    ]
+    state.fake!.db.youtube_publish_receipts = [
+      { client_id: A, status: 'published', no_publish: false, created_at: iso(-1) },
+      { client_id: A, status: 'published', no_publish: false, created_at: iso(8) },
+    ]
+    const f = await loadLineFacts(supabaseAdmin, A, NOW, opts)
+    expect(f.daily_plan_posts.last_published_at).toBe(iso(6))
+    expect(f.youtube.last_published_at).toBe(iso(8))
+  })
+
   it('任何一张表读不到 → 抛错（让这一步重跑），不当成没有记录', async () => {
     state.fake!.failTables.add('story_items')
     await expect(loadLineFacts(supabaseAdmin, A, NOW, opts)).rejects.toThrow('stories_read_failed')

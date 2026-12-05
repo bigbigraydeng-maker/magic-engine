@@ -87,7 +87,7 @@ describe('整轮真跑（只有数据库和网络是假的）', () => {
     expect(body.text).toBe(receipt.line)
     expect(receipt.line).toBe('社媒自测：6 站通了 3 站，断在第 4 站「发布」；Facebook 授权快到期、Instagram 没连、YouTube 没连、TikTok 没连')
 
-    const log = state.fake!.db.cron_run_logs.find(r => r.job_name === SOCIAL_LINE_SELFTEST_JOB || r.status === 'completed')
+    const log = state.fake!.db.cron_run_logs.find(r => r.job_name === SOCIAL_LINE_SELFTEST_JOB && r.status === 'completed')
     expect(log?.status).toBe('completed')
   })
 
@@ -123,6 +123,8 @@ describe('🔴 源码护栏：共享代码里没有写库、网络调用、授�
     const src = readFileSync(file, 'utf8')
     expect(src).not.toMatch(/\.(insert|update|upsert|delete|rpc)\(/)
     expect(src).not.toMatch(/\bfetch\(/)
+    // 主机器人服务器只发不收：不挂接收地址、不读消息、不接仓库里现成的接收入口（接了会顶掉 PM 电脑上的收信程序）
+    expect(src).not.toMatch(/setWebhook|getUpdates|webhooks\/telegram/)
     expect(src).not.toMatch(/access_token|refresh_token|_enc\b/)
     expect(src).not.toMatch(/select\(\s*['"]\*['"]\s*\)/)
     expect(src).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i)
