@@ -140,6 +140,34 @@ describe('回执：丢弃原因代号和模型原话（12-06 演练两条全被�
   })
 })
 
+describe('回执：重问了没有、每次的状态（12-06 第二次演练读不出来、没有重问）', () => {
+  const attempts = [
+    { status: 'unreadable' as const, kept: 0, dropped: 0, drop_reasons: [], error: null, ms: 1000 },
+    { status: 'used' as const, kept: 0, dropped: 0, drop_reasons: [], error: null, ms: 900 },
+  ]
+  const retried = { text: '{"proposals":[]}', costUsd: 0.02, error: null, attempts, chosenAttempt: 2, rawAttempts: ['坏的', '{"proposals":[]}'] }
+  const deps = { loadChatIds: async () => ['1'], sendTelegram: vi.fn(async () => 'sent' as const) }
+
+  it('演练：记重问、每次状态、用了第几次，两次原话都存', async () => {
+    const r = await finishWeekly(prepared(), retried, { dryRun: true, deps })
+    expect(r.receipt).toMatchObject({
+      model_retried: true, model_attempts: attempts, model_chosen_attempt: 2,
+      model_raw_attempts: ['坏的', '{"proposals":[]}'], model_status: 'used', model_cost_usd: 0.02,
+    })
+  })
+
+  it('真推：照记状态，原话一律不存', async () => {
+    const r = await finishWeekly(prepared(), retried, { dryRun: false, deps })
+    expect(r.receipt).toMatchObject({ model_retried: true, model_raw: null, model_raw_attempts: null })
+  })
+
+  it('没问过模型（台账不全 / 读台账失败）：没有重问、没有次数', async () => {
+    expect(failedClientReceipt('c1', true, 'x')).toMatchObject({ model_retried: false, model_attempts: [], model_chosen_attempt: null, model_raw_attempts: null })
+    const r = await finishWeekly(prepared(), answer, { dryRun: true, deps })
+    expect(r.receipt).toMatchObject({ model_retried: false, model_attempts: [], model_chosen_attempt: null, model_raw_attempts: [] })
+  })
+})
+
 describe('台账不全时不请模型（子牙、魏征第二轮）', () => {
   it('就算有模型回答也不用：状态记 skipped、一条不留，消息写不请模型', async () => {
     const p = prepared()
