@@ -37,6 +37,7 @@ import {
   suggestedTestDailyBudget,
   validateProposals,
   type ModelStatus,
+  type DropReason,
   type ValidatedProposals,
   type WeeklyContext,
   type WeeklyUnitInput,
@@ -60,6 +61,10 @@ export interface WeeklyClientReceipt {
   model_cost_usd: number
   proposals_kept: number
   proposals_dropped: number
+  /** 每条被丢的提议一个原因代号（只记代号，不记内容）；没有就是空数组 */
+  proposals_drop_reasons?: DropReason[]
+  /** 模型原话：只有演练才存，真推时一律 null（跟消息原文同一个规矩） */
+  model_raw?: string | null
   delivery: EarlyWarningTelegramStatus | 'dry_run' | 'not_sent'
   dry_run: boolean
   message_chars: number
@@ -116,7 +121,8 @@ const defaultDeps: WeeklyRunDeps = {
 export function failedClientReceipt(clientId: string, dryRun: boolean, error: string, prepareMs: number | null = null): WeeklyClientReceipt {
   return {
     client_id: clientId, ok: false, error, as_of: null, breakpoints: [], model_status: 'skipped', model_error: null,
-    model_cost_usd: 0, proposals_kept: 0, proposals_dropped: 0, delivery: 'not_sent', dry_run: dryRun, message_chars: 0,
+    model_cost_usd: 0, proposals_kept: 0, proposals_dropped: 0, proposals_drop_reasons: [], model_raw: null,
+    delivery: 'not_sent', dry_run: dryRun, message_chars: 0,
     weekly_error: null, prepare_ms: prepareMs,
   }
 }
@@ -260,7 +266,10 @@ export async function finishWeekly(
     client_id: p.clientId, ok: !undelivered, error: undelivered ? `消息没推出去：${delivery}` : null,
     as_of: p.ledger.asOfDate, breakpoints: p.breakpoints.map(b => b.code),
     model_status: proposals.status, model_error: answer.error, model_cost_usd: answer.costUsd,
-    proposals_kept: proposals.kept.length, proposals_dropped: proposals.dropped, delivery, dry_run: opts.dryRun,
+    proposals_kept: proposals.kept.length, proposals_dropped: proposals.dropped,
+    proposals_drop_reasons: proposals.dropReasons ?? [],
+    model_raw: opts.dryRun && answer.text !== null ? answer.text.slice(0, 4000) : null,
+    delivery, dry_run: opts.dryRun,
     message_chars: message.length, weekly_error: p.weeklyError, prepare_ms: p.prepareMs,
   }
   return { receipt, message, ledger: p.ledger, breakpoints: p.breakpoints }

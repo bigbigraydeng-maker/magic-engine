@@ -233,7 +233,7 @@ describe('formatWeeklyMessage', () => {
   it('mentions unreadable model', () => {
     const proposals: ValidatedProposals = { kept: [], dropped: 0, status: 'unreadable' }
     const text = formatWeeklyMessage({ ctx: baseCtx, ledger: ledger(), breakpoints: [], proposals, budget: null })
-    expect(text).toContain('这周模型读不到')
+    expect(text).toContain('这周模型没给出能读的回答')
   })
 
   it('renders a kept proposal with ref label and budget', () => {
