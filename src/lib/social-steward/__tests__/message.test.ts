@@ -93,6 +93,12 @@ describe('社媒总管消息', () => {
     expect(text).toContain('· 还没传（每天早上自动补传，一次最多 4 条）：1 条——「Waiting」')
   })
 
+  it('周卡已经把片名截到 40 字：截过的片名后面加「…」，不留半截空格', () => {
+    const cut = 'China Unveiled short 2 — floor 22, just '
+    const text = buildStewardMessage([facts({ youtube: yt({ films: [film({ title: cut, state: 'not_uploaded' })] }) })], MON, 'unused')
+    expect(text).toContain('「China Unveiled short 2 — floor 22, just…」')
+  })
+
   it('🔴 周卡是「到点自动公开」时写明：点周卡只放行 Facebook，YouTube 不跟着发', () => {
     const one = [film({ state: 'ready' })]
     expect(buildStewardMessage([facts({ youtube: yt({ card_mode: 'scheduled', films: one }) })], MON, 'unused')).toContain('YouTube 不跟着发')

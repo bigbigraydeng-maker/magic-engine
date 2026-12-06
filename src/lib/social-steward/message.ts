@@ -24,7 +24,11 @@ interface Todo {
 
 const mmdd = (isoDate: string) => isoDate.slice(5, 10)
 const weekday = (isoDate: string) => WEEKDAY_ZH[nzCalendar(new Date(`${isoDate}T12:00:00+12:00`)).weekday] ?? ''
-const quote = (title: string) => `「${title.length > TITLE_MAX ? `${title.slice(0, TITLE_MAX)}…` : title}」`
+/** The card already cuts titles at 40 with no mark; a title that long was most likely cut, so say so with「…」. */
+const quote = (title: string) => {
+  const cut = title.length >= TITLE_MAX
+  return `「${cut ? `${title.slice(0, TITLE_MAX).trimEnd()}…` : title.trim()}」`
+}
 const weekSpan = (c: { week_start: string; week_end: string }) => `下一周（${mmdd(c.week_start)}～${mmdd(c.week_end)}）`
 
 function staleLinks(y: StewardYouTube | 'unread', now: Date): StewardFilm[] {
