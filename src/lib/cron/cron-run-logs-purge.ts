@@ -5,9 +5,15 @@
  *
  * ① Noise: completed 7+ days ago, no summary/error/counts, not the latest row per job_name.
  * ② Expired: started_at older than 180 days (hard cap).
+ *
+ * Scan path: filter only by `started_at` (uses cron_run_logs_started_at_idx) and apply
+ * status/summary/error/count rules in memory. Per-batch MAX(job_name) lookups were
+ * removed in favour of one indexed lookup per registry job_name, refreshed only when
+ * a delete touches the cached latest row.
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { CRON_REGISTRY } from './registry'
 
 export const NOISE_RETENTION_DAYS = 7
 export const EXPIRED_RETENTION_DAYS = 180
@@ -20,14 +26,25 @@ export const PURGE_BATCH_SIZE = 3_000
 const IN_CHUNK = 100
 /** Leave headroom under route `maxDuration` (120s) for abandon + finish. */
 export const PURGE_TIME_BUDGET_MS = 95_000
+/** Reserve wall time for footprint queries so a late exact count cannot fail the run. */
+const FOOTPRINT_RESERVE_MS = 8_000
+const LATEST_JOB_LOOKUP_CHUNK = 25
 
 export interface CronRunLogsPurgeResult {
   purged_noise: number
   purged_expired: number
-  remaining: number
+  /** Null only when `remaining_skipped` — exact count deferred to the next run. */
+  remaining: number | null
   oldest_started_at: string | null
   stopped_early?: boolean
   stop_reason?: 'time_budget'
+  /** Exact row count skipped because the time budget was nearly exhausted. */
+  remaining_skipped?: boolean
+}
+
+export type ScanCursor = {
+  startedAt: string
+  id: string
 }
 
 interface PurgeOptions {
@@ -37,25 +54,32 @@ interface PurgeOptions {
   deadlineMs?: number
 }
 
-type CandidateRow = {
+type ScanRow = {
   id: string
   job_name: string
   started_at: string
   processed: number | null
   completed_count: number | null
   failed_count: number | null
+  status: string
+  summary: unknown
+  error_message: string | null
 }
 
 function msDays(days: number): number {
   return days * 24 * 60 * 60 * 1000
 }
 
-function isEmptyCounts(row: Pick<CandidateRow, 'processed' | 'completed_count' | 'failed_count'>): boolean {
+function isEmptyCounts(row: Pick<ScanRow, 'processed' | 'completed_count' | 'failed_count'>): boolean {
   return (row.processed ?? 0) === 0 && (row.completed_count ?? 0) === 0 && (row.failed_count ?? 0) === 0
 }
 
 function pastDeadline(deadlineMs: number): boolean {
   return Date.now() >= deadlineMs
+}
+
+function registryJobNames(): string[] {
+  return [...new Set(CRON_REGISTRY.map((e) => e.jobName))]
 }
 
 async function deleteByIds(supabase: SupabaseClient, ids: readonly string[]): Promise<void> {
@@ -66,35 +90,81 @@ async function deleteByIds(supabase: SupabaseClient, ids: readonly string[]): Pr
   }
 }
 
-async function latestStartedAtByJob(
+async function fetchLatestStartedAtForJob(
   supabase: SupabaseClient,
-  jobNames: readonly string[],
-): Promise<Map<string, string>> {
+  jobName: string,
+): Promise<string | undefined> {
+  const { data, error } = await supabase
+    .from('cron_run_logs')
+    .select('started_at')
+    .eq('job_name', jobName)
+    .order('started_at', { ascending: false })
+    .limit(1)
+  if (error) throw new Error(error.message)
+  return (data?.[0] as { started_at: string } | undefined)?.started_at
+}
+
+async function loadLatestStartedAtByJob(supabase: SupabaseClient): Promise<Map<string, string>> {
   const latest = new Map<string, string>()
-  const unique = [...new Set(jobNames)]
-  await Promise.all(
-    unique.map(async (jobName) => {
-      const { data, error } = await supabase
-        .from('cron_run_logs')
-        .select('started_at')
-        .eq('job_name', jobName)
-        .order('started_at', { ascending: false })
-        .limit(1)
-      if (error) throw new Error(error.message)
-      const startedAt = (data?.[0] as { started_at: string } | undefined)?.started_at
-      if (startedAt) latest.set(jobName, startedAt)
-    }),
-  )
+  const names = registryJobNames()
+  for (let i = 0; i < names.length; i += LATEST_JOB_LOOKUP_CHUNK) {
+    const chunk = names.slice(i, i + LATEST_JOB_LOOKUP_CHUNK)
+    await Promise.all(
+      chunk.map(async (jobName) => {
+        const startedAt = await fetchLatestStartedAtForJob(supabase, jobName)
+        if (startedAt) latest.set(jobName, startedAt)
+      }),
+    )
+  }
   return latest
 }
 
+async function ensureLatestForJobs(
+  supabase: SupabaseClient,
+  latestByJob: Map<string, string>,
+  jobNames: Iterable<string>,
+): Promise<void> {
+  const missing = [...new Set(jobNames)].filter((name) => !latestByJob.has(name))
+  if (missing.length === 0) return
+  await Promise.all(
+    missing.map(async (jobName) => {
+      const startedAt = await fetchLatestStartedAtForJob(supabase, jobName)
+      if (startedAt) latestByJob.set(jobName, startedAt)
+    }),
+  )
+}
+
+async function refreshLatestForJobs(
+  supabase: SupabaseClient,
+  latestByJob: Map<string, string>,
+  jobNames: readonly string[],
+): Promise<void> {
+  await Promise.all(
+    jobNames.map(async (jobName) => {
+      const startedAt = await fetchLatestStartedAtForJob(supabase, jobName)
+      if (startedAt) latestByJob.set(jobName, startedAt)
+      else latestByJob.delete(jobName)
+    }),
+  )
+}
+
+function isNoiseCandidate(row: ScanRow, noiseBeforeIso: string): boolean {
+  if (row.status !== 'completed') return false
+  if (row.summary != null) return false
+  if (row.error_message != null) return false
+  if (!isEmptyCounts(row)) return false
+  if (Date.parse(row.started_at) >= Date.parse(noiseBeforeIso)) return false
+  return true
+}
+
 function idsEligibleNoise(
-  rows: readonly CandidateRow[],
+  rows: readonly ScanRow[],
   latestByJob: ReadonlyMap<string, string>,
+  noiseBeforeIso: string,
 ): string[] {
   const out: string[] = []
   for (const row of rows) {
-    if (!isEmptyCounts(row)) continue
+    if (!isNoiseCandidate(row, noiseBeforeIso)) continue
     const latest = latestByJob.get(row.job_name)
     if (!latest) continue
     if (Date.parse(row.started_at) < Date.parse(latest)) out.push(row.id)
@@ -102,49 +172,83 @@ function idsEligibleNoise(
   return out
 }
 
+function jobsNeedingLatestRefresh(
+  deletedRows: readonly ScanRow[],
+  deletedIds: ReadonlySet<string>,
+  latestByJob: ReadonlyMap<string, string>,
+): string[] {
+  const jobs = new Set<string>()
+  for (const row of deletedRows) {
+    if (!deletedIds.has(row.id)) continue
+    const latest = latestByJob.get(row.job_name)
+    if (!latest || Date.parse(row.started_at) >= Date.parse(latest)) jobs.add(row.job_name)
+  }
+  return [...jobs]
+}
+
+async function scanStartedAtBatch(
+  supabase: SupabaseClient,
+  beforeIso: string,
+  batchSize: number,
+  scanAfter?: ScanCursor,
+): Promise<ScanRow[]> {
+  let query = supabase
+    .from('cron_run_logs')
+    .select(
+      'id, job_name, started_at, processed, completed_count, failed_count, status, summary, error_message',
+    )
+    .lt('started_at', beforeIso)
+    .order('started_at', { ascending: true })
+    .order('id', { ascending: true })
+    .limit(batchSize)
+
+  if (scanAfter) {
+    query = query.or(
+      `started_at.gt.${scanAfter.startedAt},and(started_at.eq.${scanAfter.startedAt},id.gt.${scanAfter.id})`,
+    )
+  }
+
+  const { data, error } = await query
+  if (error) throw new Error(error.message)
+  return (data ?? []) as ScanRow[]
+}
+
 interface NoiseBatchOutcome {
   deleted: number
-  /** When every row in the batch was ineligible, advance the scan past this timestamp. */
-  skipPastStartedAt: string | null
+  nextCursor: ScanCursor | null
 }
 
 async function purgeNoiseBatch(
   supabase: SupabaseClient,
   noiseBeforeIso: string,
   batchSize: number,
-  scanAfterStartedAt?: string,
+  latestByJob: Map<string, string>,
+  scanAfter?: ScanCursor,
 ): Promise<NoiseBatchOutcome> {
-  let query = supabase
-    .from('cron_run_logs')
-    .select('id, job_name, started_at, processed, completed_count, failed_count')
-    .lt('started_at', noiseBeforeIso)
-    .eq('status', 'completed')
-    .is('summary', null)
-    .is('error_message', null)
-    .order('started_at', { ascending: true })
-    .limit(batchSize)
+  const rows = await scanStartedAtBatch(supabase, noiseBeforeIso, batchSize, scanAfter)
+  if (rows.length === 0) return { deleted: 0, nextCursor: null }
 
-  if (scanAfterStartedAt) {
-    query = query.gt('started_at', scanAfterStartedAt)
-  }
-
-  const { data, error } = await query
-
-  if (error) throw new Error(error.message)
-  const rows = (data ?? []) as CandidateRow[]
-  if (rows.length === 0) return { deleted: 0, skipPastStartedAt: null }
-
-  const latestByJob = await latestStartedAtByJob(
+  await ensureLatestForJobs(
     supabase,
+    latestByJob,
     rows.map((r) => r.job_name),
   )
-  const ids = idsEligibleNoise(rows, latestByJob)
+  const ids = idsEligibleNoise(rows, latestByJob, noiseBeforeIso)
+  const last = rows[rows.length - 1]!
+  const nextCursor: ScanCursor = { startedAt: last.started_at, id: last.id }
+
   if (ids.length === 0) {
-    return { deleted: 0, skipPastStartedAt: rows[rows.length - 1]!.started_at }
+    return { deleted: 0, nextCursor }
   }
 
   await deleteByIds(supabase, ids)
-  return { deleted: ids.length, skipPastStartedAt: null }
+  const deletedSet = new Set(ids)
+  const refreshJobs = jobsNeedingLatestRefresh(rows, deletedSet, latestByJob)
+  if (refreshJobs.length > 0) {
+    await refreshLatestForJobs(supabase, latestByJob, refreshJobs)
+  }
+
+  return { deleted: ids.length, nextCursor }
 }
 
 async function purgeExpiredBatch(
@@ -167,20 +271,36 @@ async function purgeExpiredBatch(
   return ids.length
 }
 
-async function readTableFootprint(supabase: SupabaseClient): Promise<{
-  remaining: number
+async function readTableFootprint(
+  supabase: SupabaseClient,
+  deadlineMs: number,
+): Promise<{
+  remaining: number | null
   oldest_started_at: string | null
+  remaining_skipped: boolean
 }> {
-  const [countRes, oldestRes] = await Promise.all([
-    supabase.from('cron_run_logs').select('*', { count: 'exact', head: true }),
-    supabase.from('cron_run_logs').select('started_at').order('started_at', { ascending: true }).limit(1),
-  ])
-  if (countRes.error) throw new Error(countRes.error.message)
+  const oldestRes = await supabase
+    .from('cron_run_logs')
+    .select('started_at')
+    .order('started_at', { ascending: true })
+    .limit(1)
   if (oldestRes.error) throw new Error(oldestRes.error.message)
   const oldestRow = (oldestRes.data ?? [])[0] as { started_at: string } | undefined
+
+  if (pastDeadline(deadlineMs - FOOTPRINT_RESERVE_MS)) {
+    return {
+      remaining: null,
+      oldest_started_at: oldestRow?.started_at ?? null,
+      remaining_skipped: true,
+    }
+  }
+
+  const countRes = await supabase.from('cron_run_logs').select('id', { count: 'exact', head: true })
+  if (countRes.error) throw new Error(countRes.error.message)
   return {
     remaining: countRes.count ?? 0,
     oldest_started_at: oldestRow?.started_at ?? null,
+    remaining_skipped: false,
   }
 }
 
@@ -200,25 +320,28 @@ export async function purgeCronRunLogsBatched(
   const noiseBeforeIso = new Date(now.getTime() - msDays(NOISE_RETENTION_DAYS)).toISOString()
   const expiredBeforeIso = new Date(now.getTime() - msDays(EXPIRED_RETENTION_DAYS)).toISOString()
 
+  const latestByJob = await loadLatestStartedAtByJob(supabase)
+
   let purged_noise = 0
   let purged_expired = 0
   let stopped_early = false
 
-  // ① Noise rows (same order as DB function).
-  let noiseScanAfter: string | undefined
+  let noiseScanAfter: ScanCursor | undefined
   for (;;) {
     if (pastDeadline(deadlineMs)) {
       stopped_early = true
       break
     }
-    const batch = await purgeNoiseBatch(supabase, noiseBeforeIso, batchSize, noiseScanAfter)
-    if (batch.deleted === 0 && batch.skipPastStartedAt === null) break
-    if (batch.deleted === 0 && batch.skipPastStartedAt) {
-      noiseScanAfter = batch.skipPastStartedAt
-      continue
-    }
+    const batch = await purgeNoiseBatch(
+      supabase,
+      noiseBeforeIso,
+      batchSize,
+      latestByJob,
+      noiseScanAfter,
+    )
+    if (batch.nextCursor === null) break
+    noiseScanAfter = batch.nextCursor
     purged_noise += batch.deleted
-    noiseScanAfter = undefined
   }
 
   if (!stopped_early) {
@@ -233,12 +356,13 @@ export async function purgeCronRunLogsBatched(
     }
   }
 
-  const footprint = await readTableFootprint(supabase)
+  const footprint = await readTableFootprint(supabase, deadlineMs)
   return {
     purged_noise,
     purged_expired,
     remaining: footprint.remaining,
     oldest_started_at: footprint.oldest_started_at,
+    ...(footprint.remaining_skipped ? { remaining_skipped: true } : {}),
     ...(stopped_early ? { stopped_early: true, stop_reason: 'time_budget' as const } : {}),
   }
 }
