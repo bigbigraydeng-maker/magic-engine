@@ -44,9 +44,13 @@ export interface AudienceProposal {
 
 export type ModelStatus = 'used' | 'unreadable' | 'all_dropped' | 'skipped'
 
+export type DropReason = 'shape' | 'refs_unknown' | 'refs_no_audience' | 'numbers_audience' | 'numbers_why' | 'numbers_test'
+
 export interface ValidatedProposals {
   kept: AudienceProposal[]
   dropped: number
+  /** 每条被丢的提议一个原因代号，顺序同模型原文；只记代号、不记内容 */
+  dropReasons?: DropReason[]
   status: ModelStatus
 }
 
@@ -135,7 +139,7 @@ export function buildModelFacts(ledger: AudienceLedger, breakpoints: Breakpoint[
 /** 给模型的系统提示 + 用户消息。 */
 export function buildModelPrompt(facts: string): { system: string; user: string } {
   const system =
-    '你是广告「找人」助手，只提议、不动手。根据下面的台账事实，提议本周最值得试的 1 到 2 群人。规则：一、只能从台账里已有的名单、种子、回报档出发，不许编新的名单或人群；二、每条必须写 refs，refs 只能用台账里出现过的 ref 值，而且至少有一个是名单或回报档；三、数字只能照抄台账里的人数、条数、天数、花费，不许写别的数字（包括相似比例、预算、百分比、预计效果），也不要用中文写数字，预算由系统另算；四、怎么试：一次只变一个东西、用同一条素材、单开一个组，比的是每个合格客人花多少（合格按客户建档时定的口径），不是表单或私信条数；五、用中文大白话，不用英文缩写；六、只输出 JSON：{"proposals":[{"audience":"试哪群人","why":"为什么","test":"怎么试","refs":["…"]}]}，最多 2 条；没有值得试的就输出 {"proposals":[]}。'
+    '你是广告「找人」助手，只提议、不动手。根据下面的台账事实，提议本周最值得试的 1 到 2 群人。规则：一、只能从台账里已有的名单、种子、回报档出发，不许编新的名单或人群；二、每条必须写 refs，refs 只能用台账里出现过的 ref 值，而且至少有一个是名单或回报档；三、数字只能照抄台账里的人数、条数、天数、花费，不许写别的数字（包括相似比例、预算、百分比、预计效果），数字一律用阿拉伯数字照抄（例如 1300、29），不要写成一千三百、二十九这样的中文数字，预算由系统另算；四、怎么试：一次只变一个东西、用同一条素材、单开一个组，比的是每个合格客人花多少（合格按客户建档时定的口径），不是表单或私信条数；五、用中文大白话，不用英文缩写；六、只输出 JSON：{"proposals":[{"audience":"试哪群人","why":"为什么","test":"怎么试","refs":["…"]}]}，最多 2 条；没有值得试的就输出 {"proposals":[]}。'
   const user = '台账事实（JSON）：\n' + facts
   return { system, user }
 }
@@ -195,24 +199,107 @@ const DATE_RE = /\d{4}-\d{2}-\d{2}/g
  * 回报「第几档」（魏征第二轮：这些会把真话误杀）
  */
 const OWN_PHRASE_RE = /(?:近|过去|最近)\s*(?:7|30)\s*[天日]|B[1-8](?!\d)|第\s*(?:\d+|[一二三四五六七八九十]+)\s*档/g
-/** 不表示数量的固定词，先拿掉再查中文数字 */
-const NUMBERLESS_WORDS_RE = /十分|千万|万一/g
 /**
- * 核对不了的数字，出现就整条不要：全角数字、百分号 / 千分号、「百分之」、两个以上连着的中文数字、
- * 「二」到「亿」后面跟着字（三位、十多个、两份……）、「一倍 / 一成」（魏征第二轮）。
- * 「一半」不拦：CTS 真实试跑里模型拿它说「看过视频一半以上的人」（名单原名是 50%），是描述名单不是编效果
+ * 不表示数量的固定词，先拿掉再查中文数字。前面紧挨着数字的不算（「一千万」「三万一」「三十分」是数），
+ * 「十分之」是分数，「千万」只认「千万别 / 不 / 要 / 记 / 注意 / 小心」这种叮嘱（复审：先拿掉会漏掉真数）
  */
-const UNCHECKABLE_NUMBER_RE = /[０-９%％‰]|百分之|[零〇一二两三四五六七八九十百千万亿]{2,}|[二两三四五六七八九十百千万亿](?=[\u4e00-\u9fff])|一[倍成]/
+const NUMBERLESS_WORDS_RE = /(?<![\d零〇一二两三四五六七八九十百千万亿])(?:十分(?!之)|千万(?=[别不要记注小务得])|万一(?![\d零〇一二两三四五六七八九十百千万亿]))/g
+/**
+ * 核对不了的写法，出现就整条不要：全角数字、大写数字、百分号 / 千分号、「百分之」「几分之几」、
+ * 小数「几点几」、几倍、几成、「3w」
+ */
+const SYMBOL_RE = /[０-９%％‰壹贰貳叁肆伍柒捌玖拾佰仟廿卅]|分之|[\d零〇一二两三四五六七八九十]点[\d零〇一二两三四五六七八九]|[\d零〇一二两三四五六七八九十百千万亿]\s*倍|[\d零〇一二两三四五六七八九十百千万亿]\s*成(?![交本功为员立团])|\d\s*[wW](?![A-Za-z])/
+/** 换算不了的中文数字（口语省略、约数、连写）整条不要；单个「一」是平常说法 */
+const LEFTOVER_CN_RE = /[零〇二两三四五六七八九十百亿]|一{2,}|(?<!\d\s*)[千万]/
 /** 阿拉伯数字，认千分位和「万 / 千」：35,000 / 3.5万 / 1.2k */
 const NUMBER_RE = /(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?\s*(万|千|[kK])?/g
+
+const CN_DIGITS = new Map([['零', 0], ['〇', 0], ['一', 1], ['二', 2], ['两', 2], ['三', 3], ['四', 4], ['五', 5], ['六', 6], ['七', 7], ['八', 8], ['九', 9]])
+const CN_SMALL_UNITS = new Map([['十', 10], ['百', 100], ['千', 1000]])
+const CN_BIG_UNITS = new Map([['万', 10_000], ['亿', 100_000_000]])
+
+/** 标准写法的中文数字转成整数；口语省略写法（一千三、一万二、三百六）、重复的「万」有歧义，返回 null */
+export function parseChineseNumber(s: string): number | null {
+  if (s.length === 0) return null
+  if (s === '零' || s === '〇') return 0
+  let total = 0
+  let section = 0
+  let pending: number | null = null
+  let lastSmallUnit = Infinity
+  let lastBigUnit = Infinity
+  let zeroGap = false
+  let afterBig = false
+  let parsedAny = false
+  for (const c of s) {
+    const d = CN_DIGITS.get(c)
+    const u = CN_SMALL_UNITS.get(c)
+    const b = CN_BIG_UNITS.get(c)
+    if (d !== undefined) {
+      if (pending !== null) return null
+      if (d === 0) zeroGap = true
+      else pending = d
+    } else if (u !== undefined) {
+      if (u >= lastSmallUnit) return null
+      if (pending === null && !(u === 10 && !parsedAny)) return null
+      section += (pending ?? 1) * u
+      lastSmallUnit = u
+      pending = null
+      zeroGap = false
+      afterBig = false
+    } else if (b !== undefined) {
+      section += pending ?? 0
+      if (section === 0 || b >= lastBigUnit) return null
+      total += section * b
+      lastBigUnit = b
+      section = 0
+      pending = null
+      lastSmallUnit = Infinity
+      zeroGap = false
+      afterBig = true
+    } else return null
+    parsedAny = true
+  }
+  // 末尾单个数字只在「三」「十五」「一千零三」「一万零二」这种写法里算个位，「一千三」「一万二」有歧义
+  if (pending !== null && !((lastSmallUnit === Infinity && !afterBig) || lastSmallUnit === 10 || zeroGap)) return null
+  return total + section + (pending ?? 0)
+}
+
+/** 引号片段是某个名字里完整的一段或连续几段（按「 - 」「 · 」「 | 」分段），半截不算 */
+function isNameSegmentRun(name: string, frag: string): boolean {
+  for (let i = name.indexOf(frag); i !== -1; i = name.indexOf(frag, i + 1)) {
+    const before = name.slice(0, i)
+    const after = name.slice(i + frag.length)
+    if ((before === '' || /\s[-·|]\s$/.test(before)) && (after === '' || /^\s[-·|]\s/.test(after))) return true
+  }
+  return false
+}
 
 /** 模型写的数字都对得上台账事实：日期要在事实里，数字要等于某个数值字段（名字里的数字先去掉）。 */
 function numbersCheckOut(text: string, facts: FactsForCheck): boolean {
   let rest = text
   for (const n of facts.names) rest = rest.split(n).join(' ')
+  // 引号里是已知名单名完整的一段（如「扩散 20251105」），里面的数字不算模型写的；
+  // 片段要带字、要按分隔符整段对上，「20」「1%」「扩散 2025」这种照样核
+  rest = rest.replace(/「([^「」]+)」/g, (match, inner: string) => {
+    const t = inner.trim()
+    if (t.length >= 2 && /[一-鿿A-Za-z]/.test(t) && facts.names.some((n) => isNameSegmentRun(n, t))) return ' '
+    return match
+  })
   for (const d of rest.match(DATE_RE) ?? []) if (!facts.dates.has(d)) return false
-  rest = rest.replace(DATE_RE, ' ').replace(OWN_PHRASE_RE, ' ').replace(NUMBERLESS_WORDS_RE, ' ')
-  if (UNCHECKABLE_NUMBER_RE.test(rest)) return false
+  rest = rest.replace(DATE_RE, ' ').replace(NUMBERLESS_WORDS_RE, ' ')
+  if (SYMBOL_RE.test(rest)) return false
+  // 中文数字先换成阿拉伯数字，再统一核对
+  rest = rest.replace(/[零〇一二两三四五六七八九十百千万亿]+/g, (run: string, offset: number, whole: string) => {
+    if (run === '一') return run
+    if ((run === '万' || run === '千') && /\d\s*$/.test(whole.slice(0, offset))) return run
+    const next = whole.charAt(offset + run.length)
+    if (next === '多' || next === '几' || next === '余' || next === '来') return run
+    const n = parseChineseNumber(run)
+    if (n === null) return run
+    return ` ${n} `
+  })
+  if (LEFTOVER_CN_RE.test(rest)) return false
+  rest = rest.replace(OWN_PHRASE_RE, ' ')
   for (const m of rest.matchAll(NUMBER_RE)) {
     const base = Number(m[1].replace(/,/g, '') + (m[2] ? `.${m[2]}` : ''))
     const unit = m[3] === '万' ? 10_000 : m[3] === '千' || m[3] === 'k' || m[3] === 'K' ? 1_000 : 1
@@ -250,42 +337,49 @@ function parseProposals(rawText: string): unknown[] | null {
   return proposals
 }
 
-function toProposal(item: unknown, refs: Set<string>, facts: FactsForCheck): AudienceProposal | null {
-  if (!isRecord(item)) return null
+function toProposal(item: unknown, refs: Set<string>, facts: FactsForCheck): { ok: true; proposal: AudienceProposal } | { ok: false; reason: DropReason } {
+  if (!isRecord(item)) return { ok: false, reason: 'shape' }
   const { audience, why, test } = item
-  if (!nonEmptyString(audience) || !nonEmptyString(why) || !nonEmptyString(test)) return null
+  if (!nonEmptyString(audience) || !nonEmptyString(why) || !nonEmptyString(test)) return { ok: false, reason: 'shape' }
   const itemRefs = item.refs
-  if (!isStringArray(itemRefs) || itemRefs.length === 0) return null
-  if (!itemRefs.every((r) => refs.has(r))) return null
+  if (!isStringArray(itemRefs) || itemRefs.length === 0) return { ok: false, reason: 'shape' }
+  if (!itemRefs.every((r) => refs.has(r))) return { ok: false, reason: 'refs_unknown' }
   // 只指回「账户 / 登记表」这种通用出处，等于凭空出一群人
-  if (!itemRefs.some((r) => facts.audienceRefs.has(r) || r.startsWith('signal:'))) return null
-  if (!numbersCheckOut(audience + '\n' + why + '\n' + test, facts)) return null
+  if (!itemRefs.some((r) => facts.audienceRefs.has(r) || r.startsWith('signal:'))) return { ok: false, reason: 'refs_no_audience' }
+  if (!numbersCheckOut(audience, facts)) return { ok: false, reason: 'numbers_audience' }
+  if (!numbersCheckOut(why, facts)) return { ok: false, reason: 'numbers_why' }
+  if (!numbersCheckOut(test, facts)) return { ok: false, reason: 'numbers_test' }
   return {
-    audience: audience.trim(),
-    why: why.trim(),
-    test: test.trim(),
-    refs: itemRefs.map((r) => r.trim()),
+    ok: true,
+    proposal: {
+      audience: audience.trim(),
+      why: why.trim(),
+      test: test.trim(),
+      refs: itemRefs.map((r) => r.trim()),
+    },
   }
 }
 
 /** 校验模型输出：refs 必须对得上台账且至少指回一份名单或一档回报，数字必须等于台账的某个数值。 */
 export function validateProposals(rawText: string | null, refs: Set<string>, facts: string): ValidatedProposals {
-  if (rawText === null) return { kept: [], dropped: 0, status: 'unreadable' }
+  if (rawText === null) return { kept: [], dropped: 0, dropReasons: [], status: 'unreadable' }
   const items = parseProposals(rawText)
-  if (items === null) return { kept: [], dropped: 0, status: 'unreadable' }
-  if (items.length === 0) return { kept: [], dropped: 0, status: 'used' }
+  if (items === null) return { kept: [], dropped: 0, dropReasons: [], status: 'unreadable' }
+  if (items.length === 0) return { kept: [], dropped: 0, dropReasons: [], status: 'used' }
   const checks = factsForCheck(facts)
   const kept: AudienceProposal[] = []
+  const dropReasons: DropReason[] = []
   let dropped = 0
   for (const item of items) {
-    const p = toProposal(item, refs, checks)
-    if (p === null) {
+    const r = toProposal(item, refs, checks)
+    if (!r.ok) {
       dropped += 1
+      dropReasons.push(r.reason)
       continue
     }
-    if (kept.length < WEEKLY_MAX_PROPOSALS) kept.push(p)
+    if (kept.length < WEEKLY_MAX_PROPOSALS) kept.push(r.proposal)
   }
-  return { kept, dropped, status: kept.length > 0 ? 'used' : 'all_dropped' }
+  return { kept, dropped, dropReasons, status: kept.length > 0 ? 'used' : 'all_dropped' }
 }
 
 /** 把 ref 翻成人话。 */
@@ -317,8 +411,11 @@ function proposalSection(proposals: ValidatedProposals, ledger: AudienceLedger, 
     })
     return lines
   }
-  if (proposals.status === 'unreadable' || proposals.status === 'all_dropped') {
-    return ['这周模型读不到 / 对不上台账，只列断点。']
+  if (proposals.status === 'unreadable') {
+    return ['这周模型没给出能读的回答，只列断点。']
+  }
+  if (proposals.status === 'all_dropped') {
+    return [`这周模型提了 ${proposals.dropped} 条，都没过核对（数字或出处对不上台账），只列断点。`]
   }
   if (ledger.adsetScope === 'partial') return ['台账这次不全（有账户核实不了哪些组是这个客户的），这周不请模型提议，只列断点。']
   return ['这周没请模型提议，只列断点。']

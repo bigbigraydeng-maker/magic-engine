@@ -5,7 +5,7 @@ vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { from: vi.fn() } }))
 import type { QualifiedBlock, QualifiedRow } from '@/lib/ads-strategy/portfolio/qualified-leads'
 import { buildLedger } from '../build'
 import { detectBreakpoints } from '../breakpoints'
-import { finishWeekly, modelSkipped, toWeeklyUnits, type PreparedWeeklyOk } from '../run'
+import { failedClientReceipt, finishWeekly, modelSkipped, toWeeklyUnits, type PreparedWeeklyOk } from '../run'
 import { buildModelFacts } from '../weekly-proposal'
 import type { AdsetInput } from '../types'
 import { examA } from './fixtures/exam-a'
@@ -118,6 +118,25 @@ describe('finishWeekly（没推出去不能记成功，子牙复审）', () => {
     expect(sendTelegram).not.toHaveBeenCalled()
     expect(r.receipt).toMatchObject({ ok: true, delivery: 'dry_run', dry_run: true })
     expect(r.message?.endsWith('以上是提议，开投要你点头。')).toBe(true)
+  })
+})
+
+describe('回执：丢弃原因代号和模型原话（12-06 演练两条全被丢、回执查不出原因）', () => {
+  const dropped = { text: JSON.stringify({ proposals: [{ audience: 'x', why: 'y', test: 'z', refs: ['aud_ghost'] }] }), costUsd: 0.01, error: null }
+
+  it('演练：记丢弃原因代号，存模型原话', async () => {
+    const r = await finishWeekly(prepared(), dropped, { dryRun: true, deps: { loadChatIds: async () => ['1'], sendTelegram: vi.fn(async () => 'sent' as const) } })
+    expect(r.receipt).toMatchObject({ model_status: 'all_dropped', proposals_dropped: 1, proposals_drop_reasons: ['refs_unknown'], model_raw: dropped.text })
+    expect(r.message).toContain('这周模型提了 1 条，都没过核对')
+  })
+
+  it('真推：照记丢弃原因代号，不存模型原话', async () => {
+    const r = await finishWeekly(prepared(), dropped, { dryRun: false, deps: { loadChatIds: async () => ['1'], sendTelegram: vi.fn(async () => 'sent' as const) } })
+    expect(r.receipt).toMatchObject({ proposals_drop_reasons: ['refs_unknown'], model_raw: null, delivery: 'sent' })
+  })
+
+  it('读台账失败的回执也带这两个字段', () => {
+    expect(failedClientReceipt('c1', true, 'x')).toMatchObject({ proposals_drop_reasons: [], model_raw: null })
   })
 })
 
