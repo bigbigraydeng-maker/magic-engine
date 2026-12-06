@@ -8,10 +8,12 @@ import { NextRequest } from 'next/server'
 // ─── Hoisted mocks ────────────────────────────────────────────────────────────
 
 const mockFlywheelInsert = vi.fn()
+const mockInsertRow = vi.fn()
 
 const mocks = vi.hoisted(() => ({
   requireDashboardClientAccess: vi.fn(),
   requirePaidClientAccess: vi.fn(),
+  clientOwnsTikTokAdvertiser:   vi.fn(),
   getCampaign:                  vi.fn(),
   setCampaignStatus:            vi.fn(),
   setCampaignBudget:            vi.fn(),
@@ -19,8 +21,13 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@/lib/auth/client-access', () => ({
-  requireDashboardClientAccess: mocks.requireDashboardClientAccess,
-  requirePaidClientAccess: mocks.requireDashboardClientAccess,
+  requireOperatorAccess: mocks.requireDashboardClientAccess,
+  // The paid-client gate also admits a client's own staff; the route must not use it.
+  requirePaidClientAccess: mocks.requirePaidClientAccess,
+}))
+
+vi.mock('@/lib/tiktok-ads/ownership', () => ({
+  clientOwnsTikTokAdvertiser: mocks.clientOwnsTikTokAdvertiser,
 }))
 
 vi.mock('@/lib/tiktok-ads/client', () => ({
@@ -33,7 +40,7 @@ vi.mock('@/lib/tiktok-ads/client', () => ({
 vi.mock('@/lib/supabase', () => ({
   supabaseAdmin: {
     from: () => ({
-      insert: () => ({
+      insert: (row: unknown) => (mockInsertRow(row), {
         select: () => ({
           single: () => mockFlywheelInsert(),
         }),
@@ -87,6 +94,7 @@ describe('POST /api/clients/[id]/tiktok-ads/execute', () => {
     vi.clearAllMocks()
     mocks.requireDashboardClientAccess.mockResolvedValue(adminAccess())
     mocks.loadTikTokAdsCreds.mockReturnValue(VALID_CREDS)
+    mocks.clientOwnsTikTokAdvertiser.mockResolvedValue(true)
     mocks.getCampaign.mockResolvedValue(CAMPAIGN_DETAILS)
     mocks.setCampaignStatus.mockResolvedValue(true)
     mocks.setCampaignBudget.mockResolvedValue(true)
@@ -99,6 +107,43 @@ describe('POST /api/clients/[id]/tiktok-ads/execute', () => {
     mocks.requireDashboardClientAccess.mockResolvedValue({ ok: false, error: 'Unauthorized', status: 401 })
     const res = await POST(makeRequest({ action_type: 'ads.pause_campaign', campaign_id: CAMPAIGN_ID }), routeCtx())
     expect(res.status).toBe(401)
+  })
+
+  it('gates on internal-operator access for this client, never the paid-client gate', async () => {
+    await POST(makeRequest({ action_type: 'ads.pause_campaign', campaign_id: CAMPAIGN_ID }), routeCtx())
+    expect(mocks.requireDashboardClientAccess).toHaveBeenCalledWith(CLIENT_ID)
+    expect(mocks.requirePaidClientAccess).not.toHaveBeenCalled()
+  })
+
+  it("refuses a client's own staff (operator gate 403) and touches nothing", async () => {
+    mocks.requireDashboardClientAccess.mockResolvedValue({ ok: false, error: 'Forbidden', status: 403 })
+    const res = await POST(makeRequest({ action_type: 'ads.pause_campaign', campaign_id: CAMPAIGN_ID }), routeCtx())
+    expect(res.status).toBe(403)
+    expect(mocks.loadTikTokAdsCreds).not.toHaveBeenCalled()
+    expect(mocks.getCampaign).not.toHaveBeenCalled()
+    expect(mocks.setCampaignStatus).not.toHaveBeenCalled()
+  })
+
+  // ── Advertiser ownership (one shared token serves every client) ───────────
+
+  it('refuses an advertiser not proven to be this client\'s and touches nothing', async () => {
+    mocks.clientOwnsTikTokAdvertiser.mockResolvedValue(false)
+    const res = await POST(
+      makeRequest({ action_type: 'ads.pause_campaign', campaign_id: CAMPAIGN_ID, tiktok_advertiser_id: '9999' }),
+      routeCtx(),
+    )
+    expect(res.status).toBe(403)
+    const json = await res.json()
+    expect(json.code).toBe('advertiser_not_registered')
+    expect(mocks.getCampaign).not.toHaveBeenCalled()
+    expect(mocks.setCampaignStatus).not.toHaveBeenCalled()
+    expect(mockFlywheelInsert).not.toHaveBeenCalled()
+  })
+
+  it('checks ownership of the advertiser actually used, including the env fallback', async () => {
+    mocks.loadTikTokAdsCreds.mockReturnValue({ accessToken: 'tok-abc', advertiserId: 'env-advertiser' })
+    await POST(makeRequest({ action_type: 'ads.pause_campaign', campaign_id: CAMPAIGN_ID }), routeCtx())
+    expect(mocks.clientOwnsTikTokAdvertiser).toHaveBeenCalledWith(CLIENT_ID, 'env-advertiser')
   })
 
   it('returns 400 when action_type is missing', async () => {
@@ -164,33 +209,79 @@ describe('POST /api/clients/[id]/tiktok-ads/execute', () => {
 
   // ── ads.reactivate_campaign ───────────────────────────────────────────────
 
-  it('reactivates campaign and returns after status ENABLE', async () => {
+  it('refuses to reactivate a campaign (could add spend) and touches nothing', async () => {
     mocks.getCampaign.mockResolvedValue({ ...CAMPAIGN_DETAILS, status: 'DISABLE' })
     const res = await POST(
       makeRequest({ action_type: 'ads.reactivate_campaign', campaign_id: CAMPAIGN_ID }),
       routeCtx()
     )
-    expect(res.status).toBe(200)
+    expect(res.status).toBe(403)
     const json = await res.json()
-    expect(json.after.status).toBe('ENABLE')
-    expect(mocks.setCampaignStatus).toHaveBeenCalledWith(VALID_CREDS, CAMPAIGN_ID, 'ENABLE')
+    expect(json.code).toBe('pm_only')
+    expect(mocks.loadTikTokAdsCreds).not.toHaveBeenCalled()
+    expect(mocks.setCampaignStatus).not.toHaveBeenCalled()
+    expect(mockFlywheelInsert).not.toHaveBeenCalled()
   })
 
   // ── ads.adjust_bid ────────────────────────────────────────────────────────
 
-  it('adjusts budget within ±20% and returns after budget', async () => {
+  it('lowers budget by up to 20% and returns after budget', async () => {
     const res = await POST(
       makeRequest({
         action_type:  'ads.adjust_bid',
         campaign_id:  CAMPAIGN_ID,
-        params:       { new_daily_budget: 110 },
+        params:       { new_daily_budget: 90 },
       }),
       routeCtx()
     )
     expect(res.status).toBe(200)
     const json = await res.json()
-    expect(json.after.budget).toBe(110)
-    expect(mocks.setCampaignBudget).toHaveBeenCalledWith(VALID_CREDS, CAMPAIGN_ID, 110)
+    expect(json.after.budget).toBe(90)
+    expect(mocks.setCampaignBudget).toHaveBeenCalledWith(VALID_CREDS, CAMPAIGN_ID, 90)
+  })
+
+  it('refuses a budget increase, even inside ±20%, and writes nothing', async () => {
+    const res = await POST(
+      makeRequest({ action_type: 'ads.adjust_bid', campaign_id: CAMPAIGN_ID, params: { new_daily_budget: 110 } }),
+      routeCtx()
+    )
+    expect(res.status).toBe(403)
+    const json = await res.json()
+    expect(json.code).toBe('pm_only')
+    expect(json.current_budget).toBe(100)
+    expect(mocks.setCampaignBudget).not.toHaveBeenCalled()
+    expect(mockFlywheelInsert).not.toHaveBeenCalled()
+  })
+
+  it("refuses a budget equal to today's (no-op is not a decrease)", async () => {
+    const res = await POST(
+      makeRequest({ action_type: 'ads.adjust_bid', campaign_id: CAMPAIGN_ID, params: { new_daily_budget: 100 } }),
+      routeCtx()
+    )
+    expect(res.status).toBe(403)
+    expect(mocks.setCampaignBudget).not.toHaveBeenCalled()
+  })
+
+  it("refuses a budget change when today's budget is unreadable", async () => {
+    mocks.getCampaign.mockResolvedValue({ ...CAMPAIGN_DETAILS, budget: 'n/a' })
+    const res = await POST(
+      makeRequest({ action_type: 'ads.adjust_bid', campaign_id: CAMPAIGN_ID, params: { new_daily_budget: 90 } }),
+      routeCtx()
+    )
+    expect(res.status).toBe(403)
+    expect(mocks.setCampaignBudget).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a fraction', 89.5],
+    ['a string', '90'],
+  ])('refuses new_daily_budget that is %s', async (_label, value) => {
+    const res = await POST(
+      makeRequest({ action_type: 'ads.adjust_bid', campaign_id: CAMPAIGN_ID, params: { new_daily_budget: value } }),
+      routeCtx()
+    )
+    expect(res.status).toBe(400)
+    expect(mocks.setCampaignBudget).not.toHaveBeenCalled()
   })
 
   it('returns 400 when new_daily_budget is missing for adjust_bid', async () => {
@@ -208,7 +299,7 @@ describe('POST /api/clients/[id]/tiktok-ads/execute', () => {
       makeRequest({
         action_type: 'ads.adjust_bid',
         campaign_id: CAMPAIGN_ID,
-        params:      { new_daily_budget: 200 },  // +100%
+        params:      { new_daily_budget: 50 },  // -50%
       }),
       routeCtx()
     )
@@ -225,7 +316,7 @@ describe('POST /api/clients/[id]/tiktok-ads/execute', () => {
       makeRequest({
         action_type: 'ads.adjust_bid',
         campaign_id: CAMPAIGN_ID,
-        params:      { new_daily_budget: 110 },
+        params:      { new_daily_budget: 90 },
       }),
       routeCtx()
     )
@@ -241,6 +332,12 @@ describe('POST /api/clients/[id]/tiktok-ads/execute', () => {
     expect(res.status).toBe(200)
     const json = await res.json()
     expect(json.actionId).toBe('action-uuid')
+  })
+
+  it('records which operator made the change in the audit payload', async () => {
+    await POST(makeRequest({ action_type: 'ads.pause_campaign', campaign_id: CAMPAIGN_ID }), routeCtx())
+    const row = mockInsertRow.mock.calls[0][0] as { payload: { operator_email: string | null } }
+    expect(row.payload.operator_email).toBe('admin@test.com')
   })
 
   it('still returns 200 when flywheel_actions insert fails (non-fatal)', async () => {
