@@ -36,7 +36,7 @@ describe('filmFrom', () => {
     })
     const f = filmFrom(FILM, [blocked])
     expect(f.state).toBe('stopped')
-    expect(f.text).toContain('上传前检查没过：画面上没有价格')
+    expect(f.text).toContain('上传前检查有 1 项没过：「画面上没有价格」')
   })
 
   it('对不上纪录片 → 被拦下，说清对不上', () => {
@@ -67,7 +67,7 @@ describe('filmFrom', () => {
       r('public_step', 'blocked', '2026-12-14T20:00:00Z', { reason: 'scheduled_no_click' }),
     ])
     expect(f.state).toBe('stopped')
-    expect(f.text).toContain('当时没人点，YouTube 不跟着发')
+    expect(f.text).toContain('YouTube 不跟着发')
   })
 
   it('🔴 时间按毫秒比：库里带微秒和 +00:00 的那次拦截早于挂好 → 仍是等点公开', () => {

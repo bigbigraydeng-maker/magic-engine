@@ -6,7 +6,9 @@
  *                                  channel verified, private upload of the reviewed factory video +
  *                                  read-back receipt. A person then links the documentary in Studio.
  *   youtube.public.authorized   -> admin tool: one-time grant consumed -> public step, DRY RUN
- *   youtube.go_public.requested -> a person confirmed going public for this film: the click is re-read
+ *   youtube.go_public.requested -> a person confirmed going public for this film (or, PM 2026-12-07 「跟」,
+ *                                  the week card's 「同意这一周」 nod at the film's hour, after Facebook
+ *                                  really published): the click is re-read
  *                                  from the Facebook record and must be under 30 minutes old, then the
  *                                  film's private upload (never a new upload) -> one-time grant dated at
  *                                  the click -> public step in EXECUTE mode (still blocked unless all

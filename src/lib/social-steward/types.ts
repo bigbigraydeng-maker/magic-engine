@@ -37,6 +37,21 @@ export interface StewardFilm {
   studio_href: string | null
 }
 
+/**
+ * 一条片到点自动公开 Facebook 之后，YouTube 那边的结果（过去 24 小时里的）。PM 2026-12-07 回「跟」：
+ * 周卡点同意 = 这几条片的 YouTube 也点了头，到点 Facebook 真发出去后 YouTube 跟着发；没跟上的第二天早上要说为什么。
+ */
+export interface StewardHourRun {
+  work_order_id: string
+  /** YouTube 标题；读不到为 null */
+  title: string | null
+  /** true = YouTube 已跟着公开 */
+  followed: boolean
+  /** receipt-text.ts 的人话 */
+  text: string
+  at: string
+}
+
 export type StewardWeekCard =
   | { state: 'off' }
   | {
@@ -55,12 +70,14 @@ export type StewardYouTube =
       state: 'on'
       /** 授权有效（自测四平台体检里 YouTube 是「通」） */
       connected: boolean
-      /** 周卡点同意时视频怎么走：now = 当场公开（YouTube 跟着发）；scheduled = 到点自动公开（YouTube 不跟）；off = 周卡不管视频 */
+      /** 周卡点同意时视频怎么走：now = 当场公开；scheduled = 到点自动公开（YouTube 到点跟着发，PM 2026-12-07「跟」）；off = 周卡不管视频 */
       card_mode: ReelCardMode
       /** 下一张周卡上排了那一周日子的片（周卡只授权这些） */
       films: StewardFilm[]
       /** 片单只读了最新 30 条（跟周卡同一个上限）；只进回执，不进消息 */
       truncated: boolean
+      /** 过去 24 小时到点自动公开的片，YouTube 跟没跟；读不到为 'unread' */
+      hour_runs: StewardHourRun[] | 'unread'
     }
 
 export interface StewardClientFacts {

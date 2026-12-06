@@ -37,7 +37,7 @@ describe('GET youtube/status', () => {
       detail: { blockingGates: [{ id: 'linked_long_video_saved', reason: 'unknown' }] }, createdAt: '2026-12-06T00:00:00Z',
     }])
     const body = await (await get(`workOrderIds=${W1}`)).json()
-    expect(body.results[W1]).toEqual({ status: 'blocked', published: false, text: '七项检查没全过：已挂关联长视频，没发', videoId: 'yt1', at: '2026-12-06T00:00:00Z' })
+    expect(body.results[W1]).toEqual({ status: 'blocked', published: false, text: '七项检查有 1 项没过：「已挂关联长视频」，没发', videoId: 'yt1', at: '2026-12-06T00:00:00Z' })
     expect(mocks.latestYouTubeResults).toHaveBeenCalledWith(CLIENT, [W1])
     expect(mocks.recentYouTubeResults).not.toHaveBeenCalled()
   })
@@ -53,7 +53,7 @@ describe('GET youtube/status', () => {
       expect(mocks.recentYouTubeResults).toHaveBeenCalledWith(CLIENT, '2026-11-29T00:00:00.000Z')
       expect(mocks.latestYouTubeResults).not.toHaveBeenCalled()
       expect(body.results[W2]).toMatchObject({ status: 'blocked', published: false, title: 'Harbour At Dusk', at: '2026-12-05T21:00:00Z' })
-      expect(body.results[W2].text).toContain('上传前检查没过：已挂关联长视频')
+      expect(body.results[W2].text).toContain('上传前检查有 1 项没过：「已挂关联长视频」')
     } finally {
       vi.useRealTimers()
     }
