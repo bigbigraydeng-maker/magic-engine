@@ -23,6 +23,7 @@ const STAGING_REASON: Record<string, string> = {
   readback_mismatch: '传上去后读回不是私享或频道不对，要人去 YouTube 工作室看一眼',
   staging_error: '上传出错（网络、额度或授权过期）',
   preflight_error: '上传前读资料出错',
+  outlet_not_connected: 'YouTube 授权断了（频道还绑着，但没有对得上的有效授权），没传；要频道主人重新授权',
 }
 
 const PUBLIC_REASON: Record<string, string> = {
@@ -41,6 +42,7 @@ const PUBLIC_REASON: Record<string, string> = {
   queue_failed: 'Facebook 照常；YouTube 这一下没排上（后台队列出错），没发——找技术窗口用这次点击补发',
   click_not_found: '后台核对不到这次点击的记录（或这条已被别的请求接手），没传也没发',
   click_expired: '这次点击过了 30 分钟才轮到后台处理，授权已过期，没传也没发',
+  not_staged: '这条还没私享上传，YouTube 没发（要先私享上传、在 YouTube 工作室挂好纪录片，再点公开）；Facebook 照常',
   outlet_not_connected: 'Facebook 照常；YouTube 授权断了（频道还绑着，但没有对得上的有效授权），没发——要频道主人重新授权',
   scheduled_no_click: '这条是排了时间、到点自动公开的，当时没人点，YouTube 不跟着发',
 }
@@ -57,18 +59,41 @@ function blockingText(detail: Record<string, unknown> | null): string {
   const names = blocking.map((b) => GATE_LABEL[b.id as PublishGateId] ?? String(b.id)).filter(Boolean)
   const list = names.length > 0 ? `：${names.join('、')}` : ''
   // Checked before any upload: nothing was put on the channel.
-  if (detail?.['preflight'] === true) {
-    const longVideo = blocking.some((b) => b.id === 'linked_long_video_saved')
-      ? '（关联长视频只能挂在已经传上去的那份上：要先私享上传、挂好，再点公开）'
-      : ''
-    return `上传前检查没过${list}，没传也没发${longVideo}`
-  }
+  if (detail?.['preflight'] === true) return `上传前检查没过${list}，YouTube 没传也没发；Facebook 照常`
   return `七项检查没全过${list}，没发`
+}
+
+function rec(v: unknown): Record<string, unknown> | null {
+  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
+}
+
+const NO_DOCUMENTARY: Record<string, string> = {
+  no_documentaries: '这个客户还没有挂在 YouTube 上的纪录片',
+  no_place_in_title: '片名里没有有纪录片的城市',
+  ambiguous_place: '片名里的城市对上了不止一集纪录片，系统不替人挑',
+}
+
+/** Staging stopped because no documentary episode fits this film's title. */
+function noDocumentaryText(detail: Record<string, unknown> | null): string {
+  const d = rec(detail?.['documentary'])
+  const why = (typeof d?.['reason'] === 'string' && NO_DOCUMENTARY[d['reason']]) || '对不上纪录片'
+  const places = Array.isArray(d?.['places']) ? (d!['places'] as unknown[]).filter((p) => typeof p === 'string') : []
+  const list = places.length > 0 ? `（有纪录片的：${places.join('、')}）` : ''
+  return `对不上纪录片：${why}${list}，YouTube 不传也不发；Facebook 照常`
+}
+
+/** A private copy: still waiting for its documentary link in Studio, or linked and waiting for the click. */
+function stagedText(detail: Record<string, unknown> | null): string {
+  if (rec(detail?.['long_video_link'])) return '已私享上传，纪录片已挂好，等点公开'
+  const episode = rec(detail?.['documentary'])
+  if (typeof episode?.['key'] === 'string') return `已私享上传，等在 YouTube 工作室挂纪录片 ${episode['key']}；挂好前不能公开`
+  return '已私享上传，还没公开'
 }
 
 export function receiptText(r: ReceiptLike): string {
   if (r.status === 'published') return '已公开，YouTube 读回确认是公开'
-  if (r.status === 'staged') return '已私享上传，还没公开'
+  if (r.status === 'staged') return stagedText(r.detail)
+  if (r.reason === 'no_matching_documentary') return noDocumentaryText(r.detail)
   if (r.status === 'pending') return '正在私享上传'
   if (r.status === 'dry_run_ok') return '演练通过（没发）'
   if (r.reason === 'gates_not_passed') return blockingText(r.detail)

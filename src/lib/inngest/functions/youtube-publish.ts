@@ -1,16 +1,18 @@
 /**
  * YouTube publishing workflow (design: CLAUDE.md §3 Inngest rule).
  *
- *   youtube.staging.requested   -> private upload of a reviewed factory video + read-back receipt
+ *   youtube.staging.requested   -> (sent at review approval, or by the admin tool) the film's fixed gates and
+ *                                  documentary match are checked first; only then credentials renewed,
+ *                                  channel verified, private upload of the reviewed factory video +
+ *                                  read-back receipt. A person then links the documentary in Studio.
  *   youtube.public.authorized   -> admin tool: one-time grant consumed -> public step, DRY RUN
  *   youtube.go_public.requested -> a person confirmed going public for this film: the click is re-read
- *                                  from the Facebook record and must be under 30 minutes old, then reuse
- *                                  the private upload (or check the gates that need no copy — the
- *                                  long-video link never passes there — and only then make it) -> one-time
- *                                  grant dated at the click -> public step
- *                                  in EXECUTE mode (still blocked unless all seven gates pass with
- *                                  evidence and YouTube reads back the right channel; `published`
- *                                  only after the read-back says public)
+ *                                  from the Facebook record and must be under 30 minutes old, then the
+ *                                  film's private upload (never a new upload) -> one-time grant dated at
+ *                                  the click -> public step in EXECUTE mode (still blocked unless all
+ *                                  seven gates pass with evidence — the documentary link included — and
+ *                                  YouTube reads back the right channel; `published` only after the
+ *                                  read-back says public)
  *
  * retries: 0 on purpose — an upload retried blindly is a duplicate video on the client's channel.
  * All events are cloud-owned (not in WORKER_OWNED_EVENTS).
@@ -41,7 +43,7 @@ import {
   insertAuthorization,
   insertReceipt,
 } from '@/lib/youtube-publish/store'
-import { loadGateResults, loadPreUploadGates } from '@/lib/youtube-publish/gates-loader'
+import { loadGateResults, loadStagingChecks } from '@/lib/youtube-publish/gates-loader'
 import { verifyRecordedClick } from '@/lib/youtube-publish/click-check'
 
 const getToken = (clientId: string) => getYouTubePublishToken(clientId)
@@ -84,6 +86,7 @@ const stagingDeps: StagingDeps = {
   getWorkOrder: getApprovedWorkOrder,
   getContentPost: getApprovedContentPost,
   alreadyStaged: hasStagingAttempt,
+  stagingChecks: (clientId, workOrderId, title) => loadStagingChecks(clientId, workOrderId, title),
   getToken,
   fetchVideo: fetchFactoryVideo,
   saveReceipt: insertReceipt,
@@ -131,11 +134,6 @@ export const youtubePublicStep = inngest.createFunction(
         now: () => new Date(),
         getChannelId: getClientChannelId,
         findStaged: (c, w) => findStagedReceipt(c, { workOrderId: w }),
-        preUploadGates: async (c, w) => {
-          const order = await getApprovedWorkOrder(c, w)
-          return order ? loadPreUploadGates(c, w, order.title) : null
-        },
-        stage: (ev) => runStaging(ev, stagingDeps),
         grant: insertAuthorization,
         publicStep: (ev) => runPublicStep(ev, publicStepDeps, 'execute'),
         saveReceipt: insertReceipt,

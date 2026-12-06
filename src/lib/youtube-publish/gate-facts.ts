@@ -4,6 +4,7 @@
  * The machine reviewer's shot list only counts when it was taken of this exact video file.
  */
 
+import type { DocumentaryMatch } from './documentary'
 import type { CheckItemFact, GateFacts, LongVideoLink, RecentYouTubeMusic, ShotFact } from './gate-evidence'
 
 export interface GateOrderRow {
@@ -19,6 +20,7 @@ export interface GateContext {
   clientDomain: string | null
   recentMusic: RecentYouTubeMusic[]
   longVideo: LongVideoLink | null
+  documentary: DocumentaryMatch | null
   now: Date
 }
 
@@ -83,6 +85,7 @@ export function gateFactsFromOrder(row: GateOrderRow, ctx: GateContext): GateFac
     thumbnailUrl: ctx.thumbnailUrl,
     clientDomain: ctx.clientDomain,
     longVideo: ctx.longVideo,
+    documentary: ctx.documentary,
     now: ctx.now,
   }
 }

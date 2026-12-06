@@ -7,6 +7,7 @@
  * Nothing client-specific lives here: hosts, titles and music ids all arrive as facts.
  */
 
+import type { DocumentaryMatch } from './documentary'
 import { PUBLISH_GATE_IDS, type GateResult, type GateStatus, type PublishGateId } from './gates'
 
 export interface CheckItemFact {
@@ -28,10 +29,22 @@ export interface RecentYouTubeMusic {
   publishedAt: string
 }
 
+export type LinkReadbackMethod = 'studio_reload' | 'shorts_page'
+
+/** What the person who set the related video in YouTube Studio recorded through ME (long-video-link.ts). */
 export interface LongVideoLink {
+  /** The documentary episode key and its canonical watch URL that were linked. */
+  episodeKey: string
   url: string
+  /** Who set it in Studio and when. */
+  linkedBy: string
+  linkedAt: string
+  /** The ME admin session that recorded it, and when the server stored it. */
   recordedBy: string
   recordedAt: string
+  /** What was read back after saving: the related video Studio (or the Short's page) showed after a reload. */
+  readback: { method: LinkReadbackMethod; observedText: string; observedAt: string }
+  screenshotUrl?: string
 }
 
 export interface GateFacts {
@@ -60,6 +73,8 @@ export interface GateFacts {
   clientDomain: string | null
   /** Who linked which long video to this Short in YouTube Studio; null until someone does. */
   longVideo: LongVideoLink | null
+  /** The documentary episode this Short's title points to; null when the episodes could not be read. */
+  documentary: DocumentaryMatch | null
   now: Date
 }
 
@@ -120,10 +135,22 @@ function firstSecondGate(f: GateFacts): Verdict {
 }
 
 function longVideoGate(f: GateFacts): Verdict {
-  if (!f.longVideo) return { status: 'unknown', note: 'no long video linked in YouTube Studio yet' }
+  const d = f.documentary
+  if (!d) return { status: 'unknown', note: 'documentary episodes could not be read' }
+  if (d.kind === 'none') {
+    return { status: 'fail', note: `no documentary episode matches this title (${d.reason}; places with an episode: ${d.places.join(', ') || 'none'})` }
+  }
+  const link = f.longVideo
+  if (!link) return { status: 'unknown', note: `not linked yet: set ${d.episode.url} (${d.episode.key}) as the related video in YouTube Studio` }
+  if (link.url !== d.episode.url || link.episodeKey !== d.episode.key) {
+    return { status: 'fail', note: `linked ${link.url} (${link.episodeKey}) but this title matches ${d.episode.url} (${d.episode.key})` }
+  }
+  const seen = link.readback.observedText.trim()
+  if (!seen) return { status: 'unknown', note: 'the link was recorded without a read-back' }
   return {
     status: 'pass',
-    evidence: `${f.longVideo.url} linked by ${f.longVideo.recordedBy} at ${f.longVideo.recordedAt}`,
+    evidence: `${link.url} (${link.episodeKey}) set in YouTube Studio by ${link.linkedBy} at ${link.linkedAt}; `
+      + `read back (${link.readback.method}) at ${link.readback.observedAt}: "${seen.slice(0, 160)}"; recorded by ${link.recordedBy} at ${link.recordedAt}`,
   }
 }
 

@@ -60,8 +60,26 @@ function stamp(at: string | null): string {
   return `（${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}）`
 }
 
-const LONG_VIDEO_PENDING = 'YouTube Shorts：「已挂关联长视频」这一项怎么记录还等 PM 定。定之前点「同意这一周」只发 Facebook，YouTube 一条都不会上传或公开，每条只记一句原因。'
+/** One private Short waiting for (or done with) its documentary link in YouTube Studio. */
+interface LinkTaskView { workOrderId: string | null; title: string | null; state: 'needs_link' | 'linked' | 'no_match'; what: string | null; how: string | null; href: string }
+
+/** `/youtube/long-video-link` → its tasks; anything malformed is dropped. Only Studio links are kept as links. */
+function readLinkTasks(value: unknown): LinkTaskView[] {
+  const tasks = value && typeof value === 'object' ? (value as { tasks?: unknown }).tasks : null
+  if (!Array.isArray(tasks)) return []
+  return tasks.flatMap((t) => {
+    const r = t && typeof t === 'object' ? (t as Record<string, unknown>) : null
+    const state = r?.state
+    if (!r || (state !== 'needs_link' && state !== 'linked' && state !== 'no_match')) return []
+    if (typeof r.href !== 'string' || !r.href.startsWith('https://studio.youtube.com/video/')) return []
+    const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v : null)
+    return [{ workOrderId: str(r.workOrderId), title: str(r.title), state, what: str(r.what), how: str(r.how), href: r.href }]
+  })
+}
+
+const LONG_VIDEO_PENDING = 'YouTube Shorts：挂没挂纪录片的记录现在读不到，这次点「同意这一周」只发 Facebook，YouTube 一条都不会公开。'
 const YOUTUBE_SENT_HINT = '已交给 YouTube 后台。结果要等它跑完，过一会儿点「刷新 YouTube 结果」看。'
+const STAGE_SENT_HINT = '已交给 YouTube 后台私享上传（只有自己看得见）。传好后这里会列出要挂哪一集纪录片。'
 
 function asText(value: unknown, fallback: string): string {
   return typeof value === 'string' && value.trim() && !/[{}[\]]/.test(value) ? value : fallback
@@ -106,10 +124,15 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
   const [promotable, setPromotable] = useState<Set<string>>(new Set())
   // Newest YouTube result per video (this week's list + the client's last 7 days), only read when connected.
   const [youtubeResults, setYoutubeResults] = useState<Record<string, YouTubeLine>>({})
+  // True once the results were really read: only then can "no result yet" mean "not uploaded yet".
+  const [youtubeResultsRead, setYoutubeResultsRead] = useState(false)
   const [youtubeHint, setYoutubeHint] = useState<string | null>(null)
+  // Private Shorts and their documentary link in Studio: a Short goes public on YouTube only once linked.
+  const [linkTasks, setLinkTasks] = useState<LinkTaskView[]>([])
   // Only the latest list request may write state (a slow first read must not overwrite a newer one).
   const reelsSeq = useRef(0)
   const youtubeSeq = useRef(0)
+  const linkSeq = useRef(0)
 
   async function loadWeekReels() {
     const seq = ++reelsSeq.current
@@ -182,16 +205,51 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
       const res = await fetch(`/api/clients/${clientId}/youtube/status?recent=1${idsCsv ? `&workOrderIds=${idsCsv}` : ''}`)
       const json: unknown = await res.json().catch(() => null)
       if (seq !== youtubeSeq.current) return
-      if (res.ok) setYoutubeResults(readYouTubeResults(json))
+      if (!res.ok) return
+      setYoutubeResults(readYouTubeResults(json))
+      setYoutubeResultsRead(true)
     } catch {
       // The YouTube line is extra information; the card works the same without it.
     }
   }
 
+  async function loadLinkTasks() {
+    const seq = ++linkSeq.current
+    try {
+      const res = await fetch(`/api/clients/${clientId}/youtube/long-video-link`)
+      const json: unknown = await res.json().catch(() => null)
+      if (seq !== linkSeq.current) return
+      if (res.ok) setLinkTasks(readLinkTasks(json))
+    } catch {
+      // Without the list no film counts as linked, so the button simply does not name YouTube.
+    }
+  }
+
+  function refreshYouTube(idsCsv: string) {
+    void loadYouTubeResults(idsCsv)
+    void loadLinkTasks()
+  }
+
+  /** Week films with no YouTube result yet (approved before uploads started at approval) -> queue their private upload. */
+  async function stagePrivate(ids: string[]) {
+    setBusy(true)
+    let failed = 0
+    for (const workOrderId of ids) {
+      const res = await fetch(`/api/clients/${clientId}/youtube/stage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workOrderId }),
+      }).catch(() => null)
+      if (!res?.ok) failed += 1
+    }
+    setBusy(false)
+    setYoutubeHint(failed === 0 ? STAGE_SENT_HINT : `${STAGE_SENT_HINT}其中 ${failed} 条没排上，刷新后再点一次。`)
+  }
+
   const clickPublishes = load.kind === 'ready' && load.page.reel_go_public && !load.page.reel_scheduled
   const nowReelIds = clickPublishes && load.kind === 'ready' ? load.page.reels.map((reel) => reel.work_order_id).join(',') : ''
   useEffect(() => {
-    if (youtube && clickPublishes) void loadYouTubeResults(nowReelIds)
+    if (youtube && clickPublishes) refreshYouTube(nowReelIds)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [youtube, clickPublishes, nowReelIds, load])
 
@@ -294,12 +352,15 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
   // While the list is still loading the click would send no reels and read as "send none": wait for it.
   const reelsLoading = page.reel_scheduled === true && weekReels === null && reelsError === null
   // Used only in click-publishes mode: a person's click reaches YouTube; scheduled go-public at the day's hour does not.
-  // Only videos previewed before the click go public, so YouTube is named only once at least one previewed video
-  // would really turn public (one already public is only synced and never reaches YouTube), and only while a Short
-  // can actually pass every gate (the long-video link has a record source).
-  const youtubeNow = youtube && longVideoReady && page.reel_go_public && page.reels.length > 0 && promotable.size > 0
+  // Only videos previewed before the click go public, and on YouTube only those whose private copy has its documentary
+  // linked in Studio (the long-video gate) — so the button names YouTube, with a count, only for those.
+  const linkedIds = new Set(linkTasks.flatMap((t) => (t.state === 'linked' && t.workOrderId ? [t.workOrderId] : [])))
+  const youtubeCount = youtube && longVideoReady && page.reel_go_public ? [...promotable].filter((id) => linkedIds.has(id)).length : 0
+  const youtubeNow = youtubeCount > 0 && page.reels.length > 0
   const reelIds = new Set(page.reels.map((reel) => reel.work_order_id))
   const earlierYouTube = Object.entries(youtubeResults).filter(([id]) => !reelIds.has(id))
+  const needsLink = linkTasks.filter((t) => t.state === 'needs_link')
+  const notUploaded = youtubeResultsRead ? page.reels.map((reel) => reel.work_order_id).filter((id) => !youtubeResults[id]) : []
   const checkedReelCount = weekReels
     ? weekReels.items.filter((item) => checked.has(item.work_order_id) && item.selectable && item.fingerprint).length
     : 0
@@ -397,6 +458,30 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
         <div className="space-y-1 text-xs text-me-charcoal/70">
           {!longVideoReady && <p>{LONG_VIDEO_PENDING}</p>}
           {youtubeHint && <p>{youtubeHint}</p>}
+          {needsLink.length > 0 && (
+            <>
+              <p className="font-semibold">YouTube 要先挂纪录片（{needsLink.length} 条，挂好之前这几条点了也不会发 YouTube）：</p>
+              <ul className="space-y-1">
+                {needsLink.map((t) => (
+                  <li key={t.href}>
+                    {t.what}{' '}
+                    <a href={t.href} target="_blank" rel="noreferrer" className="font-semibold underline">打开 YouTube 工作室</a>
+                    {t.how && (
+                      <details>
+                        <summary className="cursor-pointer">怎么挂、挂完怎么记</summary>
+                        <p>{t.how}</p>
+                      </details>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {notUploaded.length > 0 && (
+            <button type="button" disabled={busy} onClick={() => void stagePrivate(notUploaded)} className="font-semibold underline disabled:opacity-40">
+              这周还有 {notUploaded.length} 条没传 YouTube：先传私享版（只有自己看得见）
+            </button>
+          )}
           {earlierYouTube.length > 0 && (
             <>
               <p className="font-semibold">最近 7 天 YouTube 那边：</p>
@@ -405,7 +490,7 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
               </ul>
             </>
           )}
-          <button type="button" onClick={() => void loadYouTubeResults(nowReelIds)} className="font-semibold underline">
+          <button type="button" onClick={() => refreshYouTube(nowReelIds)} className="block font-semibold underline">
             刷新 YouTube 结果
           </button>
         </div>
@@ -420,7 +505,7 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
         <div className="flex flex-wrap gap-2">
           {page.card && (
             <button type="button" disabled={busy || !page.card.confirm_enabled || reelsLoading} onClick={() => void send('confirm', page.card)} className="rounded-lg bg-me-ochre px-3 py-1.5 text-sm font-bold text-me-charcoal disabled:opacity-40">
-              {!page.reel_scheduled ? (youtubeNow ? '同意这一周（视频发 Facebook + YouTube Shorts）' : '同意这一周') : reelsError ? '同意这一周（只批 Story，视频这次不批）' : `同意这一周（视频 ${checkedReelCount} 条）`}
+              {!page.reel_scheduled ? (youtubeNow ? `同意这一周（视频发 Facebook，其中 ${youtubeCount} 条同时发 YouTube Shorts）` : '同意这一周') : reelsError ? '同意这一周（只批 Story，视频这次不批）' : `同意这一周（视频 ${checkedReelCount} 条）`}
             </button>
           )}
           {page.card && (

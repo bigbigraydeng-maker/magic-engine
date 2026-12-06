@@ -164,9 +164,29 @@ describe('receiptText', () => {
     expect(r({ reason: 'scheduled_no_click' })).toContain('到点自动公开')
   })
 
-  it('a gate check made before any upload says nothing was uploaded', () => {
-    expect(r({ reason: 'gates_not_passed', detail: { preflight: true, blockingGates: [{ id: 'no_price_on_screen' }] } }))
-      .toBe('上传前检查没过：画面上没有价格，没传也没发')
+  it('a gate check made before any upload says nothing was uploaded and Facebook is unaffected', () => {
+    expect(r({ stage: 'staging', reason: 'gates_not_passed', detail: { preflight: true, blockingGates: [{ id: 'no_price_on_screen' }] } }))
+      .toBe('上传前检查没过：画面上没有价格，YouTube 没传也没发；Facebook 照常')
+  })
+
+  it('a film matching no documentary says why and which places have one', () => {
+    const text = r({ stage: 'staging', reason: 'no_matching_documentary', detail: { preflight: true, documentary: { kind: 'none', reason: 'no_place_in_title', places: ['harbour', 'lake'] } } })
+    expect(text).toBe('对不上纪录片：片名里没有有纪录片的城市（有纪录片的：harbour、lake），YouTube 不传也不发；Facebook 照常')
+    expect(r({ stage: 'staging', reason: 'no_matching_documentary', detail: { documentary: { kind: 'none', reason: 'ambiguous_place', places: [] } } })).toContain('不替人挑')
+  })
+
+  it('a private copy says whether its documentary is linked yet', () => {
+    expect(r({ stage: 'staging', status: 'staged', detail: { documentary: { key: 'harbour-after-dark' } } }))
+      .toBe('已私享上传，等在 YouTube 工作室挂纪录片 harbour-after-dark；挂好前不能公开')
+    expect(r({ stage: 'staging', status: 'staged', detail: { documentary: { key: 'harbour-after-dark' }, long_video_link: { url: 'x' } } }))
+      .toBe('已私享上传，纪录片已挂好，等点公开')
+    expect(r({ stage: 'staging', status: 'staged', detail: {} })).toBe('已私享上传，还没公开')
+  })
+
+  it('a click on a film with no private copy says nothing was uploaded and what comes first', () => {
+    expect(r({ reason: 'not_staged' })).toContain('还没私享上传')
+    expect(r({ reason: 'not_staged' })).toContain('挂好纪录片')
+    expect(r({ stage: 'staging', reason: 'outlet_not_connected' })).toContain('YouTube 授权断了')
   })
 
   it('a click the background job could not find in the Facebook record says so, nothing uploaded', () => {

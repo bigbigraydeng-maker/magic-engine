@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 // The confirm button names YouTube Shorts only when this client's YouTube outlet is really connected, a Short can
 // pass every gate (the long-video link has a record source), the click itself publishes (now mode) and at least one
-// previewed video would really turn public on that click. Scheduled mode never claims YouTube.
+// previewed video would really turn public on that click — on YouTube only a video whose private copy already has its
+// documentary linked in Studio, so the button counts those. Scheduled mode never claims YouTube.
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -9,9 +10,13 @@ import { WeekPackApproval } from '../WeekPackApproval'
 
 const CLIENT = '11111111-1111-4111-8111-111111111111'
 const REEL = '33333333-3333-4333-8333-333333333333'
-const BOTH = '同意这一周（视频发 Facebook + YouTube Shorts）'
+const BOTH = '同意这一周（视频发 Facebook，其中 1 条同时发 YouTube Shorts）'
 const READY = { connected: true, long_video_record_ready: true }
-const PENDING_LINE = 'YouTube Shorts：「已挂关联长视频」这一项怎么记录还等 PM 定。定之前点「同意这一周」只发 Facebook，YouTube 一条都不会上传或公开，每条只记一句原因。'
+const PENDING_LINE = 'YouTube Shorts：挂没挂纪录片的记录现在读不到，这次点「同意这一周」只发 Facebook，YouTube 一条都不会公开。'
+const STUDIO = 'https://studio.youtube.com/video/abcdefghijk/edit'
+const LINKED = { status: 200, body: { tasks: [{ workOrderId: REEL, title: '一条视频', state: 'linked', what: '已挂好', how: null, href: STUDIO }] } }
+const NEEDS_LINK = { status: 200, body: { tasks: [{ workOrderId: REEL, title: '一条视频', state: 'needs_link', what: '「一条视频」要挂纪录片 harbour-after-dark', how: '在工作室把相关视频设成这一集', href: STUDIO }] } }
+const UPLOADED = { status: 200, body: { results: { [REEL]: { text: '已私享上传，等在 YouTube 工作室挂纪录片', at: null, title: '一条视频' } } } }
 
 const PAGE = {
   success: true,
@@ -43,7 +48,7 @@ type Outlet = { status: number; body: unknown } | 'network-error'
 
 type StatusReply = { status: number; body: unknown }
 
-function stub(page: Record<string, unknown>, outlet: Outlet, status: StatusReply | ((n: number) => Promise<StatusReply>) = { status: 200, body: { results: {} } }, preview = PREVIEW) {
+function stub(page: Record<string, unknown>, outlet: Outlet, status: StatusReply | ((n: number) => Promise<StatusReply>) = UPLOADED, preview = PREVIEW, links: StatusReply = LINKED) {
   const urls: string[] = []
   let statusCalls = 0
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: { method?: string }) => {
@@ -51,6 +56,11 @@ function stub(page: Record<string, unknown>, outlet: Outlet, status: StatusReply
     if (url.includes('/youtube/status')) {
       const reply = typeof status === 'function' ? await status(++statusCalls) : status
       return { ok: reply.status < 300, status: reply.status, json: async () => reply.body }
+    }
+    if (url.endsWith('/youtube/long-video-link')) return { ok: links.status < 300, status: links.status, json: async () => links.body }
+    if (url.endsWith('/youtube/stage')) {
+      urls.push(`POST stage ${String((init as { body?: string } | undefined)?.body)}`)
+      return { ok: true, status: 202, json: async () => ({ queued: true }) }
     }
     if (url.endsWith('/youtube/outlet')) {
       if (outlet === 'network-error') throw new Error('offline')
@@ -196,6 +206,49 @@ describe('WeekPackApproval · YouTube wording', () => {
     expect(await screen.findByRole('button', { name: '同意这一周' })).toBeTruthy()
     await new Promise((r) => setTimeout(r, 0))
     expect(document.body.textContent).not.toContain('YouTube：')
+    expect(screen.queryByRole('button', { name: /先传私享版/ })).toBeNull()
+  })
+
+  it('a previewed video whose private copy still waits for its documentary: no YouTube promise, the card lists it with a Studio link', async () => {
+    stub(PAGE, { status: 200, body: READY }, UPLOADED, PREVIEW, NEEDS_LINK)
+    render(<WeekPackApproval clientId={CLIENT} />)
+    await previewTheReel()
+    expect(await screen.findByText('YouTube 要先挂纪录片（1 条，挂好之前这几条点了也不会发 YouTube）：')).toBeTruthy()
+    const link = screen.getByRole('link', { name: '打开 YouTube 工作室' })
+    expect(link.getAttribute('href')).toBe(STUDIO)
+    expect(document.body.textContent).toContain('在工作室把相关视频设成这一集')
+    expect(screen.getByRole('button', { name: '同意这一周' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /YouTube Shorts）$/ })).toBeNull()
+  })
+
+  it.each([
+    ['the link list cannot be read', { status: 403, body: { error: 'Forbidden' } }],
+    ['the link list is malformed', { status: 200, body: { tasks: 'x' } }],
+    ['the link points outside YouTube Studio', { status: 200, body: { tasks: [{ workOrderId: REEL, state: 'linked', href: 'https://example.com/x' }] } }],
+  ])('%s: no film counts as linked, so the button does not name YouTube', async (_name, links) => {
+    stub(PAGE, { status: 200, body: READY }, UPLOADED, PREVIEW, links)
+    render(<WeekPackApproval clientId={CLIENT} />)
+    await previewTheReel()
+    expect(await screen.findByRole('button', { name: '同意这一周' })).toBeTruthy()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(screen.queryByRole('button', { name: /YouTube Shorts）$/ })).toBeNull()
+    expect(screen.queryByRole('link', { name: '打开 YouTube 工作室' })).toBeNull()
+  })
+
+  it('a week video with no YouTube result yet can be sent for a private upload; the card says only we can see it', async () => {
+    const urls = stub(PAGE, { status: 200, body: READY }, { status: 200, body: { results: {} } }, PREVIEW, { status: 200, body: { tasks: [] } })
+    render(<WeekPackApproval clientId={CLIENT} />)
+    fireEvent.click(await screen.findByRole('button', { name: '这周还有 1 条没传 YouTube：先传私享版（只有自己看得见）' }))
+    expect(await screen.findByText('已交给 YouTube 后台私享上传（只有自己看得见）。传好后这里会列出要挂哪一集纪录片。')).toBeTruthy()
+    expect(urls).toContain(`POST stage ${JSON.stringify({ workOrderId: REEL })}`)
+    expect(urls.some((u) => u.startsWith('POST week-pack'))).toBe(false)
+  })
+
+  it('a week video that already has a YouTube result is not offered for another upload', async () => {
+    stub(PAGE, { status: 200, body: READY })
+    render(<WeekPackApproval clientId={CLIENT} />)
+    expect(await screen.findByText('YouTube：已私享上传，等在 YouTube 工作室挂纪录片')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /先传私享版/ })).toBeNull()
   })
 
   it.each([

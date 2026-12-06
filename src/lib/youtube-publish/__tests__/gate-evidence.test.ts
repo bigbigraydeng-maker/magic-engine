@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { buildGateResults, titleKeywords, type GateFacts } from '../gate-evidence'
+import { buildGateResults, titleKeywords, type GateFacts, type LongVideoLink } from '../gate-evidence'
+import type { DocumentaryMatch } from '../documentary'
 import { gateFactsFromOrder } from '../gate-facts'
 import { evaluatePublishGates } from '../gates'
 import { shortsDescription, shortsTitle } from '../shorts-copy'
@@ -7,6 +8,17 @@ import { reviewedOrderForUpload } from '../store'
 
 const NOW = new Date('2026-12-06T00:00:00Z')
 const PASS = (key: string, source_ref: string | null = null) => ({ key, outcome: 'PASS', source_ref })
+const EPISODE_URL = 'https://www.youtube.com/watch?v=harbourDocA'
+const MATCH: DocumentaryMatch = { kind: 'match', episode: { key: 'harbour-after-dark', place: 'harbour', url: EPISODE_URL, videoId: 'harbourDocA' } }
+const LINK: LongVideoLink = {
+  episodeKey: 'harbour-after-dark',
+  url: EPISODE_URL,
+  linkedBy: 'window-164 for pm@example.com',
+  linkedAt: '2026-12-05T20:00:00.000Z',
+  recordedBy: 'pm@example.com',
+  recordedAt: '2026-12-05T20:02:00.000Z',
+  readback: { method: 'studio_reload', observedText: 'Related video: Harbour After Dark', observedAt: '2026-12-05T20:01:00.000Z' },
+}
 
 function facts(over: Partial<GateFacts> = {}): GateFacts {
   return {
@@ -29,7 +41,8 @@ function facts(over: Partial<GateFacts> = {}): GateFacts {
     recentMusic: [],
     thumbnailUrl: 'https://i.ytimg.com/vi/v1/hq.jpg',
     clientDomain: 'example.com',
-    longVideo: { url: 'https://www.youtube.com/watch?v=long1', recordedBy: 'pm@example.com', recordedAt: '2026-12-05T20:00:00Z' },
+    longVideo: LINK,
+    documentary: MATCH,
     now: NOW,
     ...over,
   }
@@ -48,7 +61,30 @@ describe('buildGateResults', () => {
   it('no long-video record keeps that gate unknown and blocks going public', () => {
     const gates = buildGateResults(facts({ longVideo: null }))
     expect(gates.find((g) => g.id === 'linked_long_video_saved')).toMatchObject({ status: 'unknown' })
+    expect(gates.find((g) => g.id === 'linked_long_video_saved')?.note).toContain(EPISODE_URL)
     expect(evaluatePublishGates(gates, 'v1').blocking).toEqual([{ id: 'linked_long_video_saved', reason: 'unknown' }])
+  })
+
+  it('the long-video evidence names the episode, who set it, the read-back and who recorded it', () => {
+    const gate = buildGateResults(facts()).find((g) => g.id === 'linked_long_video_saved')!
+    expect(gate.status).toBe('pass')
+    for (const part of [EPISODE_URL, 'harbour-after-dark', 'window-164', 'studio_reload', 'Related video: Harbour After Dark', 'pm@example.com']) {
+      expect(gate.evidence).toContain(part)
+    }
+  })
+
+  it('a link to another episode than the title matches fails; so does a title matching no episode', () => {
+    const other = { ...LINK, episodeKey: 'harbour-old', url: 'https://www.youtube.com/watch?v=otherEpisod' }
+    expect(statusOf(facts({ longVideo: other })).linked_long_video_saved).toBe('fail')
+    const none: DocumentaryMatch = { kind: 'none', reason: 'no_place_in_title', places: ['harbour'] }
+    expect(statusOf(facts({ documentary: none })).linked_long_video_saved).toBe('fail')
+    expect(statusOf(facts({ documentary: { ...none, reason: 'ambiguous_place' } })).linked_long_video_saved).toBe('fail')
+  })
+
+  it('unreadable episodes or a record without a read-back never pass', () => {
+    expect(statusOf(facts({ documentary: null })).linked_long_video_saved).toBe('unknown')
+    const noBack = { ...LINK, readback: { ...LINK.readback, observedText: '   ' } }
+    expect(statusOf(facts({ longVideo: noBack })).linked_long_video_saved).toBe('unknown')
   })
 
   it('no shot-by-shot review leaves title, first second and price unknown (never pass)', () => {
@@ -119,7 +155,7 @@ describe('buildGateResults', () => {
 })
 
 describe('gateFactsFromOrder', () => {
-  const ctx = { videoId: 'v1', title: 'T', thumbnailUrl: null, clientDomain: null, recentMusic: [], longVideo: null, now: NOW }
+  const ctx = { videoId: 'v1', title: 'T', thumbnailUrl: null, clientDomain: null, recentMusic: [], longVideo: null, documentary: null, now: NOW }
   const output = (videoUrl: string) => ({
     video_path: 'renders/c/w1.mp4',
     caption: 'HARBOUR',
