@@ -301,6 +301,30 @@ export async function hasStagingAttempt(
   return rows[0]?.status === 'pending'
 }
 
+export interface StagingOutcome {
+  status: string
+  reason: string | null
+  detail: Record<string, unknown> | null
+}
+
+/** The newest private-upload attempt of this work order, whatever its outcome, or null if none. Read-only. */
+export async function latestStagingReceipt(clientId: string, workOrderId: string): Promise<StagingOutcome | null> {
+  const { data, error } = await supabaseAdmin
+    .from('youtube_publish_receipts')
+    .select('status, reason, detail')
+    .eq('client_id', clientId)
+    .eq('stage', 'staging')
+    .eq('work_order_id', workOrderId)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+  if (error) throw error
+  const r = data as { status?: unknown; reason?: unknown; detail?: unknown } | null
+  if (!r || typeof r.status !== 'string') return null
+  const detail = r.detail && typeof r.detail === 'object' && !Array.isArray(r.detail) ? (r.detail as Record<string, unknown>) : null
+  return { status: r.status, reason: typeof r.reason === 'string' ? r.reason : null, detail }
+}
+
 export async function insertAuthorization(a: {
   nonce: string
   clientId: string

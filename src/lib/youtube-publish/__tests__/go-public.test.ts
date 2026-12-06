@@ -6,7 +6,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { PUBLISH_GATE_IDS, type GateResult } from '../gates'
 import { runGoPublic, runPublicStep, runStaging, type GoPublicDeps, type GoPublicEventData, type PublicStepDeps, type StagingDeps } from '../workflow'
-import { reviewedOrderForUpload, type ReceiptRow, type StagedVideo } from '../store'
+import { reviewedOrderForUpload, type ReceiptRow, type StagedVideo, type StagingOutcome } from '../store'
+import { receiptText } from '../receipt-text'
 import { loadGateResults, loadStagingChecks, type GateLoaderDeps } from '../gates-loader'
 import type { DocumentaryEpisode } from '../documentary'
 import { longVideoLinkFrom, recordLongVideoLink, type LinkInput, type StagedForLink } from '../long-video-link'
@@ -122,6 +123,7 @@ function goDeps(over: Partial<GoPublicDeps> = {}) {
     now: () => new Date('2026-12-06T01:05:00.000Z'),
     getChannelId: vi.fn(async (): Promise<string | null> => CHANNEL),
     findStaged: vi.fn(async (): Promise<StagedVideo | null> => ({ videoId: 'v9', channelId: CHANNEL, workOrderId: 'w1', thumbnailUrl: null, gates: [] })),
+    lastStaging: vi.fn(async (): Promise<StagingOutcome | null> => null),
     grant: vi.fn(async () => undefined),
     publicStep: vi.fn(async (): Promise<ReceiptRow> => ({ requestId: 'p', clientId: 'c1', channelId: CHANNEL, stage: 'public_step', status: 'published', noPublish: false })),
     saveReceipt: vi.fn(async (r: ReceiptRow) => void saved.push(r)),
@@ -178,6 +180,24 @@ describe('runGoPublic', () => {
     expect(saved).toHaveLength(1)
     expect(deps.grant).not.toHaveBeenCalled()
     expect(deps.publicStep).not.toHaveBeenCalled()
+    expect(r.detail).toBeUndefined()
+    expect(receiptText({ stage: r.stage, status: r.status, reason: r.reason ?? null, detail: r.detail ?? null })).toContain('还没私享上传')
+  })
+
+  it('no private copy because the film was stopped before upload -> the click names that reason, not "upload first"', async () => {
+    const stopped: StagingOutcome = { status: 'blocked', reason: 'gates_not_passed', detail: { preflight: true, blockingGates: [{ id: 'no_price_on_screen', reason: 'fail' }] } }
+    const { deps } = goDeps({ findStaged: vi.fn(async () => null), lastStaging: vi.fn(async () => stopped) })
+    const r = await runGoPublic(click, deps)
+    expect(r).toMatchObject({ status: 'blocked', reason: 'not_staged', noPublish: true, detail: { staging: stopped } })
+    expect(deps.lastStaging).toHaveBeenCalledWith('c1', 'w1')
+    const text = receiptText({ stage: r.stage, status: r.status, reason: r.reason ?? null, detail: r.detail ?? null })
+    expect(text).toBe('上传前检查没过：画面上没有价格，YouTube 没传也没发；Facebook 照常')
+    expect(deps.grant).not.toHaveBeenCalled()
+  })
+
+  it('the upload-attempt lookup failing still leaves the plain not_staged receipt (never a failure)', async () => {
+    const { deps } = goDeps({ findStaged: vi.fn(async () => null), lastStaging: vi.fn(async () => { throw new Error('db down') }) })
+    expect(await runGoPublic(click, deps)).toMatchObject({ status: 'blocked', reason: 'not_staged' })
   })
 
   it('a grant that cannot be written (e.g. the same click delivered twice) -> failed receipt, no public step', async () => {
@@ -314,6 +334,10 @@ function realChain(fetchImpl: typeof fetch, order: typeof ORDER = ORDER, episode
     now: () => new Date(),
     getChannelId: async () => CHANNEL,
     findStaged: async (_c, w) => staged(undefined, w),
+    lastStaging: async (_c, w) => {
+      const r = [...receipts].reverse().find((x) => x.stage === 'staging' && x.workOrderId === w)
+      return r ? { status: r.status, reason: r.reason ?? null, detail: r.detail ?? null } : null
+    },
     grant: async (g) => {
       if (grants.has(g.nonce)) throw new Error('duplicate key value violates unique constraint')
       grants.set(g.nonce, { ...g, consumed: false })
@@ -404,7 +428,9 @@ describe('approval -> private upload -> documentary linked in Studio -> click, r
     const { deps, receipts, approve } = realChain(net.fetchImpl, ORDER, [{ ...EPISODE, key: 'lake-slowly', place: 'lake' }])
     const r = await approve()
     expect(r).toMatchObject({ stage: 'staging', status: 'blocked', reason: 'no_matching_documentary', noPublish: true, detail: { preflight: true, documentary: { kind: 'none', reason: 'no_place_in_title' } } })
-    expect(await runGoPublic(nowClick('88888888-8888-4888-8888-888888888888'), deps)).toMatchObject({ status: 'blocked', reason: 'not_staged' })
+    const c = await runGoPublic(nowClick('88888888-8888-4888-8888-888888888888'), deps)
+    expect(c).toMatchObject({ status: 'blocked', reason: 'not_staged' })
+    expect(receiptText({ stage: c.stage, status: c.status, reason: c.reason ?? null, detail: c.detail ?? null })).toContain('对不上纪录片：片名里没有有纪录片的城市')
     expect(net.state).toMatchObject({ uploads: 0, statusWrites: 0 })
     expect(receipts.map((x) => `${x.stage}:${x.status}`)).toEqual(['staging:blocked', 'public_step:blocked'])
   })

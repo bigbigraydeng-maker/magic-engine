@@ -23,7 +23,7 @@ import {
   uploadStagingVideo,
 } from './client'
 import { AUTHORIZATION_TTL_MS, publishStagedVideo, type PublishReceipt } from './publish'
-import type { ApprovedWorkOrder, ReceiptRow, StagedVideo } from './store'
+import type { ApprovedWorkOrder, ReceiptRow, StagedVideo, StagingOutcome } from './store'
 import type { GateWithNote } from './gate-evidence'
 import type { StagingChecks } from './gates-loader'
 
@@ -249,6 +249,8 @@ export interface GoPublicDeps {
   now: () => Date
   getChannelId: (clientId: string) => Promise<string | null>
   findStaged: (clientId: string, workOrderId: string) => Promise<StagedVideo | null>
+  /** The film's newest private-upload attempt: with nothing staged, its outcome is the reason the click names. */
+  lastStaging: (clientId: string, workOrderId: string) => Promise<StagingOutcome | null>
   grant: (g: { nonce: string; clientId: string; channelId: string; videoId: string; grantedBy: string; grantedAt: string }) => Promise<void>
   publicStep: (ev: PublicAuthorizedEventData) => Promise<ReceiptRow>
   saveReceipt: (r: ReceiptRow) => Promise<void>
@@ -278,7 +280,12 @@ export async function runGoPublic(ev: GoPublicEventData, deps: GoPublicDeps): Pr
     }
     staged = await deps.findStaged(ev.clientId, ev.workOrderId)
     if (!staged) {
-      return await stopped({ status: 'blocked', reason: 'not_staged', channelId: (await deps.getChannelId(ev.clientId)) ?? 'unknown' })
+      // Extra information only: a failed lookup still leaves the plain "not uploaded" receipt.
+      const staging = await deps.lastStaging(ev.clientId, ev.workOrderId).catch(() => null)
+      return await stopped({
+        status: 'blocked', reason: 'not_staged', channelId: (await deps.getChannelId(ev.clientId)) ?? 'unknown',
+        ...(staging ? { detail: { staging } } : {}),
+      })
     }
     await deps.grant({
       nonce: ev.nonce, clientId: ev.clientId, channelId: staged.channelId, videoId: staged.videoId,

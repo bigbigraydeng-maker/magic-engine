@@ -189,6 +189,21 @@ describe('receiptText', () => {
     expect(r({ stage: 'staging', reason: 'outlet_not_connected' })).toContain('YouTube 授权断了')
   })
 
+  it('a click on a film whose upload was stopped or is still running names that, not "upload first"', () => {
+    const staging = (status: string, reason: string | null, detail: Record<string, unknown> | null = null) => ({ staging: { status, reason, detail } })
+    expect(r({ reason: 'not_staged', detail: staging('blocked', 'no_matching_documentary', { documentary: { kind: 'none', reason: 'no_place_in_title', places: ['harbour'] } }) }))
+      .toBe('对不上纪录片：片名里没有有纪录片的城市（有纪录片的：harbour），YouTube 不传也不发；Facebook 照常')
+    expect(r({ reason: 'not_staged', detail: staging('pending', null) })).toBe('私享上传还没传完，这次点公开 YouTube 没发；Facebook 照常')
+    expect(r({ reason: 'not_staged', detail: staging('blocked', 'work_order_not_approved') })).toBe('这条片不在可发状态，或找不到成片文件；Facebook 照常')
+    expect(r({ reason: 'not_staged', detail: staging('staged', null) })).toContain('还没私享上传')
+    expect(r({ reason: 'not_staged', detail: { staging: 'junk' } })).toContain('还没私享上传')
+  })
+
+  it('a pre-upload gate failure on a film that also matches no documentary says both', () => {
+    expect(r({ stage: 'staging', reason: 'gates_not_passed', detail: { preflight: true, blockingGates: [{ id: 'no_price_on_screen' }], documentary: { kind: 'none', reason: 'no_place_in_title' } } }))
+      .toBe('上传前检查没过：画面上没有价格（也对不上纪录片），YouTube 没传也没发；Facebook 照常')
+  })
+
   it('a click the background job could not find in the Facebook record says so, nothing uploaded', () => {
     expect(r({ reason: 'click_not_found' })).toContain('核对不到这次点击')
   })

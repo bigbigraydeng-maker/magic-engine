@@ -42,6 +42,7 @@ import {
   getClientChannelId,
   insertAuthorization,
   insertReceipt,
+  latestStagingReceipt,
 } from '@/lib/youtube-publish/store'
 import { loadGateResults, loadStagingChecks } from '@/lib/youtube-publish/gates-loader'
 import { verifyRecordedClick } from '@/lib/youtube-publish/click-check'
@@ -134,6 +135,7 @@ export const youtubePublicStep = inngest.createFunction(
         now: () => new Date(),
         getChannelId: getClientChannelId,
         findStaged: (c, w) => findStagedReceipt(c, { workOrderId: w }),
+        lastStaging: latestStagingReceipt,
         grant: insertAuthorization,
         publicStep: (ev) => runPublicStep(ev, publicStepDeps, 'execute'),
         saveReceipt: insertReceipt,

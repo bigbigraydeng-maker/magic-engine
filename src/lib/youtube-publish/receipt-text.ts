@@ -59,7 +59,10 @@ function blockingText(detail: Record<string, unknown> | null): string {
   const names = blocking.map((b) => GATE_LABEL[b.id as PublishGateId] ?? String(b.id)).filter(Boolean)
   const list = names.length > 0 ? `：${names.join('、')}` : ''
   // Checked before any upload: nothing was put on the channel.
-  if (detail?.['preflight'] === true) return `上传前检查没过${list}，YouTube 没传也没发；Facebook 照常`
+  if (detail?.['preflight'] === true) {
+    const noDocumentary = rec(detail['documentary'])?.['kind'] === 'none' ? '（也对不上纪录片）' : ''
+    return `上传前检查没过${list}${noDocumentary}，YouTube 没传也没发；Facebook 照常`
+  }
   return `七项检查没全过${list}，没发`
 }
 
@@ -90,8 +93,22 @@ function stagedText(detail: Record<string, unknown> | null): string {
   return '已私享上传，还没公开'
 }
 
+/**
+ * A click found no private copy. When the film's own upload attempt says why (stopped before upload, still
+ * uploading, failed), that reason is the answer; the generic line is only for a film never sent to upload.
+ */
+function notStagedText(detail: Record<string, unknown> | null): string {
+  const staging = rec(detail?.['staging'])
+  const status = typeof staging?.['status'] === 'string' ? staging['status'] : null
+  if (!staging || !status || status === 'staged') return PUBLIC_REASON['not_staged']
+  if (status === 'pending') return '私享上传还没传完，这次点公开 YouTube 没发；Facebook 照常'
+  const inner = receiptText({ stage: 'staging', status, reason: typeof staging['reason'] === 'string' ? staging['reason'] : null, detail: rec(staging['detail']) })
+  return inner.includes('Facebook') ? inner : `${inner}；Facebook 照常`
+}
+
 export function receiptText(r: ReceiptLike): string {
   if (r.status === 'published') return '已公开，YouTube 读回确认是公开'
+  if (r.reason === 'not_staged') return notStagedText(r.detail)
   if (r.status === 'staged') return stagedText(r.detail)
   if (r.reason === 'no_matching_documentary') return noDocumentaryText(r.detail)
   if (r.status === 'pending') return '正在私享上传'
