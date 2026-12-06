@@ -7,7 +7,7 @@ decided_on: 2026-12-07
 source: session:cloud-agent
 verify_by: 2026-12-08
 verify_how: 合并部署后看 cron-run-logs-cleanup 16:50 UTC 的 summary：无 statement timeout，purged_noise 有数或 stopped_early 带游标推进；12-06 起表未再只涨不删。
-done_ref: pr:TBD
+done_ref: pr:4113
 ---
 12-01/05/06 又超时：噪声阶段 PostgREST 在 status/summary/error 上过滤，无法用 started_at 索引，13 万行上易 statement timeout；收尾 exact count 也吃预算。
 改法：只按 started_at(+id) 游标扫，规则在内存判；各 job 最新一行用 registry 一次性索引查并缓存；预算不够时跳过 exact remaining（remaining_skipped）。
