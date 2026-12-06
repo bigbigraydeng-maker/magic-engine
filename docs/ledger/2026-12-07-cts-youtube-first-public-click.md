@@ -1,0 +1,14 @@
+---
+id: 2026-12-07-cts-youtube-first-public-click
+title: CTS YouTube Shorts 第一次点公开——PM 在周卡点「同意这一周」后，挂好纪录片的片在 YouTube 回执是 published，第二天自测那一行 YouTube 显示「通」
+status: decided
+owner: agent
+decided_on: 2026-12-07
+source: session:2567514d
+verify_by: 2026-12-12
+verify_how: PM 第一次在 CTS 周卡上点「同意这一周」以后：youtube_publish_receipts 里 CTS 至少有 1 行 stage=public_step、status=published、no_publish=false，且对应 staging 行 detail 里有 long_video_link；点击后第二天 07:15 社媒自测那一行 YouTube 写「通」。到期还没人点过 → 只盖章写「还没点过」，不翻 failed；点了但 YouTube 没有 published → 翻 failed，check_note 写回执拦在哪一项（例如没挂纪录片）
+---
+到期日依据：CTS 没改周卡节奏，用平台默认（周四出卡、周五批、周一起发），下一张卡 12-10 出、12-11 批，点完第二天 12-12 看自测。替代 2026-12-06-cts-youtube-shorts-outlet 的 12-20（那张判据冻结改不了，已翻 done，done_ref pr:4101）。
+12-07 首次真跑（PM「合 4101」后）：「Shanghai At Dusk」私享上传 Kg6vM5kCPe4，读回私享、频道是 CTS；164 号在 PM 的 Chrome 里给它挂上海那集纪录片作「相关视频」，刷新读回在，已在 ME 记下；没点公开。它排 12-11 定时发 Facebook，不在 12-14 那周的卡上，所以 YouTube 会一直是私享（定时发不带 YouTube，设计如此）。
+要验收能过：12-11 PM 点之前，得有人在周卡上点「先传私享版」，再把过了检查的片逐条在工作室挂好纪录片、在 ME 记一笔。这一步目前没人负责，留给「总管每日消息」那一刀；没人做，PM 点了 YouTube 也只会被「没挂纪录片」拦下。
+按 §11：频率 中 / IMPACT 高（社媒第 4 站发布）/ 收入 中 → P2。
