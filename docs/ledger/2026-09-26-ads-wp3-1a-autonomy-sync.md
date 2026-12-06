@@ -9,8 +9,8 @@ verify_by: 2026-10-02
 verify_how: "生产库 client_automation_policies 里 CTS/NAL 六个 ads.* 键各一活动行 mode=auto_approve 且 updated_by 以 autonomy-sync: 开头；翻回 observe 后 24h 内变 require_approval"
 done_on: 2026-09-26
 done_ref: commit:ca11ecc8
-last_checked: 2026-11-04
-check_note: 夜巡 11-04 生产库实查：CTS/NAL 的 client_automation_policies 各 9 个 ads.* 键都在，updated_by 全带 autonomy-sync 前缀，同步回执表有逐键记录（最近 11-03、11-04），写入链路成立。但卡上「六键 mode=auto_approve」现在不成立：两家 autonomy_mode 都是 bounded_auto，其中 4 键（scale_unit_budget / budget_move_plan / add_retargeting_adset / auto_pause_on_d3）已被 11-03、11-04 的同步翻成 require_approval，这是策略表自身变化不是开关翻回 observe；「翻回 observe 后 24h 变 require_approval」那条路从没被触发过（两家从没切过 observe）。判据已过时，是否按现状算成由 PM 定；10-09 已判不了一次
+last_checked: 2026-12-04
+check_note: 夜巡 12-04 生产库实查：CTS、NAL 的 client_automation_policies 各 9 个 ads.* 活动行，updated_by 全带 autonomy-sync 前缀；两家都是 5 键 auto_approve（cut_campaign_budget / cut_unit_budget / pause_campaign / pause_unit / swap_creative）、4 键 require_approval（scale_unit_budget / budget_move_plan / add_retargeting_adset / auto_pause_on_d3），最近一次变动 11-04，与 11-04 夜巡所见相同。同步链路成立，但卡上「六键全 auto_approve」的判据已过时，算不算成仍由 PM 定
 ---
 WP3.1a（A 级）。写入口仍是现有 PATCH /api/clients/[id]/ad-strategy-config（全局管理员闸），只多记 autonomy_mode_updated_by 并发一条 Inngest 叫醒铃；
 worker `cloud-ads-autonomy-sync` 回库读当前值，经 SQL 函数 ads_sync_autonomy_policy 逐键写策略表（全仓唯一调用点，架构测试锁死），每键一行 ads_autonomy_sync_receipts；每日 pullback 末尾再对账一次。

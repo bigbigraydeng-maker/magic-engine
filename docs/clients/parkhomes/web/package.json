@@ -3,7 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "predev": "node scripts/decode-assets.mjs",
     "dev": "astro dev",
+    "prebuild": "node scripts/decode-assets.mjs",
     "build": "astro build",
     "preview": "astro preview"
   },

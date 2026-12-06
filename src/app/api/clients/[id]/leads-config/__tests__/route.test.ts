@@ -263,3 +263,28 @@ describe('own_email_domains 里的点名员工地址（WP-1a，魏征 P1）', ()
     expect(json.config.ownEmailDomains).toEqual(['ctstours.co.nz'])
   })
 })
+
+describe('广告当天变差的提醒：只有 ME 内部能看能改', () => {
+  const SETTINGS = { enabled: true, minSpendMajor: 60, overPct: 140, baselineDays: 3 }
+  const patch = (body: unknown) =>
+    PATCH(new NextRequest('http://localhost/x', { method: 'PATCH', body: JSON.stringify(body) }), params)
+
+  it('客户自己的账号：看不到，改不动，库里什么都没写', async () => {
+    mocks.requirePaidClientAccess.mockResolvedValue({ ok: true, role: 'client-viewer' })
+    const updates = mockClients({ ads_predictive_early_warning: true })
+    expect((await (await GET(new NextRequest('http://localhost/x'), params)).json()).config.adsEarlyWarning).toBeUndefined()
+    const res = await patch({ adsEarlyWarning: { ...SETTINGS, enabled: false } })
+    expect(res.status).toBe(403)
+    expect(updates).toEqual([])
+  })
+
+  it('ME 内部：存得进去，别的设置原样保留；填错整项不存', async () => {
+    mocks.requirePaidClientAccess.mockResolvedValue({ ok: true, role: 'admin' })
+    const updates = mockClients({ trade_domains: ['hot.co.nz'], crm_stage_signals: { mode: 'live' } })
+    const json = await (await patch({ adsEarlyWarning: SETTINGS })).json()
+    expect(json.config.adsEarlyWarning).toEqual(SETTINGS)
+    expect(updates[0].leads_config).toMatchObject({ trade_domains: ['hot.co.nz'], crm_stage_signals: { mode: 'live' } })
+    expect((await patch({ adsEarlyWarning: { ...SETTINGS, overPct: 50 } })).status).toBe(400)
+    expect(updates).toHaveLength(1)
+  })
+})

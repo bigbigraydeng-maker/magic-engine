@@ -53,6 +53,15 @@ export const DEDICATED_APPROVAL_ENTRIES: readonly DedicatedApprovalEntry[] = [
     // 2026-11-04：被拒的暂停建议由 `pm-todo/ads-auto-pause-items.ts` 的「被拦下」一栏列（读 action_runs denied）
     ownsDeniedTodo: true,
   },
+  {
+    actionKey: 'ads.undo_auto_action',
+    label: '撤回自动处理',
+    /**
+     * 2026-12-06（PM 回「允许」）：撤回的批准只在广告门「今天」标签的「自动处理记录」里点——
+     * 那里批了内核才执行撤回。通用审批页只签不执行，批了广告也不会变，所以不许在那里批。
+     */
+    path: (clientId) => `/dashboard/clients/${encodeURIComponent(clientId)}/ads-health?tab=today`,
+  },
 ]
 
 export function dedicatedApprovalEntryFor(actionKey: string): DedicatedApprovalEntry | null {

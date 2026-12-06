@@ -24,10 +24,13 @@ import { reelBatchRender } from './reel-batch-render'
 import { adsD3AutoPause } from './ads-d3-auto-pause'
 import { leadSheetSyncFanOut, leadSheetSyncOne } from './lead-sheet-sync'
 import { calendarClosureAudit } from './calendar-closure-audit'
+import { prospectPoolCollect } from './prospect-pool-collect'
 import { promoPlanDailyWatch } from './promo-plan-daily-watch'
 import { crmFollowupStopline } from './crm-followup-stopline'
 import { adBreakdownCapture } from './ad-breakdown-capture'
 import { adsTrackingPreflight } from './ads-tracking-preflight'
+import { adsLineSelftest } from './ads-line-selftest'
+import { adsWeiqingHead } from './ads-weiqing-head'
 import { adsTrackingLaunchWatch } from './ads-tracking-launch-watch'
 import { adsServicePauseNotify } from './ads-service-pause-notify'
 import { crmLeadFollowupDigest } from './crm-lead-followup-digest'
@@ -66,12 +69,16 @@ import { socialWeeklyDraft } from './cloud-social-weekly-draft'
 import { reelScheduledGoPublic } from './cloud-reel-scheduled-go-public'
 import { socialAccountAudit } from './cloud-social-account-audit'
 import { socialReadbackWeekly } from './cloud-social-readback-weekly'
+import { adsAudienceWeeklyProposal } from './cloud-ads-audience-weekly-proposal'
+import { socialLineSelftest } from './social-line-selftest'
 
 export const cloudFunctions = [
   promoPlanDailyWatch,
   crmFollowupStopline,
   adBreakdownCapture,
   adsTrackingPreflight,
+  adsLineSelftest,
+  adsWeiqingHead,
   adsTrackingLaunchWatch,
   adsServicePauseNotify,
   webIntelligenceCapture,
@@ -108,6 +115,8 @@ export const cloudFunctions = [
   leadSheetSyncFanOut,
   leadSheetSyncOne,
   calendarClosureAudit,
+  // 出海客户池后台采集：开关 PROSPECT_POOL_ENABLED 默认关；不发邮件、不填表单
+  prospectPoolCollect,
   crmLeadFollowupDigest,
   crmEnquiryDailyDigest,
   crmFollowupProgressDaily,
@@ -155,6 +164,10 @@ export const cloudFunctions = [
   reelScheduledGoPublic,
   socialAccountAudit,
   socialReadbackWeekly,
+  // 广告「找人」每周一提议：只读台账 + 断点 + 0–2 群想试的人群，推 ME 自己人；不动任何名单和广告
+  adsAudienceWeeklyProposal,
+  // 社媒线六站自测 + 四平台体检（每天新西兰 07:25，只读库、推一行给 ME 自己人）
+  socialLineSelftest,
 ]
 
 /** 命名空间自检：所有注册函数 id 必须以 cloud- 开头（契约测试 + 运行期双保险）。 */

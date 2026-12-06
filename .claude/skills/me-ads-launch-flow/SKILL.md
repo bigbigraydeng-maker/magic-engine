@@ -48,7 +48,7 @@ description: 广告发布统一入口——任何客户的付费广告从「想�
 
 | 步 | 谁做 | 做什么 | 过关条件 | 批准 |
 |---|---|---|---|---|
-| **0 开户（按需）** | FDE/PM | 新客户先走 `me-meta-ad-account-setup` | 账户、主页、付款已就位（付款/充值是 PM 的事） | — |
+| **0 开户（按需）** | FDE/PM | 新客户先走 `me-meta-ad-account-setup`；建客户档案时就问清「合格客人怎么算」并记下出处，系统登记按 `client-promo-readiness` 门 1 T10 及细则做（不开户也要问） | 账户、主页、付款已就位（付款/充值是 PM 的事） | — |
 | **1 计划** | agent 起草，FDE 补客户事实 | 先过 `client-promo-readiness` 三道门（前置，不合并）；再按下方「计划一页纸」写计划；Goal/Initiative 见 `docs/sops/goal-initiative-campaign-setup-for-fde.md` | 目标与关键词来自 `master_briefs`/`clients`，数字来自 DataForSEO/GSC，不编；每个客户同一时刻只有**一份**权威计划文件，顶部写批准状态；日预算上限非空 | **计划批准关：PM 本人** |
 | **2 素材** | 工厂/内容窗口生产；苏东坡/马良审 | 视频走 `src/lib/factory/`；图文走内容窗口；价格日期当天核官网；真播放确认有声音；分镜自检 | 素材入池须 PM 批；page_id 属于该客户（RL-13）；客户红线/禁用词已查 | 素材入池：PM |
 | **3 草稿(暂停)** | agent | 建三层全 `PAUSED`；只走 ME 的草稿器（老版 / 新版见上表），不用 Meta 写入工具或 Graph 直接建（RL-09 的坑由 ME 草稿器处理）；新广告另建新组，不塞进在投组（RL-05） | 读回买家会看到的每句话、targeting 三项、版位（`audience_network`=0）、目标、预算、表单、落地页与 UTM；外链在客户自己域名（RL-11）；留回执并把草稿编号写入台账卡 | 无（不花钱）；**不得自动开启** |

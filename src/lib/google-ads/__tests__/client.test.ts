@@ -181,3 +181,32 @@ describe('fetchAccountInsightsResult — failures keep their reason', () => {
     }
   })
 })
+
+describe('summarizeGoogleAdsError — keeps the reason past the generic message', () => {
+  it('pulls the error code out of a pretty-printed GoogleAdsFailure body', async () => {
+    const { summarizeGoogleAdsError } = await import('../client')
+    const body = JSON.stringify({
+      error: {
+        code: 403,
+        message: 'The caller does not have permission',
+        status: 'PERMISSION_DENIED',
+        details: [{
+          '@type': 'type.googleapis.com/google.ads.googleads.v25.errors.GoogleAdsFailure',
+          errors: [{
+            errorCode: { authorizationError: 'USER_PERMISSION_DENIED' },
+            message: "User doesn't have permission to access customer.",
+          }],
+        }],
+      },
+    }, null, 2)
+    const out = summarizeGoogleAdsError(body)
+    expect(body.slice(0, 300)).not.toContain('USER_PERMISSION_DENIED')
+    expect(out).toContain('authorizationError=USER_PERMISSION_DENIED')
+    expect(out).toContain('PERMISSION_DENIED')
+  })
+
+  it('falls back to the first 300 characters for a non-JSON body', async () => {
+    const { summarizeGoogleAdsError } = await import('../client')
+    expect(summarizeGoogleAdsError('x'.repeat(500))).toHaveLength(300)
+  })
+})

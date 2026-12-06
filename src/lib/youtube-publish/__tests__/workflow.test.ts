@@ -1,13 +1,20 @@
 import { describe, expect, it, vi } from 'vitest'
 import { PUBLISH_GATE_IDS, type GateResult } from '../gates'
 import { runPublicStep, runStaging, type PublicStepDeps, type StagingDeps } from '../workflow'
-import type { ReceiptRow } from '../store'
+import type { ReceiptRow, StagedVideo } from '../store'
+import type { StagingChecks } from '../gates-loader'
+import type { GateWithNote } from '../gate-evidence'
 
 const CHANNEL = 'UCmJJDRx88y0IuZXJJQuGNFw'
 const json = (body: unknown, init?: ResponseInit) => new Response(JSON.stringify(body), { status: 200, ...init })
 const channelsOk = () => json({ items: [{ id: CHANNEL, snippet: { title: 'CTS' } }] })
 const videoBack = (privacy: string, channelId = CHANNEL) =>
   json({ items: [{ id: 'v1', snippet: { channelId, title: 'T', thumbnails: { high: { url: 'https://t/x.jpg' } } }, status: { privacyStatus: privacy } }] })
+
+const EPISODE = { key: 'harbour-after-dark', place: 'harbour', url: 'https://www.youtube.com/watch?v=harbourDocA', videoId: 'harbourDocA' }
+const fixedGates = (change: Partial<GateWithNote> = {}): GateWithNote[] => (['title_matches_footage', 'best_frame_in_first_second', 'no_price_on_screen', 'facts_have_website_evidence'] as const)
+  .map((id) => ({ id, videoId: '', status: 'pass' as const, evidence: 'doc:x', ...(id === 'no_price_on_screen' ? change : {}) }))
+const checksPass = async (): Promise<StagingChecks> => ({ gates: fixedGates(), documentary: { kind: 'match', episode: EPISODE } })
 
 function stagingDeps(over: Partial<StagingDeps> = {}) {
   const saved: ReceiptRow[] = []
@@ -16,6 +23,7 @@ function stagingDeps(over: Partial<StagingDeps> = {}) {
     getWorkOrder: async () => ({ id: 'w1', videoUrl: 'https://cdn/x.mp4', title: 'T', description: 'D' }),
     getContentPost: async () => ({ id: 'p1', videoUrl: 'https://cdn/x.mp4', title: 'T', description: 'D' }),
     alreadyStaged: async () => false,
+    stagingChecks: checksPass,
     getToken: async () => 'tok',
     fetchVideo: async () => new Blob(['x'], { type: 'video/mp4' }),
     saveReceipt: async (r) => void saved.push(r),
@@ -37,6 +45,31 @@ describe('runStaging', () => {
     expect(r).toMatchObject({ status: 'blocked', reason, noPublish: true })
     expect(saved).toHaveLength(1)
     expect(f).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a fixed gate fails', { gates: fixedGates({ status: 'fail', evidence: undefined }), documentary: { kind: 'match', episode: EPISODE } }, 'gates_not_passed'],
+    ['a fixed gate passes without evidence', { gates: fixedGates({ evidence: ' ' }), documentary: { kind: 'match', episode: EPISODE } }, 'gates_not_passed'],
+    ['no documentary episode matches the title', { gates: fixedGates(), documentary: { kind: 'none', reason: 'no_place_in_title', places: ['harbour'] } }, 'no_matching_documentary'],
+  ] as const)('blocks before credentials, download or upload when %s', async (_n, checks, reason) => {
+    const f = vi.fn()
+    const getToken = vi.fn(async () => 'tok')
+    const fetchVideo = vi.fn(async () => new Blob(['x']))
+    const { deps, saved } = stagingDeps({ stagingChecks: async () => checks as StagingChecks, getToken, fetchVideo, fetchImpl: f })
+    const r = await runStaging(ev, deps)
+    expect(r).toMatchObject({ stage: 'staging', status: 'blocked', reason, noPublish: true, detail: { preflight: true, title: 'T', documentary: checks.documentary } })
+    expect(saved).toHaveLength(1)
+    for (const fn of [f, getToken, fetchVideo]) expect(fn).not.toHaveBeenCalled()
+  })
+
+  it('checks the film with the title it would upload, and only for work-order films', async () => {
+    const stagingChecks = vi.fn(checksPass)
+    const { deps } = stagingDeps({ stagingChecks, getToken: async () => { throw new Error('stop here') } })
+    await runStaging(ev, deps)
+    expect(stagingChecks).toHaveBeenCalledWith('c1', 'w1', 'T')
+    stagingChecks.mockClear()
+    await runStaging({ requestId: 'r2', clientId: 'c1', contentPostId: 'p1' }, deps)
+    expect(stagingChecks).not.toHaveBeenCalled()
   })
 
   it('a throw while loading config still leaves a failed receipt', async () => {
@@ -127,13 +160,17 @@ describe('runStaging', () => {
 const grantedAt = new Date().toISOString()
 const allPass: GateResult[] = PUBLISH_GATE_IDS.map((id) => ({ id, videoId: 'v1', status: 'pass', evidence: 'doc:x' }))
 
+const staged = (over: Partial<StagedVideo> = {}): StagedVideo =>
+  ({ videoId: 'v1', channelId: CHANNEL, workOrderId: 'w1', thumbnailUrl: null, gates: [], ...over })
+
 function publicDeps(over: Partial<PublicStepDeps> = {}) {
   const saved: ReceiptRow[] = []
   const deps: PublicStepDeps = {
     consume: async (_n: string, _c: string) => ({ clientId: 'c1', channelId: CHANNEL, videoId: 'v1', grantedBy: 'ray', grantedAt }),
-    getStaged: async () => ({ gates: allPass, channelId: CHANNEL }),
+    getStaged: async () => staged(),
     getChannelId: async () => CHANNEL,
     getToken: async () => 'tok',
+    buildGates: async () => allPass,
     saveReceipt: async (r) => void saved.push(r),
     ...over,
   }
@@ -174,8 +211,8 @@ describe('runPublicStep', () => {
     expect(saved).toHaveLength(1)
   })
 
-  it('missing gate evidence blocks (staging records no passing gates)', async () => {
-    const { deps } = publicDeps({ getStaged: async () => ({ gates: [], channelId: CHANNEL }), fetchImpl: vi.fn() })
+  it('missing gate evidence blocks (no gate results at all)', async () => {
+    const { deps } = publicDeps({ buildGates: async () => [], fetchImpl: vi.fn() })
     const r = await runPublicStep({ clientId: 'c1', nonce: 'n' }, deps)
     expect(r).toMatchObject({ status: 'blocked', reason: 'gates_not_passed', noPublish: true })
   })

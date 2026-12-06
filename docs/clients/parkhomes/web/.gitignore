@@ -1,3 +1,7 @@
 node_modules/
 dist/
 .astro/
+/public/img/drury/
+/public/img/greenview/progress/*dec-2026*
+/public/img/riverside/dec-2026/
+/public/vid/

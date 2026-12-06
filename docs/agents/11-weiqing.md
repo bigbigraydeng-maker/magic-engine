@@ -1,6 +1,7 @@
 # 卫青 — Agent 手册
 
-> ⚠️ 与代码不符，见 [`agent-autonomy-operating-plan-v1` §4.4](../specs/2026-09-24-agent-autonomy-operating-plan-v1.md)：卫青代码目录 `src/lib/ads-strategy/` 全目录不调模型，下面「模型」一行与代码不符。正文未改。
+> ⚠️ 与代码不符，见 [`agent-autonomy-operating-plan-v1` §4.4](../specs/2026-09-24-agent-autonomy-operating-plan-v1.md)：卫青代码目录 `src/lib/ads-strategy/` 除主脑外不调模型，下面「模型」一行与代码不符。正文未改。
+> 2026-12-05 起唯一的例外是主脑（见「十四、主脑」）：每个启用的客户每天调一次 Haiku 5.5，只排先后、写一句为什么，数全是程序算的。
 > 模型：Claude Sonnet（诊断与处方）/ Claude Haiku（日常规则型判断，如 stop-loss 触发）
 > 代码入口：`src/lib/ads-strategy/`（引擎已存在，本手册把它人格化）
 > 定位：广告支柱 · 资深 Meta 广告投放师 Agent。每天盯每个客户的每一条广告，出诊断、开处方、给出到"每一次具体操作"这个粒度的动作。
@@ -266,6 +267,21 @@ Messenger 留资广告（在聊天里填表那种）会给**同一个人**同时
 - Ad Strategy Engine Spec：`docs/specs/2026-07-13-ad-strategy-engine.md`
 - Meta 广告经验手册：[`docs/playbooks/ads/meta-general.md`](../playbooks/ads/meta-general.md)
 - 广告健康度看板：`src/app/dashboard/clients/[id]/ads-health/page.tsx`
+
+---
+
+## 十四、主脑（2026-12-05 起，只提议不动手）
+
+图纸：[`docs/specs/2026-12-05-ads-weiqing-head-v1.md`](../specs/2026-12-05-ads-weiqing-head-v1.md)。代码：`src/lib/ads-strategy/agents/weiqing-head/`；定时：Inngest `cloud-ads-weiqing-head`，每天新西兰 07:40（排在 07:15 自测之后）。
+
+- **做什么**：每天早上读这家客户当月的目标卡进度（结果数对目标、花费对这笔钱、合格客人数和每个合格客人花了多少，写明数据截到哪天），再从巡察那一行现成的发现里挑今天最值得做的 1~3 件事，每件写「看到的数 / 据此判断 / 建议」，推一条到 ME 自己人的 Telegram（`ADS_ALERT_OPS_CHAT_IDS`）。没有值得做的就写「今天不用动」；读不到的数写「没测成 + 原因」，不写 0。
+- **主脑自己查的三件事**：昨天一分钱没花、目标进度落后、广告线索超过 24 小时没人跟进。跟进没跟上时（24 小时内跟进率低于 80%，跟战图同一道闸、同一份代码），凡是会加钱的建议前面都加一句「先补跟进，暂不建议加预算」。
+- **谁算数、谁排先后**：数全是程序算的；Haiku 5.5 只排先后、写一句为什么，排出来的候选必须在清单里，否则整份作废走固定规则（消息里写明「AI 没排成」）。没配模型密钥、模型超时、回答被截断也走固定规则。
+- **只提议**：主脑不向内核提交动作、不调广告能力、不调 Meta、不发自动暂停的叫醒铃、不写动作账（`action_runs` / `flywheel_actions`）。决定记录写进运行记录 `cron_run_logs`（`job_name = 'ads-weiqing-head'`），每条都标 `execution = proposal_only_not_executed`，回头看不会把它当成已执行。守卫测试扫主脑目录，出现写库、发事件、内核、广告能力、Meta 的口子就红。
+- **哪家客户启用**：只在 `client-config.ts` 一个文件里配（目前只有 CTS）；每个合格客人的目标成本没定就是「还没定」，可以附标明出处的历史参考，主脑不许自己定。
+- **自测怎么考它**：每天自测第 3 站把假题诊断交给主脑的考试入口（同一条判断路，固定规则排序、不调模型、不推送，记在 `ads-weiqing-head-exam`），看它挑没挑 A 组、有没有碰 B 组；第 4 站如实报「只是提议，还没执行」。正确答案是「通了 3 站，断在第 4 站「动手」」。
+- **PM 纠正落在哪**：排错了先后 → 加一道回放题；口径不同 → 改客户配置；不改共享代码。见图纸第 7 节。
+- **手动试跑**：发事件 `ads.weiqing_head.requested`。默认是演练：读数、调模型、写记录，不推送；要真推必须明写 `dry_run: false`。别在 07:30~07:50 手动叫醒——同一时间只跑一轮，会把定时那一轮挤掉。
 
 ---
 

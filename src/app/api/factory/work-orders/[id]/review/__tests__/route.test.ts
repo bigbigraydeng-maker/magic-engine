@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   applyApprove: vi.fn(),
   applyQualityReject: vi.fn(),
   applyBudgetUpdate: vi.fn(),
+  requestStagingAfterApproval: vi.fn(),
 }))
 
 vi.mock('@/lib/auth/require-session', () => ({
@@ -43,6 +44,8 @@ vi.mock('@/lib/factory/review-apply', () => ({
   applyQualityReject: mocks.applyQualityReject,
   applyBudgetUpdate: mocks.applyBudgetUpdate,
 }))
+
+vi.mock('@/lib/youtube-publish/stage-trigger', () => ({ requestStagingAfterApproval: mocks.requestStagingAfterApproval }))
 
 import { POST } from '../route'
 
@@ -73,6 +76,7 @@ beforeEach(() => {
   mocks.applyApprove.mockResolvedValue({ ok: true, status: 200, data: {} })
   mocks.applyQualityReject.mockResolvedValue({ ok: true, status: 200, data: {} })
   mocks.applyBudgetUpdate.mockResolvedValue({ ok: true, status: 200, data: {} })
+  mocks.requestStagingAfterApproval.mockResolvedValue('no_channel')
 })
 
 afterEach(() => {
@@ -228,5 +232,39 @@ describe('review route — client scope + approve permission', () => {
     expect(mocks.applyApprove).not.toHaveBeenCalled()
     expect(mocks.applyQualityReject).not.toHaveBeenCalled()
     expect(mocks.applyBudgetUpdate).not.toHaveBeenCalled()
+  })
+})
+
+describe('review route — YouTube private upload after approval', () => {
+  it('a saved approval queues that film\'s private YouTube upload, once', async () => {
+    h.email = 'staff@example.test'
+    const res = await callRoute()
+    expect(res.status).toBe(200)
+    expect(mocks.requestStagingAfterApproval).toHaveBeenCalledTimes(1)
+    expect(mocks.requestStagingAfterApproval).toHaveBeenCalledWith('wo-1')
+  })
+
+  it('the approval answers the same when YouTube could not be queued', async () => {
+    h.email = 'staff@example.test'
+    mocks.requestStagingAfterApproval.mockResolvedValue('failed')
+    const res = await callRoute()
+    expect(res.status).toBe(200)
+  })
+
+  it('a refused approval, a rejection and a budget change never touch YouTube', async () => {
+    h.email = 'staff@example.test'
+    mocks.applyApprove.mockResolvedValue({ ok: false, status: 409, error: 'not reviewable' })
+    expect((await callRoute()).status).toBe(409)
+    mocks.parseReviewBody.mockReturnValue({ ok: true, action: 'reject_quality', feedback: 'x', checklistHuman: [] })
+    expect((await callRoute({ action: 'reject_quality' })).status).toBe(200)
+    mocks.parseReviewBody.mockReturnValue({ ok: true, action: 'reject_budget', newBudget: 20 })
+    expect((await callRoute({ action: 'reject_budget' })).status).toBe(200)
+    expect(mocks.requestStagingAfterApproval).not.toHaveBeenCalled()
+  })
+
+  it('a client-limited admin cannot approve, so nothing is queued', async () => {
+    h.email = 'demo@x.test'
+    expect((await callRoute()).status).toBe(403)
+    expect(mocks.requestStagingAfterApproval).not.toHaveBeenCalled()
   })
 })
