@@ -25,7 +25,7 @@ export const HEAD_SUBJECT = '卫青早报'
 
 export type HeadDraft = Omit<HeadClientRecord, 'delivery' | 'delivery_fix'>
 
-type ClientFacts = Pick<HeadClientConfig, 'clientId' | 'label' | 'targetCostPerQualified' | 'history'>
+type ClientFacts = Pick<HeadClientConfig, 'clientId' | 'label'>
 
 export interface DecideArgs {
   cfg: ClientFacts
@@ -46,12 +46,13 @@ export async function decideFromFacts(args: DecideArgs): Promise<HeadDraft> {
     goal: facts.goal,
     resultsActual: facts.resultsActual,
     spend: facts.spend,
+    adsetSpend: facts.adsetSpend,
+    adsetTypes: facts.adsetTypes,
     currency: facts.currency,
     qualified: facts.patrol.qualified,
     patrolDate: facts.patrol.date,
     patrolNote: facts.patrol.note,
-    targetCostPerQualified: cfg.targetCostPerQualified,
-    history: cfg.history,
+    frame: facts.frame,
   })
   const usable = facts.patrol.usable
   const candidates = usable

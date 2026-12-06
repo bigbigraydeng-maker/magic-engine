@@ -3,7 +3,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { buildProgress, type ProgressInput } from '../progress'
-import { TODAY, YESTERDAY, dailySpend, goal, no, ok, qualifiedBlock } from './fixtures'
+import { TODAY, YESTERDAY, adsetSpendFacts, adsetTypes, dailySpend, frame, goal, no, ok, qualifiedBlock } from './fixtures'
 
 function input(over: Partial<ProgressInput> = {}): ProgressInput {
   return {
@@ -12,12 +12,13 @@ function input(over: Partial<ProgressInput> = {}): ProgressInput {
     goal: ok(goal()),
     resultsActual: ok(20),
     spend: ok({ from: '2026-11-05', to: YESTERDAY, byDay: dailySpend('2026-11-05', YESTERDAY) }),
+    adsetSpend: ok(adsetSpendFacts()),
+    adsetTypes: ok(adsetTypes()),
     currency: ok('NZD'),
     qualified: ok(qualifiedBlock()),
     patrolDate: YESTERDAY,
     patrolNote: null,
-    targetCostPerQualified: null,
-    history: { value: 142, currency: 'NZD', source: '历史出处' },
+    frame: ok(null),
     ...over,
   }
 }
@@ -75,15 +76,18 @@ describe('目标进度', () => {
 })
 
 describe('合格客人和每个合格客人的成本', () => {
-  it('合计各组：广告带来 / 合格 / 观察期 / 没人跟进；成本 = 同一段日子的花费 ÷ 合格人数', () => {
+  it('合计各组：广告带来 / 合格 / 观察期 / 没人跟进；成本 = 收表单的组同一段日子的花费 ÷ 它们带来的合格人数', () => {
     const p = buildProgress(input())
     expect(p.qualified).toEqual({
       ok: true,
       value: { windowStart: '2026-11-15', windowEnd: YESTERDAY, observeDays: 14, adLeads: 40, qualified: 5, observing: 12, noFollowup: 8, unattributed: 3 },
     })
-    expect(p.costPerQualified).toEqual({ ok: true, value: { value: 600, spend: 3000, qualified: 5, currency: 'NZD' } })
-    expect(p.targetCostPerQualified).toBeNull()
-    expect(p.history?.value).toBe(142)
+    expect(p.costPerQualified).toEqual({
+      ok: true,
+      value: { value: 600, spend: 3000, qualified: 5, currency: 'NZD', otherSpend: 0, unknownSpend: 0, skippedQualified: 0 },
+    })
+    expect(p.frame).toEqual({ ok: true, value: null })
+    expect(p.month).toBeNull()
   })
 
   it('客户还没设哪些阶段算合格 → 两行都写原因', () => {
@@ -95,7 +99,7 @@ describe('合格客人和每个合格客人的成本', () => {
   it('🔴 合格 0 人 → 每人成本「算不出」（null），但花费是量到的照记；不写 0 也不写无穷大', () => {
     const rows = qualifiedBlock().rows.map(r => ({ ...r, qualified: { ...r.qualified, total: 0 } }))
     const p = buildProgress(input({ qualified: ok(qualifiedBlock({ rows })) }))
-    expect(p.costPerQualified.ok && p.costPerQualified.value).toEqual({ value: null, spend: 3000, qualified: 0, currency: 'NZD' })
+    expect(p.costPerQualified.ok && p.costPerQualified.value).toMatchObject({ value: null, spend: 3000, qualified: 0, currency: 'NZD' })
   })
 
   it('目标卡币种大小写不同（nzd / NZD）→ 照样能比', () => {
@@ -104,12 +108,93 @@ describe('合格客人和每个合格客人的成本', () => {
   })
 
   it('🔴 花费没盖住合格客人那段日子 → 不算（免得少算花费、把成本算低）', () => {
-    const p = buildProgress(input({ spend: ok({ from: '2026-11-20', to: YESTERDAY, byDay: dailySpend('2026-11-20', YESTERDAY) }) }))
+    const p = buildProgress(input({ adsetSpend: ok(adsetSpendFacts('2026-11-20')) }))
     expect(p.costPerQualified).toEqual({ ok: false, reason: '合格客人那段日子的花费没读全' })
   })
 
   it('巡察读不到合格客人那块 → 原样转述原因', () => {
     const p = buildProgress(input({ qualified: no('巡察这一行没带合格客人那块') }))
     expect(p.qualified).toEqual({ ok: false, reason: '巡察这一行没带合格客人那块' })
+  })
+})
+
+describe('🔴 每个合格客人花了：分子只算收表单的组（分子分母同口径）', () => {
+  it('开聊、攒播放量的组花的钱不进分子，单独记下来；分母照旧是收表单的组带来的合格客人', () => {
+    const p = buildProgress(input({
+      adsetSpend: ok(adsetSpendFacts('2026-11-05', YESTERDAY, { a: 50, b: 50, w: 20, v: 10 })),
+      adsetTypes: ok(adsetTypes({ w: { campaignId: 'c-w', resultType: 'messaging_started' }, v: { campaignId: 'c-v', resultType: null } })),
+    }))
+    expect(p.costPerQualified).toEqual({
+      ok: true,
+      value: { value: 600, spend: 3000, qualified: 5, currency: 'NZD', otherSpend: 900, unknownSpend: 0, skippedQualified: 0 },
+    })
+  })
+
+  it('认不出种类的组（没有设置快照）：钱和人都不算，各自记下来', () => {
+    const rows = [...qualifiedBlock().rows, { ...qualifiedBlock().rows[1], id: 'x', qualified: { ...qualifiedBlock().rows[1].qualified, total: 2 } }]
+    const p = buildProgress(input({
+      qualified: ok(qualifiedBlock({ rows })),
+      adsetSpend: ok(adsetSpendFacts('2026-11-05', YESTERDAY, { a: 50, b: 50, x: 5 })),
+    }))
+    expect(p.costPerQualified.ok && p.costPerQualified.value).toMatchObject({ value: 600, unknownSpend: 150, skippedQualified: 2 })
+  })
+
+  it('合格客人来自开聊的组 → 不进分母（不然分母多了、成本被算低）', () => {
+    const p = buildProgress(input({ adsetTypes: ok(adsetTypes({ b: { campaignId: 'c-b', resultType: 'messaging_started' } })) }))
+    // a 收表单：花 1500、合格 4；b 开聊：花 1500、合格 1 都不算
+    expect(p.costPerQualified.ok && p.costPerQualified.value).toMatchObject({ value: 375, spend: 1500, qualified: 4, otherSpend: 1500, skippedQualified: 1 })
+  })
+
+  it('整个系列分钱的那一行：系列下花过钱的组都是收表单的才算；种类混着就不算', () => {
+    const campaignRow = { ...qualifiedBlock().rows[0], id: 'c-mix', level: 'campaign' as const }
+    const types = adsetTypes({ a: { campaignId: 'c-mix', resultType: 'lead' }, b: { campaignId: 'c-mix', resultType: 'lead' } })
+    const same = buildProgress(input({ qualified: ok(qualifiedBlock({ rows: [campaignRow] })), adsetTypes: ok(types) }))
+    expect(same.costPerQualified.ok && same.costPerQualified.value).toMatchObject({ qualified: 4, skippedQualified: 0 })
+    const mixed = buildProgress(input({
+      qualified: ok(qualifiedBlock({ rows: [campaignRow] })),
+      adsetTypes: ok({ ...types, b: { campaignId: 'c-mix', resultType: 'messaging_started' } }),
+    }))
+    expect(mixed.costPerQualified.ok && mixed.costPerQualified.value).toMatchObject({ qualified: 0, skippedQualified: 4, value: null })
+  })
+
+  it('按组的花费或组的种类读不到 → 写原因，不拿全部花费顶', () => {
+    expect(buildProgress(input({ adsetSpend: no('按组的每日花费读不到（boom）') })).costPerQualified).toEqual({ ok: false, reason: '按组的每日花费读不到（boom）' })
+    expect(buildProgress(input({ adsetTypes: no('组的设置快照读不到（boom）') })).costPerQualified).toEqual({ ok: false, reason: '组的设置快照读不到（boom）' })
+  })
+})
+
+describe('本月框里那几样花了多少', () => {
+  it('框定了每月上限：读得到的（脸书）照算，读不到的（谷歌、YouTube）单列；剩多少 = 上限 − 读得到的', () => {
+    const p = buildProgress(input({ frame: ok(frame()) }))
+    expect(p.month).toEqual({
+      ok: true,
+      value: {
+        monthStart: '2026-12-01', through: YESTERDAY, pctTime: 45, cap: 8000, currency: 'NZD',
+        readable: [{ channel: 'meta', spent: 1400 }], unreadable: ['google_search', 'youtube'], spentReadable: 1400, remaining: 6600,
+      },
+    })
+  })
+
+  it('没配框、或框里没定每月上限 → 不写这一行（null）', () => {
+    expect(buildProgress(input({ frame: ok(null) })).month).toBeNull()
+    expect(buildProgress(input({ frame: ok(frame({ monthlyCap: null })) })).month).toBeNull()
+  })
+
+  it('🔴 框读不到 → 这一行写原因，不当成没定', () => {
+    expect(buildProgress(input({ frame: no('框读不到（boom）') })).month).toEqual({ ok: false, reason: '框读不到（boom）' })
+  })
+
+  it('框的币种跟广告账户不一样 → 不比', () => {
+    expect(buildProgress(input({ frame: ok(frame({ currency: 'AUD' })) })).month).toEqual({ ok: false, reason: '框写的是 AUD，广告账户是 NZD，不比' })
+  })
+
+  it('月初第一天：广告数据还停在上个月 → 说这个月还没有数据，不写 0', () => {
+    const p = buildProgress(input({ today: '2026-12-01', dataThrough: '2026-11-30', frame: ok(frame()) }))
+    expect(p.month).toEqual({ ok: false, reason: '这个月还没有广告数据' })
+  })
+
+  it('读得到的已经超过上限 → remaining 是负数', () => {
+    const p = buildProgress(input({ frame: ok(frame({ monthlyCap: { amount: 1000, channels: ['meta'] } })) }))
+    expect(p.month?.ok && [p.month.value.remaining, p.month.value.unreadable]).toEqual([-400, []])
   })
 })
