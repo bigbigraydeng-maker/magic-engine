@@ -7,14 +7,14 @@ import { FOOTER, buildMessage, money } from '../message'
 import { buildProgress, type ProgressInput } from '../progress'
 import type { RankOutcome } from '../types'
 import { APP_BASE } from '@/lib/pm-todo/binding-request-items'
-import { TODAY, YESTERDAY, dailySpend, diag, goal, no, ok, qualifiedBlock } from './fixtures'
+import { TODAY, YESTERDAY, adsetSpendFacts, adsetTypes, dailySpend, diag, frame, goal, no, ok, qualifiedBlock } from './fixtures'
 
 function progress(over: Partial<ProgressInput> = {}) {
   return buildProgress({
     today: TODAY, dataThrough: YESTERDAY, goal: ok(goal()), resultsActual: ok(30),
     spend: ok({ from: '2026-11-05', to: YESTERDAY, byDay: dailySpend('2026-11-05', YESTERDAY) }), currency: ok('NZD'),
-    qualified: ok(qualifiedBlock()), patrolDate: YESTERDAY, patrolNote: null, targetCostPerQualified: null,
-    history: { value: 142, currency: 'NZD', source: '10-05~11-03 那 30 天' },
+    adsetSpend: ok(adsetSpendFacts()), adsetTypes: ok(adsetTypes()),
+    qualified: ok(qualifiedBlock()), patrolDate: YESTERDAY, patrolNote: null, frame: ok(null),
     ...over,
   })
 }
@@ -32,7 +32,9 @@ describe('早报', () => {
     expect(lines[1]).toBe('【目标】12 月拿 60 个留资')
     expect(text).toContain('· 花钱：已花 NZ$1,400 / 这笔钱 NZ$3,000（47%；时间过去 45%）')
     expect(text).toContain('· 合格客人（11-15~12-14，第一次跟进满 14 天才算得准）：广告带来 40 人，合格 5 人；还在观察期 12 人、没人跟进过 8 人')
-    expect(text).toContain('· 每个合格客人花了：约 NZ$600（同一段日子广告花 NZ$3,000 ÷ 合格 5 人；观察期的人还没算进来，这个数偏高）；目标：还没定；历史参考 NZ$142（10-05~11-03 那 30 天）')
+    expect(text).toContain('· 每个合格客人花了：约 NZ$600（只算收表单的广告：同一段日子花 NZ$3,000 ÷ 它们带来的合格 5 人；观察期的人还没算进来，这个数偏高）；目标：还没定')
+    expect(text).not.toContain('历史参考')
+    expect(text).not.toContain('本月花钱')
     expect(text).toContain('【今天建议做的 1 件事】（AI 排的先后）')
     expect(text).toContain('   看到的数：近 7 天花费 420')
     expect(text).toContain('   据此判断：D3 的结论')
@@ -83,9 +85,11 @@ describe('早报', () => {
     expect(text).toContain('【今天建议做的 1 件事】')
   })
 
-  it('定了目标成本才写目标；币种前缀', () => {
-    const text = buildMessage({ label: 'X', progress: progress({ targetCostPerQualified: 300 }), candidates: [], rank: none, patrolUnusable: false })
-    expect(text).toContain('目标：NZ$300')
+  it('框里定了每个合格客人的上限才写目标，并说贵了还是没超；币种前缀', () => {
+    const text = buildMessage({ label: 'X', progress: progress({ frame: ok(frame()) }), candidates: [], rank: none, patrolUnusable: false })
+    expect(text).toContain('；目标：NZ$300（贵了 NZ$300）')
+    const cheap = buildMessage({ label: 'X', progress: progress({ frame: ok(frame({ maxCostPerQualified: { amount: 900, judgedChannels: ['meta'] } })) }), candidates: [], rank: none, patrolUnusable: false })
+    expect(cheap).toContain('；目标：NZ$900（没超）')
     expect([money(1234.4, 'AUD'), money(5, 'JPY')]).toEqual(['A$1,234', 'JPY 5'])
     expect([money(7, ' nzd '), money(7, '')]).toEqual(['NZ$7', '7'])
   })
@@ -93,7 +97,7 @@ describe('早报', () => {
   it('🔴 合格 0 人 → 「算不出」，花了多少照写，不写 0 也不写无穷大', () => {
     const rows = qualifiedBlock().rows.map(r => ({ ...r, qualified: { ...r.qualified, total: 0 } }))
     const text = buildMessage({ label: 'X', progress: progress({ qualified: ok(qualifiedBlock({ rows })) }), candidates: [], rank: none, patrolUnusable: false })
-    expect(text).toContain('· 每个合格客人花了：算不出——同一段日子广告花 NZ$3,000，合格客人还是 0（观察期的人还没算进来）')
+    expect(text).toContain('· 每个合格客人花了：算不出——同一段日子收表单的广告花 NZ$3,000，合格客人还是 0（观察期的人还没算进来）')
   })
 
   it('直达链接：站内路径补上后台网址，PM 在手机上点得开', () => {
@@ -120,5 +124,32 @@ describe('早报', () => {
       expect(/[\ud800-\udbff](?![\udc00-\udfff])/.test(text)).toBe(false)
       expect(text.endsWith(FOOTER)).toBe(true)
     }
+  })
+
+  it('🔴 框读不到 → 写「框读不到（原因）」，不混成「还没定」', () => {
+    const text = buildMessage({ label: 'X', progress: progress({ frame: no('框读不到（boom）') }), candidates: [], rank: none, patrolUnusable: false })
+    expect(text).toContain('；目标：没测成（框读不到（boom））')
+    expect(text).toContain('· 本月花钱：没测成（框读不到（boom））')
+  })
+
+  it('不收表单的广告花的钱、认不出的组、来自别的组的合格客人：各说一句没算进去', () => {
+    const text = buildMessage({
+      label: 'X',
+      progress: progress({
+        adsetSpend: ok(adsetSpendFacts('2026-11-05', YESTERDAY, { a: 50, b: 50, w: 20, z: 1 })),
+        adsetTypes: ok(adsetTypes({ w: { campaignId: 'c-w', resultType: 'messaging_started' } })),
+        qualified: ok(qualifiedBlock({ rows: [...qualifiedBlock().rows, { ...qualifiedBlock().rows[1], id: 'w' }] })),
+      }),
+      candidates: [], rank: none, patrolUnusable: false,
+    })
+    expect(text).toContain('\n  （开聊、攒播放量、官网点击这些广告同一段花了 NZ$600，带来的人对不上组，没算进去；另有 NZ$30 花在认不出种类的组上，也没算；另有 1 个合格客人来自不收表单的组，没算进来）')
+  })
+
+  it('本月那一行：读得到的花了多少、离上限还剩多少；读不到的几样写明没算进去', () => {
+    const text = buildMessage({ label: 'X', progress: progress({ frame: ok(frame()) }), candidates: [], rank: none, patrolUnusable: false })
+    expect(text).toContain('· 本月花钱（脸书和 Instagram、谷歌搜索、YouTube 合计每月最多 NZ$8,000）：脸书和 Instagram 已花 NZ$1,400（截至 12-14，本月过去 45%），离上限还剩 NZ$6,600；谷歌搜索、YouTube 的花费 ME 还读不到，没算进去，实际剩的更少')
+    const over = buildMessage({ label: 'X', progress: progress({ frame: ok(frame({ monthlyCap: { amount: 1000, channels: ['meta'] } })) }), candidates: [], rank: none, patrolUnusable: false })
+    expect(over).toContain('，已超上限 NZ$400')
+    expect(over).not.toContain('读不到')
   })
 })

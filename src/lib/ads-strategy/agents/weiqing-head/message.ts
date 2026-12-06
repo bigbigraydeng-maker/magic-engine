@@ -5,7 +5,8 @@
  * 读不到的写「没测成」；没有值得做的写「今天不用动」；AI 没排成写明按固定规则列。
  */
 import { APP_BASE } from '@/lib/pm-todo/binding-request-items'
-import type { CandidateTarget, HeadCandidate, HeadProgress, RankOutcome } from './types'
+import { FRAME_CHANNEL_LABEL, type FrameChannel } from '../../frame/client-frame'
+import type { CandidateTarget, CostPerQualified, HeadCandidate, HeadProgress, RankOutcome } from './types'
 
 /** Telegram 单条上限 4096 字，留点余量。 */
 const MAX_CHARS = 3900
@@ -64,17 +65,61 @@ function qualifiedLines(p: HeadProgress): string[] {
   return lines
 }
 
+/** 框里每个合格客人的上限：没配写「还没定」，读不到照实写，绝不混成一句。 */
+function targetText(p: HeadProgress): string {
+  if (!p.frame.ok) return `目标：没测成（${p.frame.reason}）`
+  const cap = p.frame.value?.maxCostPerQualified
+  if (!p.frame.value || !cap) return '目标：还没定'
+  if (!cap.judgedChannels.includes('meta')) return '目标：框里这条上限不拿来判脸书'
+  return `目标：${money(cap.amount, p.frame.value.currency)}`
+}
+
+/** 跟框里的上限比：贵了多少 / 没超。比不了（没定、币种不同）就说清。 */
+function verdictText(p: HeadProgress, c: CostPerQualified): string {
+  if (!p.frame.ok || !p.frame.value) return ''
+  const frame = p.frame.value
+  const cap = frame.maxCostPerQualified
+  if (!cap || !cap.judgedChannels.includes('meta')) return ''
+  if (frame.currency !== c.currency.toUpperCase()) return `（框写的是 ${frame.currency}，广告账户是 ${c.currency}，不比）`
+  if (c.value !== null) return c.value > cap.amount ? `（贵了 ${money(c.value - cap.amount, c.currency)}）` : '（没超）'
+  return c.spend > cap.amount ? '（一个合格客人还没换来，花的钱已经超过一个人的上限）' : ''
+}
+
+function costNow(c: CostPerQualified): string {
+  if (c.value === null && c.spend === 0 && c.qualified === 0) return '这段日子没有收表单的广告在花钱，算不了'
+  if (c.value === null) return `算不出——同一段日子收表单的广告花 ${money(c.spend, c.currency)}，合格客人还是 0（观察期的人还没算进来）`
+  return `约 ${money(c.value, c.currency)}（只算收表单的广告：同一段日子花 ${money(c.spend, c.currency)} ÷ 它们带来的合格 ${c.qualified} 人；观察期的人还没算进来，这个数偏高）`
+}
+
+/** 没算进去的钱和人，各说一句，免得 PM 以为全算了。 */
+function leftOut(c: CostPerQualified): string {
+  const parts: string[] = []
+  if (c.otherSpend > 0) parts.push(`开聊、攒播放量、官网点击这些广告同一段花了 ${money(c.otherSpend, c.currency)}，带来的人对不上组，没算进去`)
+  if (c.unknownSpend > 0) parts.push(`另有 ${money(c.unknownSpend, c.currency)} 花在认不出种类的组上，也没算`)
+  if (c.skippedQualified > 0) parts.push(`另有 ${c.skippedQualified} 个合格客人来自不收表单的组，没算进来`)
+  return parts.length > 0 ? `\n  （${parts.join('；')}）` : ''
+}
+
 function costLine(p: HeadProgress): string {
   const c = p.costPerQualified
-  const cur = c.ok ? c.value.currency : p.spend.ok ? p.spend.value.currency : p.history?.currency ?? ''
-  const target = p.targetCostPerQualified === null ? '目标：还没定' : `目标：${money(p.targetCostPerQualified, cur)}`
-  const history = p.history ? `；历史参考 ${money(p.history.value, p.history.currency)}（${p.history.source}）` : ''
-  const now = !c.ok
-    ? `没测成（${c.reason}）`
-    : c.value.value === null
-      ? `算不出——同一段日子广告花 ${money(c.value.spend, c.value.currency)}，合格客人还是 0（观察期的人还没算进来）`
-      : `约 ${money(c.value.value, c.value.currency)}（同一段日子广告花 ${money(c.value.spend, c.value.currency)} ÷ 合格 ${c.value.qualified} 人；观察期的人还没算进来，这个数偏高）`
-  return `· 每个合格客人花了：${now}；${target}${history}`
+  if (!c.ok) return `· 每个合格客人花了：没测成（${c.reason}）；${targetText(p)}`
+  return `· 每个合格客人花了：${costNow(c.value)}；${targetText(p)}${verdictText(p, c.value)}${leftOut(c.value)}`
+}
+
+const channelNames = (cs: readonly FrameChannel[]) => cs.map(ch => FRAME_CHANNEL_LABEL[ch]).join('、')
+
+/** 本月框里那几样花了多少、离上限还剩多少。框没定每月上限就不写这一行。 */
+function monthLine(p: HeadProgress): string[] {
+  if (p.month === null) return []
+  if (!p.month.ok) return [`· 本月花钱：没测成（${p.month.reason}）`]
+  const m = p.month.value
+  const head = `· 本月花钱（${channelNames([...m.readable.map(r => r.channel), ...m.unreadable])} 合计每月最多 ${money(m.cap, m.currency)}）`
+  const spent = m.readable.length > 0
+    ? m.readable.map(r => `${FRAME_CHANNEL_LABEL[r.channel]} 已花 ${money(r.spent, m.currency)}`).join('、')
+    : '读得到的一样都没有'
+  const left = m.remaining >= 0 ? `离上限还剩 ${money(m.remaining, m.currency)}` : `已超上限 ${money(-m.remaining, m.currency)}`
+  const missing = m.unreadable.length > 0 ? `；${channelNames(m.unreadable)} 的花费 ME 还读不到，没算进去，实际剩的更少` : ''
+  return [`${head}：${spent}（截至 ${mmdd(m.through)}，本月过去 ${m.pctTime}%），${left}${missing}`]
 }
 
 function targetNames(targets: readonly CandidateTarget[]): string {
@@ -119,6 +164,7 @@ export function buildMessage(input: MessageInput): string {
   const body = [
     `卫青早报 · ${input.label} · ${mmdd(p.today)}（广告数据截至 ${mmdd(p.dataThrough)}）`,
     ...goalSection(p),
+    ...monthLine(p),
     ...qualifiedLines(p),
     ...(p.patrolNote && !input.patrolUnusable ? [`（${p.patrolNote}）`] : []),
     ...picksSection(input.candidates, input.rank, p.patrolNote, input.patrolUnusable),

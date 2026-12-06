@@ -9,7 +9,7 @@ import { CLIENT, diag, facts, patrol } from './fixtures'
 
 const NOW = new Date('2026-12-14T18:40:00Z') // 新西兰 12-15 07:40
 const passThrough = { run: <T,>(_id: string, fn: () => Promise<T>) => fn() }
-const cfg = { clientId: CLIENT, label: '测试客户', targetCostPerQualified: null, history: null }
+const cfg = { clientId: CLIENT, label: '测试客户' }
 
 function deps(over: Partial<HeadDeps> = {}, caller?: ModelCaller | null): HeadDeps & { finished: CronRunFinishOpts[]; sent: string[] } {
   const finished: CronRunFinishOpts[] = []

@@ -1,8 +1,9 @@
 /**
  * 卫青 · 主脑：每天早上读数。只读，不写任何表。
  *
- * 读五样：巡察最新那一行（问题 / 机会 / 单次成本 / 成绩单 / 合格客人）、这个月按广告结果算的目标卡、
- * 目标期和合格客人那段日子的每日花费、广告账户币种、广告线索跟进情况（读法同广告健康页）。
+ * 读这几样：巡察最新那一行（问题 / 机会 / 单次成本 / 成绩单 / 合格客人）、这个月按广告结果算的目标卡、
+ * 这家客户的框（库里的客户配置）、目标期和合格客人那段日子的每日花费（全客户按系列合计 + 按组）、
+ * 花过钱的组各是哪种广告（组的设置快照，判法同成绩单）、广告账户币种、广告线索跟进情况（读法同广告健康页）。
  *
  * 🔴 读失败一律写成 ok:false + 原因，交给消息说「没测成」，绝不拿 0 顶。
  * 🔴 巡察那一行太旧或读不到 → 今天不排建议（主脑不自己另跑一遍诊断，免得两套判断）。
@@ -11,16 +12,19 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { autoFetchMetricValue } from '@/lib/strategy/auto-fetch'
 import { loadAdFollowup } from '@/lib/ads-strategy/war-map/followup-load'
 import type { FollowupInput } from '@/lib/ads-strategy/war-map/types'
+import { loadClientAdsFrame, type ClientAdsFrame } from '../../frame/client-frame'
 import { nzToday } from '../../promo-window'
 import { ADS_ATTRIBUTABLE_METRIC_KEYS } from '../../portfolio/attributable-metric-keys'
 import type { Diagnosis } from '../../portfolio/diagnostics/types'
 import type { QualifiedBlock } from '../../portfolio/qualified-leads'
 import type { ScorecardUnit } from '../../portfolio/scorecard'
+import { resolveCoreMetric } from '../../rules/core-metric'
 import type { PatrolCostVerdict } from '../patrol-cost'
-import { addDays, beforeGoalStartReason, type SpendFacts } from './progress'
+import { addDays, beforeGoalStartReason, type AdsetSpendFacts, type AdsetType, type SpendFacts } from './progress'
 import type { GoalCard, Measured } from './types'
 
 const PAGE = 1000
+const ID_CHUNK = 100
 /** 合格客人窗口约 30 天，多读一点保证花费盖得住 */
 const SPEND_LOOKBACK_DAYS = 40
 const CURRENCY_LOOKBACK_DAYS = 30
@@ -45,6 +49,12 @@ export interface HeadFacts {
   goal: Measured<GoalCard>
   resultsActual: Measured<number>
   spend: Measured<SpendFacts>
+  /** 按组的每天花费（「每个合格客人花了」的分子要按组的结果种类配） */
+  adsetSpend: Measured<AdsetSpendFacts>
+  /** 花过钱的组、合格客人那块里的组，各是哪种广告 */
+  adsetTypes: Measured<Record<string, AdsetType>>
+  /** 这家客户的框；没配 = null */
+  frame: Measured<ClientAdsFrame | null>
   currency: Measured<string>
   patrol: PatrolView
   zeroSpendDay: string | null
@@ -130,7 +140,7 @@ interface GoalDbRow {
   budget_currency: string | null
 }
 
-/** 库里的数字列（numeric）有的读法会拿回文字，比如 "250"；一律先转成数再判断。 */
+/** 库里的数字列（numeric）有的读法会拿回文字，比如 "80"；一律先转成数再判断。 */
 type Numeric = number | string | null
 
 function toNumber(v: Numeric): number | null {
@@ -216,6 +226,97 @@ async function loadSpend(supabase: SupabaseClient, clientId: string, from: strin
   return { ok: true, value: { facts: { from, to, byDay }, accounts: [...accounts] } }
 }
 
+/** 按组的每天花费（只读）。老版 ME 的广告日报只有脸书一家在写，按组和按系列逐日对得上。 */
+async function loadAdsetSpend(supabase: SupabaseClient, clientId: string, from: string, to: string): Promise<Measured<AdsetSpendFacts>> {
+  const byAdset: Record<string, Record<string, number>> = {}
+  for (let a = 0; ; a += PAGE) {
+    const { data, error } = await supabase
+      .from('ad_daily_insights')
+      .select('entity_id, insight_date, spend')
+      .eq('client_id', clientId)
+      .eq('level', 'adset')
+      .gte('insight_date', from)
+      .lte('insight_date', to)
+      .order('insight_date', { ascending: true })
+      .order('entity_id', { ascending: true })
+      .range(a, a + PAGE - 1)
+    if (error) return fail(`按组的每日花费读不到（${error.message.slice(0, 80)}）`)
+    const page = (data ?? []) as Array<{ entity_id: string; insight_date: string; spend: number | string | null }>
+    for (const r of page) {
+      const days = (byAdset[r.entity_id] ??= {})
+      days[r.insight_date] = Math.round(((days[r.insight_date] ?? 0) + Number(r.spend ?? 0)) * 100) / 100
+    }
+    if (page.length < PAGE) break
+  }
+  return { ok: true, value: { from, to, byAdset } }
+}
+
+/** 要判种类的组：这段日子花过钱的，加上合格客人那块里按组记的。纯函数。 */
+export function adsetIdsToType(adsetSpend: Measured<AdsetSpendFacts>, patrol: PatrolView): string[] {
+  const ids = new Set<string>()
+  if (adsetSpend.ok) {
+    for (const [id, days] of Object.entries(adsetSpend.value.byAdset)) if (Object.values(days).some(v => v > 0)) ids.add(id)
+  }
+  if (patrol.qualified.ok) for (const r of patrol.qualified.value.rows) if (r.level === 'adset') ids.add(r.id)
+  return [...ids].sort()
+}
+
+interface AdsetSnapshotRow {
+  entity_id: string
+  campaign_id: string | null
+  destination_type: string | null
+  optimization_goal: string | null
+}
+
+/** 每个组取最新一条带设置的快照，按它自己的目的地和优化目标判种类（判法同成绩单）。纯函数。 */
+export function adsetTypesFrom(rows: readonly AdsetSnapshotRow[], clientPrimary: 'lead' | 'messaging_started' | null): Record<string, AdsetType> {
+  const out: Record<string, AdsetType> = {}
+  for (const r of rows) {
+    if (out[r.entity_id]) continue
+    // 「消失了」那种快照不带设置，跳过，用再早一条
+    if (r.destination_type === null && r.optimization_goal === null) continue
+    out[r.entity_id] = {
+      campaignId: r.campaign_id,
+      resultType: resolveCoreMetric({ destinationType: r.destination_type, optimizationGoal: r.optimization_goal, clientPrimary }),
+    }
+  }
+  return out
+}
+
+/** 客户配的主结果：只在「私信里的表单」这种两可的组上用来消歧（同成绩单）。读不到就不消歧。 */
+async function loadClientPrimary(supabase: SupabaseClient, clientId: string): Promise<'lead' | 'messaging_started' | null> {
+  const { data, error } = await supabase.from('ad_strategy_configs').select('primary_result').eq('client_id', clientId).maybeSingle()
+  if (error) return null
+  const p = (data as { primary_result?: unknown } | null)?.primary_result
+  return p === 'lead' || p === 'messaging_started' ? p : null
+}
+
+async function loadAdsetTypes(supabase: SupabaseClient, clientId: string, adsetIds: readonly string[], since: string): Promise<Measured<Record<string, AdsetType>>> {
+  if (adsetIds.length === 0) return { ok: true, value: {} }
+  const primary = await loadClientPrimary(supabase, clientId)
+  const rows: AdsetSnapshotRow[] = []
+  for (let i = 0; i < adsetIds.length; i += ID_CHUNK) {
+    const ids = adsetIds.slice(i, i + ID_CHUNK)
+    for (let a = 0; ; a += PAGE) {
+      const { data, error } = await supabase
+        .from('ad_entity_snapshots')
+        .select('entity_id, campaign_id, destination_type, optimization_goal, captured_at')
+        .eq('client_id', clientId)
+        .eq('level', 'adset')
+        .in('entity_id', ids)
+        .gte('captured_at', `${since}T00:00:00Z`)
+        .order('captured_at', { ascending: false })
+        .order('entity_id', { ascending: true })
+        .range(a, a + PAGE - 1)
+      if (error) return fail(`组的设置快照读不到（${error.message.slice(0, 80)}）`)
+      const page = (data ?? []) as AdsetSnapshotRow[]
+      rows.push(...page)
+      if (page.length < PAGE) break
+    }
+  }
+  return { ok: true, value: adsetTypesFrom(rows, primary) }
+}
+
 async function loadCurrency(supabase: SupabaseClient, clientId: string, today: string, spendAccounts: readonly string[]): Promise<Measured<string>> {
   const { data, error } = await supabase
     .from('ad_entity_snapshots')
@@ -283,19 +384,29 @@ export function dataThroughOf(patrol: PatrolView, spend: Measured<SpendFacts>): 
 export async function loadHeadFacts(supabase: SupabaseClient, clientId: string, now: Date): Promise<HeadFacts> {
   const today = nzToday(now.getTime())
   const yesterday = addDays(today, -1)
-  const [patrol, goal] = await Promise.all([loadPatrol(supabase, clientId, yesterday), loadGoal(supabase, clientId, today)])
-  const [spendRead, followup] = await Promise.all([
-    loadSpend(supabase, clientId, spendWindowStart(today, goal, patrol), yesterday),
+  const [patrol, goal, frame] = await Promise.all([
+    loadPatrol(supabase, clientId, yesterday),
+    loadGoal(supabase, clientId, today),
+    loadClientAdsFrame(supabase, clientId, now),
+  ])
+  const from = spendWindowStart(today, goal, patrol)
+  const [spendRead, adsetSpend, followup] = await Promise.all([
+    loadSpend(supabase, clientId, from, yesterday),
+    loadAdsetSpend(supabase, clientId, from, yesterday),
     loadFollowup(supabase, clientId, now),
   ])
   const spend: Measured<SpendFacts> = spendRead.ok ? { ok: true, value: spendRead.value.facts } : fail(spendRead.reason)
   const through = dataThroughOf(patrol, spend)
   const dataThrough = through ?? yesterday
-  const [resultsActual, currency] = await Promise.all([
+  const [resultsActual, currency, adsetTypes] = await Promise.all([
     through === null
       ? Promise.resolve(fail<number>('巡察没出能用的一行、花费也读不到，不知道广告数据截到哪天'))
       : loadResultsActual(supabase, clientId, goal, dataThrough, now),
     loadCurrency(supabase, clientId, today, spendRead.ok ? spendRead.value.accounts : []),
+    loadAdsetTypes(supabase, clientId, adsetIdsToType(adsetSpend, patrol), from),
   ])
-  return { today, dataThrough, goal, resultsActual, spend, currency, patrol, zeroSpendDay: zeroSpendDayOf(goal, patrol, spend, yesterday), followup }
+  return {
+    today, dataThrough, goal, resultsActual, spend, adsetSpend, adsetTypes, frame, currency, patrol,
+    zeroSpendDay: zeroSpendDayOf(goal, patrol, spend, yesterday), followup,
+  }
 }

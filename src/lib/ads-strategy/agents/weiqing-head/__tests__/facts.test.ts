@@ -1,10 +1,11 @@
 /**
- * 卫青 · 主脑读数：只读、只读这家客户；巡察太旧不排；目标卡挑对；花费分页合计；币种对不上不合计。
+ * 卫青 · 主脑读数：只读、只读这家客户；巡察太旧不排；目标卡挑对；花费分页合计；币种对不上不合计；
+ * 每个组的结果种类从它最新一条带设置的快照判；框从客户配置读。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { makeRecordingSupabase, type FakeDb } from '@/lib/ads-line-selftest/__tests__/recording-supabase'
-import { dataThroughOf, loadHeadFacts, patrolFromRow, pickCurrency, pickGoalCard, zeroSpendDayOf } from '../facts'
-import { CLIENT, TODAY, YESTERDAY, diag, goal, no, ok, patrol, qualifiedBlock, unit } from './fixtures'
+import { adsetIdsToType, adsetTypesFrom, dataThroughOf, loadHeadFacts, patrolFromRow, pickCurrency, pickGoalCard, zeroSpendDayOf } from '../facts'
+import { CLIENT, TODAY, YESTERDAY, adsetSpendFacts, diag, goal, no, ok, patrol, qualifiedBlock, unit } from './fixtures'
 
 const autoFetch = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/strategy/auto-fetch', () => ({ autoFetchMetricValue: autoFetch }))
@@ -54,7 +55,46 @@ function db(): FakeDb {
       { client_id: CLIENT, ad_account_id: 'act_1', level: 'account', currency: 'NZD', captured_at: '2026-12-14T10:00:00Z' },
       { client_id: CLIENT, ad_account_id: 'act_2', level: 'account', currency: 'NZD', captured_at: '2026-12-14T10:00:00Z' },
       { client_id: OTHER, ad_account_id: 'act_9', level: 'account', currency: 'AUD', captured_at: '2026-12-14T10:00:00Z' },
+      // s1：在花钱的收表单组
+      adsetSnap('s1', 'c1', 'ON_AD', 'LEAD_GENERATION', '2026-12-14T10:00:00Z'),
+      // a：最新一条是「消失了」不带设置 → 用再早一条（WhatsApp 开聊）
+      adsetSnap('a', 'c1', null, null, '2026-12-14T10:00:00Z'),
+      adsetSnap('a', 'c1', 'WHATSAPP', 'CONVERSATIONS', '2026-12-10T10:00:00Z'),
+      // b：私信里的表单，两可 → 按客户配置的主结果（留资）
+      adsetSnap('b', 'c2', 'MESSENGER', 'LEAD_GENERATION', '2026-12-12T10:00:00Z'),
+      // 太早的一条不读
+      adsetSnap('b', 'c2', 'WEBSITE', 'OFFSITE_CONVERSIONS', '2026-10-01T10:00:00Z'),
+      // 别家客户同名的组不读
+      { ...adsetSnap('s1', 'c9', 'WHATSAPP', 'CONVERSATIONS', '2026-12-14T11:00:00Z'), client_id: OTHER },
     ],
+    ad_strategy_configs: [
+      { client_id: CLIENT, primary_result: 'lead' },
+      { client_id: OTHER, primary_result: 'messaging_started' },
+    ],
+    client_automation_policies: [
+      frameRow(),
+      { ...frameRow(), action_key: 'ads.pause_adset', metadata: { not: 'a frame' } },
+      { ...frameRow(), client_id: OTHER, metadata: { currency: 'AUD' } },
+    ],
+  }
+}
+
+function adsetSnap(id: string, campaign: string, destination: string | null, goalKey: string | null, at: string) {
+  return { client_id: CLIENT, level: 'adset', entity_id: id, campaign_id: campaign, destination_type: destination, optimization_goal: goalKey, captured_at: at }
+}
+
+/** 假的框（数跟任何真客户无关） */
+function frameRow(over: Record<string, unknown> = {}) {
+  return {
+    client_id: CLIENT, action_key: 'client_frame.ads', mode: 'require_approval',
+    effective_from: '2026-12-01T00:00:00Z', effective_to: null,
+    metadata: {
+      currency: 'NZD',
+      monthly_cap: { amount: 8000, channels: ['meta', 'google_search', 'youtube'] },
+      max_cost_per_qualified: { amount: 300, judged_channels: ['meta'] },
+      no_touch: ['测试用：不许碰的一件事'], trial_budget: 0, decided_by: '测试', decided_on: '2026-12-01',
+    },
+    ...over,
   }
 }
 
@@ -83,6 +123,28 @@ describe('读数（对着假库真跑查询）', () => {
     expect(f.zeroSpendDay).toBeNull()
     expect(f.followup).toEqual(FOLLOWUP)
     expect(followupLoad).toHaveBeenCalledWith(fake.client, CLIENT, NOW)
+    expect(f.adsetSpend.ok && f.adsetSpend.value.byAdset.s1['2026-12-14']).toBe(999)
+    expect(f.adsetSpend.ok && [f.adsetSpend.value.from, f.adsetSpend.value.to]).toEqual(['2026-11-05', YESTERDAY])
+    expect(f.adsetTypes).toEqual({ ok: true, value: {
+      a: { campaignId: 'c1', resultType: 'messaging_started' },
+      b: { campaignId: 'c2', resultType: 'lead' },
+      s1: { campaignId: 'c1', resultType: 'lead' },
+    } })
+    expect(f.frame.ok && f.frame.value).toMatchObject({ currency: 'NZD', monthlyCap: { amount: 8000 }, maxCostPerQualified: { amount: 300, judgedChannels: ['meta'] }, aiActsInside: false })
+  })
+
+  it('没配框 → 框是「没定」（null），不是读不到', async () => {
+    const d = db()
+    d.client_automation_policies = d.client_automation_policies.filter(r => r.client_id !== CLIENT)
+    const f = await loadHeadFacts(makeRecordingSupabase(d).client as never, CLIENT, NOW)
+    expect(f.frame).toEqual({ ok: true, value: null })
+  })
+
+  it('客户没配主结果 → 私信里的表单按开聊算（不猜成留资）', async () => {
+    const d = db()
+    d.ad_strategy_configs = []
+    const f = await loadHeadFacts(makeRecordingSupabase(d).client as never, CLIENT, NOW)
+    expect(f.adsetTypes.ok && f.adsetTypes.value.b).toEqual({ campaignId: 'c2', resultType: 'messaging_started' })
   })
 
   it('🔴 线索跟进读不到（抛错）→ 记成「读不到」，不让整份早报出不来', async () => {
@@ -175,8 +237,8 @@ describe('挑目标卡 / 币种 / 没花钱那天', () => {
     expect(pickGoalCard([goalRow({ id: 'd', status: 'draft' }), base]).ok && (pickGoalCard([goalRow({ id: 'd', status: 'draft' }), base]) as { value: { id: string } }).value.id).toBe('g-active')
     const draftOnly = pickGoalCard([goalRow({ id: 'd', status: 'draft', primary_metric_key: 'messaging_started' })])
     expect(draftOnly.ok && [draftOnly.value.id, draftOnly.value.status]).toEqual(['d', 'draft'])
-    const asText = pickGoalCard([goalRow({ baseline_value: '0', target_value: '250', budget_amount: '3360' })])
-    expect(asText.ok && [asText.value.baseline, asText.value.target, asText.value.budget]).toEqual([0, 250, 3360])
+    const asText = pickGoalCard([goalRow({ baseline_value: '0', target_value: '80', budget_amount: '2000' })])
+    expect(asText.ok && [asText.value.baseline, asText.value.target, asText.value.budget]).toEqual([0, 80, 2000])
     for (const bad of [{ primary_metric_key: 'signups_count' }, { title: '[Migration] Unassigned Backlog' }, { target_direction: 'decrease' }, { target_value: 0 }, { target_value: 'abc' }]) {
       expect(pickGoalCard([goalRow(bad)])).toEqual({ ok: false, reason: '这个月没有按广告结果（留资或开聊）算的目标卡' })
     }
@@ -198,5 +260,27 @@ describe('挑目标卡 / 币种 / 没花钱那天', () => {
     expect(zeroSpendDayOf(ok(goal({ periodStart: TODAY })), patrol(), spend, YESTERDAY)).toBeNull()
     expect(zeroSpendDayOf(ok(goal()), patrol(), no('读不到'), YESTERDAY)).toBeNull()
     expect(zeroSpendDayOf(ok(goal()), patrol(), ok({ from: '2026-12-01', to: YESTERDAY, byDay: { [YESTERDAY]: 3 } }), YESTERDAY)).toBeNull()
+  })
+})
+
+describe('每个组算哪种结果', () => {
+  const snap = (id: string, destination: string | null, goalKey: string | null, campaign = 'c1') => ({ entity_id: id, campaign_id: campaign, destination_type: destination, optimization_goal: goalKey, captured_at: '' })
+
+  it('按最新一条带设置的快照判；不带设置的跳过；播放量、官网点击判成 null', () => {
+    const rows = [
+      snap('x', null, null), snap('x', 'ON_AD', 'LEAD_GENERATION'), snap('x', 'WHATSAPP', 'CONVERSATIONS'),
+      snap('v', null, 'THRUPLAY', 'c2'), snap('w', 'WEBSITE', 'LINK_CLICKS', 'c3'),
+    ]
+    expect(adsetTypesFrom(rows, 'lead')).toEqual({
+      x: { campaignId: 'c1', resultType: 'lead' },
+      v: { campaignId: 'c2', resultType: null },
+      w: { campaignId: 'c3', resultType: null },
+    })
+  })
+
+  it('要判的组 = 在花钱的组 + 合格客人记在组上的；没花钱、没合格客人的组不判', () => {
+    const spend = ok(adsetSpendFacts('2026-12-01', YESTERDAY, { a: 10, zero: 0, s9: 5 }))
+    expect(adsetIdsToType(spend, patrol())).toEqual(['a', 'b', 's9'])
+    expect(adsetIdsToType(no('读不到'), patrol({ qualified: no('没读成') }))).toEqual([])
   })
 })

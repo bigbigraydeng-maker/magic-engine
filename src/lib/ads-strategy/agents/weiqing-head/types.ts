@@ -4,6 +4,7 @@
  * 🔴 只提议，不动手：这里的任何记录都不是「动作」，执行状态恒为 proposal_only_not_executed。
  * 🔴 读不到的数用 Measured 的 ok:false + 原因表示，永远不拿 0 冒充。
  */
+import type { ClientAdsFrame, FrameChannel } from '../../frame/client-frame'
 
 /** 读到了就是值；读不到就是一句人话原因（「没测成：…」由消息拼装时加）。 */
 export type Measured<T> = { ok: true; value: T } | { ok: false; reason: string }
@@ -94,18 +95,41 @@ export interface QualifiedProgress {
   unattributed: number
 }
 
+/**
+ * 每个合格客人花了多少。分子只算收表单的组（按每个组自己的结果种类），分母是这些组带来的合格客人：
+ * 开聊、攒播放量、官网点击这类广告带来的人身上没有组的记号，数不进分母，所以它们的钱也不进分子。
+ */
 export interface CostPerQualified {
   /** 合格 0 人 = null（算不出每人多少，但花费是量到的） */
   value: number | null
+  /** 收表单的组同一段日子的花费 */
   spend: number
+  /** 收表单的组带来的合格客人 */
   qualified: number
   currency: string
+  /** 不收表单的组（开聊、攒播放量、官网点击等）同一段日子的花费，没算进去 */
+  otherSpend: number
+  /** 认不出是哪种广告的组（库里没有它的设置快照）的花费，没算进去 */
+  unknownSpend: number
+  /** 合格、但带来他们的组不是收表单的（或认不出、或系列里几种混着）的人数，没算进去 */
+  skippedQualified: number
 }
 
-export interface HistoryReference {
-  value: number
+/** 本月框里那几样合计花了多少、离每月上限还剩多少（只在框定了每月上限时有）。 */
+export interface MonthSpend {
+  monthStart: string
+  through: string
+  /** 这个月过去的天数占比（整数） */
+  pctTime: number
+  cap: number
   currency: string
-  source: string
+  /** ME 读得到花费的那几样，各花了多少 */
+  readable: Array<{ channel: FrameChannel; spent: number }>
+  /** 框里算在内、但 ME 还读不到花费的那几样 */
+  unreadable: FrameChannel[]
+  spentReadable: number
+  /** 上限减去读得到的花费；负数 = 已超 */
+  remaining: number
 }
 
 export interface HeadProgress {
@@ -119,9 +143,10 @@ export interface HeadProgress {
   spend: Measured<SpendProgress>
   qualified: Measured<QualifiedProgress>
   costPerQualified: Measured<CostPerQualified>
-  /** 每个合格客人的目标成本：客户配置里的数；没配 = null（消息里说「还没定」） */
-  targetCostPerQualified: number | null
-  history: HistoryReference | null
+  /** 这家客户的框（库里的客户配置）；没配 = null（消息里说「还没定」）；读不到 = ok:false */
+  frame: Measured<ClientAdsFrame | null>
+  /** 本月那几样花了多少；框没定每月上限（或没配框）= null，消息里不写这一行 */
+  month: Measured<MonthSpend> | null
   /** 巡察那一行是哪天的；读不到 = null */
   patrolDate: string | null
   /** 巡察那一行不新鲜 / 读不到时的一句话；新鲜 = null */

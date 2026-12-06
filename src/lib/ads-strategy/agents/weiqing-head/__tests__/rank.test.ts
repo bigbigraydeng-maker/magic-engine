@@ -5,12 +5,13 @@ import { describe, expect, it, vi } from 'vitest'
 import { buildCandidates } from '../candidates'
 import { buildProgress } from '../progress'
 import { HEAD_MODEL, buildUserPrompt, fallbackPicks, rankCandidates, validatePicks, type ModelCaller } from '../rank'
-import { TODAY, YESTERDAY, dailySpend, diag, goal, ok, qualifiedBlock } from './fixtures'
+import { TODAY, YESTERDAY, adsetSpendFacts, adsetTypes, dailySpend, diag, frame, goal, ok, qualifiedBlock } from './fixtures'
 
 const progress = buildProgress({
   today: TODAY, dataThrough: YESTERDAY, goal: ok(goal()), resultsActual: ok(30),
   spend: ok({ from: '2026-11-05', to: YESTERDAY, byDay: dailySpend('2026-11-05', YESTERDAY) }), currency: ok('NZD'),
-  qualified: ok(qualifiedBlock()), patrolDate: YESTERDAY, patrolNote: null, targetCostPerQualified: null, history: null,
+  qualified: ok(qualifiedBlock()), patrolDate: YESTERDAY, patrolNote: null,
+  adsetSpend: ok(adsetSpendFacts()), adsetTypes: ok(adsetTypes()), frame: ok(null),
 })
 const candidates = buildCandidates({
   problems: [diag('D3', 'a'), diag('D2', 'c')], opportunities: [diag('O3', 'd')], patrolCost: null, units: [], progress, zeroSpendDay: null, followup: null,
@@ -100,5 +101,18 @@ describe('排先后', () => {
     expect(user).toContain('"编号": "D3:a"')
     expect(user).toContain('目标卡：12 月拿 60 个留资（生效中）')
     expect(user).not.toContain('test-client')
+    expect(user).toContain('每个合格客人花了：约 600 NZD（只算收表单的广告）；上限还没定')
+  })
+
+  it('框定了：把每个合格客人的上限、本月还剩多少一起交给模型排先后', () => {
+    const withFrame = buildProgress({
+      today: TODAY, dataThrough: YESTERDAY, goal: ok(goal()), resultsActual: ok(30),
+      spend: ok({ from: '2026-11-05', to: YESTERDAY, byDay: dailySpend('2026-11-05', YESTERDAY) }), currency: ok('NZD'),
+      qualified: ok(qualifiedBlock()), patrolDate: YESTERDAY, patrolNote: null,
+      adsetSpend: ok(adsetSpendFacts()), adsetTypes: ok(adsetTypes()), frame: ok(frame()),
+    })
+    const user = buildUserPrompt(withFrame, candidates)
+    expect(user).toContain('每个合格客人花了：约 600 NZD（只算收表单的广告）；上限 300 NZD')
+    expect(user).toContain('本月：读得到的花了 1400 NZD，每月上限 8000，还剩 6600，本月过去 45%；2 样读不到花费，实际剩得更少')
   })
 })

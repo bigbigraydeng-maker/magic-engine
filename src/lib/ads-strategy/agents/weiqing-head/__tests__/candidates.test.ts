@@ -5,13 +5,14 @@ import { describe, expect, it } from 'vitest'
 import { buildCandidates, MAX_CANDIDATES, type CandidateInput } from '../candidates'
 import { buildProgress } from '../progress'
 import type { PatrolCostVerdict } from '../../patrol-cost'
-import { TODAY, YESTERDAY, dailySpend, diag, goal, ok, qualifiedBlock, unit } from './fixtures'
+import { TODAY, YESTERDAY, adsetSpendFacts, adsetTypes, dailySpend, diag, goal, ok, qualifiedBlock, unit } from './fixtures'
 
 function progress(actual = 30) {
   return buildProgress({
     today: TODAY, dataThrough: YESTERDAY, goal: ok(goal()), resultsActual: ok(actual),
     spend: ok({ from: '2026-11-05', to: YESTERDAY, byDay: dailySpend('2026-11-05', YESTERDAY) }), currency: ok('NZD'),
-    qualified: ok(qualifiedBlock()), patrolDate: YESTERDAY, patrolNote: null, targetCostPerQualified: null, history: null,
+    qualified: ok(qualifiedBlock()), patrolDate: YESTERDAY, patrolNote: null,
+    adsetSpend: ok(adsetSpendFacts()), adsetTypes: ok(adsetTypes()), frame: ok(null),
   })
 }
 
@@ -34,7 +35,7 @@ describe('候选清单', () => {
       zeroSpendDay: YESTERDAY,
       problems: [diag('D2', 'c'), diag('D3', 'a')],
       opportunities: [diag('O3', 'd')],
-      patrolCost: cost([{ adsetId: 'b', adsetName: '组 b', adAccountId: 'act_test', currency: 'NZD', rollingCpl: 16.62, targetCpl: 9, windowEnd: YESTERDAY }]),
+      patrolCost: cost([{ adsetId: 'b', adsetName: '组 b', adAccountId: 'act_test', currency: 'NZD', rollingCpl: 21.4, targetCpl: 12, windowEnd: YESTERDAY }]),
     }))
     expect(out.map(c => c.code)).toEqual(['zero_spend', 'D3', 'cost_high', 'D2', 'goal_behind', 'O3'])
     expect(out.map(c => c.duty)).toEqual(['guard', 'guard', 'money', 'creative', 'money', 'money'])
@@ -43,9 +44,9 @@ describe('候选清单', () => {
   it('🔴 单次成本灯是按客户主结果算的：组的结果种类就是主结果 → 名词跟着它写', () => {
     const out = buildCandidates(input({
       units: [unit('b', { resultType: 'messaging_started', targetCost: 9 })],
-      patrolCost: cost([{ adsetId: 'b', adsetName: '组 b', adAccountId: 'act_test', currency: 'NZD', rollingCpl: 16.62, targetCpl: 9, windowEnd: YESTERDAY }]),
+      patrolCost: cost([{ adsetId: 'b', adsetName: '组 b', adAccountId: 'act_test', currency: 'NZD', rollingCpl: 21.4, targetCpl: 12, windowEnd: YESTERDAY }]),
     }))
-    expect(out[0].seen).toBe(`近 3 天每条开聊约 NZD 16.62，目标 NZD 9（截至 ${YESTERDAY}）`)
+    expect(out[0].seen).toBe(`近 3 天每条开聊约 NZD 21.4，目标 NZD 12（截至 ${YESTERDAY}）`)
     expect(out[0].spend).toBe(100)
   })
 

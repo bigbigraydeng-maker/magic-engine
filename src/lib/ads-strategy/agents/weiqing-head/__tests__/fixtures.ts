@@ -4,7 +4,9 @@
 import type { Diagnosis } from '../../../portfolio/diagnostics/types'
 import type { QualifiedBlock } from '../../../portfolio/qualified-leads'
 import type { ScorecardUnit } from '../../../portfolio/scorecard'
+import type { ClientAdsFrame } from '../../../frame/client-frame'
 import type { HeadFacts, PatrolView } from '../facts'
+import type { AdsetSpendFacts, AdsetType } from '../progress'
 import type { GoalCard, Measured } from '../types'
 
 export const CLIENT = 'test-client-0001'
@@ -78,6 +80,33 @@ export function dailySpend(from: string, to: string, perDay = 100, skip: string[
   return out
 }
 
+/** 按组的每天花费：默认组 a、b 每天各 50（合计每天 100，跟全客户按系列的 dailySpend 对得上）。 */
+export function adsetSpendFacts(from = '2026-11-05', to = YESTERDAY, perAdset: Record<string, number> = { a: 50, b: 50 }): AdsetSpendFacts {
+  const byAdset: Record<string, Record<string, number>> = {}
+  for (const [id, perDay] of Object.entries(perAdset)) byAdset[id] = dailySpend(from, to, perDay)
+  return { from, to, byAdset }
+}
+
+/** 组的种类：默认 a、b 都是收表单的组，各在自己的系列下。 */
+export function adsetTypes(over: Record<string, AdsetType> = {}): Record<string, AdsetType> {
+  return { a: { campaignId: 'c-a', resultType: 'lead' }, b: { campaignId: 'c-b', resultType: 'lead' }, ...over }
+}
+
+/** 一个测试用的框（数是假的，跟任何真客户无关）。 */
+export function frame(over: Partial<ClientAdsFrame> = {}): ClientAdsFrame {
+  return {
+    currency: 'NZD',
+    monthlyCap: { amount: 8000, channels: ['meta', 'google_search', 'youtube'] },
+    maxCostPerQualified: { amount: 300, judgedChannels: ['meta'] },
+    noTouch: ['测试用：不许碰的一件事'],
+    trialBudget: 0,
+    aiActsInside: false,
+    decidedBy: '测试',
+    decidedOn: '2026-12-01',
+    ...over,
+  }
+}
+
 export function patrol(over: Partial<PatrolView> = {}): PatrolView {
   return {
     usable: true, date: YESTERDAY, note: null, completeness: 'complete',
@@ -93,6 +122,9 @@ export function facts(over: Partial<HeadFacts> = {}): HeadFacts {
     goal: ok(goal()),
     resultsActual: ok(20),
     spend: ok({ from: '2026-11-05', to: YESTERDAY, byDay: dailySpend('2026-11-05', YESTERDAY) }),
+    adsetSpend: ok(adsetSpendFacts()),
+    adsetTypes: ok(adsetTypes()),
+    frame: ok(null),
     currency: ok('NZD'),
     patrol: patrol(),
     zeroSpendDay: null,
