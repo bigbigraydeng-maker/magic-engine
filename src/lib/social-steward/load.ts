@@ -1,0 +1,137 @@
+/**
+ * 社媒总管 · 从 ME 自己的库里读一个客户今天早上要说的事实（只读，点名列，不读任何授权内容）。
+ *
+ * 每一块单独读、单独兜底：哪块读不到就记 'unread'，消息里如实说「读不到」，不当成 0 条或「没事」，
+ * 也不连累别的块和社媒自测那一行。
+ *   - 几条片等审：content_work_orders 里状态是 in_review 的条数（跟审核页同一个口径）
+ *   - 下一张周卡：复用今日待办的读法（loadHandledWeekPacks），点过同意 / 选了先不发 / 还开着
+ *   - 周卡上的片：复用周卡自己的片单（loadTargetWeekReels），再读这些片的 YouTube 回执
+ * 授权通没通不在这里读：用社媒自测四平台体检里 YouTube 那个词（连接表整轮只读一次）。
+ */
+
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { loadHandledWeekPacks } from '@/lib/pm-todo/week-pack-items'
+import { addCalendarDays, cadenceFromConfig, isoDate, targetWeek } from '@/lib/social/week-pack/cadence'
+import { weekPackSubject } from '@/lib/social/week-pack/facts'
+import { loadTargetWeekReels } from '@/lib/social/week-pack/load'
+import { reelCardMode, weeklyPackApprovalEnabled, type WeekPackEnv } from '@/lib/social/week-pack/switches'
+import { filmFrom, type FilmReceipt } from './films'
+import { reviewHref, weekCardHref } from './links'
+import type { StewardClientFacts, StewardInput, StewardWeekCard, StewardYouTube } from './types'
+
+/** 等审的片最多数到这么多，再多就写「50 条以上」。 */
+export const REVIEW_COUNT_CAP = 50
+const RECEIPT_READ_CAP = 500
+const RECEIPT_COLUMNS = 'work_order_id, stage, status, reason, video_id, detail, created_at'
+
+interface ClientConfig {
+  channelBound: boolean
+  config: unknown
+}
+
+function rec(v: unknown): Record<string, unknown> | null {
+  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
+}
+
+const errText = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 200)
+
+async function readClientConfig(db: SupabaseClient, clientId: string): Promise<ClientConfig> {
+  const { data, error } = await db.from('clients').select('youtube_channel_id, publishing_calendar_config').eq('id', clientId).maybeSingle()
+  if (error) throw new Error(`client_read_failed: ${error.message}`)
+  const row = rec(data)
+  const channel = typeof row?.['youtube_channel_id'] === 'string' ? row['youtube_channel_id'].trim() : ''
+  return { channelBound: channel !== '', config: row?.['publishing_calendar_config'] ?? null }
+}
+
+async function readReview(db: SupabaseClient, clientId: string): Promise<StewardClientFacts['review']> {
+  const { data, error } = await db
+    .from('content_work_orders')
+    .select('id')
+    .eq('client_id', clientId)
+    .eq('status', 'in_review')
+    .limit(REVIEW_COUNT_CAP + 1)
+  if (error) throw new Error(`review_read_failed: ${error.message}`)
+  const n = Array.isArray(data) ? data.length : 0
+  return { pending: Math.min(n, REVIEW_COUNT_CAP), capped: n > REVIEW_COUNT_CAP, href: reviewHref(clientId) }
+}
+
+/** 下一张周卡：该哪天点，点没点。 */
+async function readWeekCard(db: SupabaseClient, clientId: string, config: unknown, now: Date, env: WeekPackEnv): Promise<StewardWeekCard | 'unread'> {
+  if (!weeklyPackApprovalEnabled(env)) return { state: 'off' }
+  const handled = await loadHandledWeekPacks(db, [clientId], now)
+  if (handled === 'unread') return 'unread'
+  const week = targetWeek(now)
+  const subject = weekPackSubject(clientId, week.weekStart)
+  const mine = handled.find((h) => h.clientId === clientId && h.subjectKey === subject)
+  const approveWeekday = cadenceFromConfig(config).approveWeekday
+  const [y, m, d] = week.weekStart.split('-').map(Number)
+  // 周卡在它那一周开始前的那个「批卡日」点：周一开始的一周，周五批 = 提前 3 天。
+  const approveOn = isoDate(addCalendarDays(y, m, d, -(8 - approveWeekday)))
+  const state = mine?.status === 'authorized' ? 'agreed' : mine?.status === 'denied' ? 'declined' : 'open'
+  return { state, week_start: week.weekStart, week_end: week.weekEnd, approve_on: approveOn, approve_weekday: approveWeekday, href: weekCardHref(clientId) }
+}
+
+async function readFilmReceipts(db: SupabaseClient, clientId: string, ids: string[]): Promise<Map<string, FilmReceipt[]>> {
+  const byFilm = new Map<string, FilmReceipt[]>(ids.map((id) => [id, []]))
+  if (ids.length === 0) return byFilm
+  const { data, error } = await db
+    .from('youtube_publish_receipts')
+    .select(RECEIPT_COLUMNS)
+    .eq('client_id', clientId)
+    .in('work_order_id', ids)
+    .order('created_at', { ascending: false })
+    .limit(RECEIPT_READ_CAP)
+  if (error) throw new Error(`youtube_receipts_read_failed: ${error.message}`)
+  for (const row of (Array.isArray(data) ? data : []) as Array<Record<string, unknown>>) {
+    const list = typeof row['work_order_id'] === 'string' ? byFilm.get(row['work_order_id']) : undefined
+    if (!list || typeof row['stage'] !== 'string' || typeof row['status'] !== 'string' || typeof row['created_at'] !== 'string') continue
+    list.push({
+      stage: row['stage'],
+      status: row['status'],
+      reason: typeof row['reason'] === 'string' ? row['reason'] : null,
+      video_id: typeof row['video_id'] === 'string' ? row['video_id'] : null,
+      detail: rec(row['detail']),
+      created_at: row['created_at'],
+    })
+  }
+  return byFilm
+}
+
+/** 周卡上每条片在 YouTube 走到哪了。没绑频道 = 这个客户没开 YouTube。 */
+async function readYouTube(db: SupabaseClient, input: StewardInput, channelBound: boolean, now: Date, env: WeekPackEnv): Promise<StewardYouTube | 'unread'> {
+  if (!channelBound) return { state: 'no_channel' }
+  const { reels } = await loadTargetWeekReels(db, input.client_id, now)
+  if (reels.read_state !== 'ok') return 'unread'
+  const receipts = await readFilmReceipts(db, input.client_id, reels.items.map((r) => r.work_order_id))
+  const films = reels.items.map((r) =>
+    filmFrom({ work_order_id: r.work_order_id, title: r.title, scheduled_on: r.scheduled_at_iso?.slice(0, 10) ?? null }, receipts.get(r.work_order_id) ?? []),
+  )
+  return { state: 'on', connected: input.youtube_connected, card_mode: reelCardMode(env), films, truncated: reels.truncated }
+}
+
+async function orUnread<T>(label: string, read: () => Promise<T | 'unread'>): Promise<T | 'unread'> {
+  try {
+    return await read()
+  } catch (err) {
+    console.error(`[social-steward] ${label} unread`, errText(err))
+    return 'unread'
+  }
+}
+
+/** 一个客户今天早上的事实。永远不抛：读不到的那块是 'unread'。 */
+export async function loadStewardFacts(db: SupabaseClient, input: StewardInput, now: Date, env: WeekPackEnv): Promise<StewardClientFacts> {
+  const config = await orUnread('client', () => readClientConfig(db, input.client_id))
+  const [review, weekCard, youtube] = await Promise.all([
+    orUnread('review', () => readReview(db, input.client_id)),
+    config === 'unread' ? Promise.resolve('unread' as const) : orUnread('week_card', () => readWeekCard(db, input.client_id, config.config, now, env)),
+    config === 'unread' ? Promise.resolve('unread' as const) : orUnread('youtube', () => readYouTube(db, input, config.channelBound, now, env)),
+  ])
+  return {
+    client_id: input.client_id,
+    client_name: input.client_name,
+    review,
+    week_card: weekCard,
+    youtube,
+    selftest_line: input.selftest_line,
+  }
+}

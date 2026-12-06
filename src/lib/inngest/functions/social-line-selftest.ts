@@ -1,8 +1,12 @@
 /**
+ * 社媒总管每日消息（社媒这条线每天只推 PM 这一条）= 社媒线六站自测 + 四平台体检 + 总管三件事。
+ * 总管三件事（src/lib/social-steward/）：几条片等审、下一张周卡该哪天点 / 点没点、周卡上的片在 YouTube 走到哪
+ * （传好私享、挂好纪录片的；被拦下的带一句原因），要 PM 动手的每一件带直达链接。
+ *
  * 社媒线六站自测 + 四平台体检：每天新西兰早上 07:25，把开着「每周社媒循环」的客户的社媒线六站
  * （选题 → 出片 → 审 → 发布 → 回头看 → 记下来交回选题）按库里的真实记录走一遍，再体检
- * Facebook / Instagram / YouTube / TikTok 四个平台，给 ME 自己人的 Telegram 推一行
- * `社媒自测：6 站通了 N 站，断在第 X 站「站名」；Facebook 通、Instagram 没连、…`。
+ * Facebook / Instagram / YouTube / TikTok 四个平台，得出一行
+ * `6 站通了 N 站，断在第 X 站「站名」；Facebook 通、Instagram 没连、…`，放在总管消息最后，一起推给 ME 自己人的 Telegram。
  * 考卷：docs/specs/2026-12-06-social-line-six-station-exam.md。
  *
  * 时间：广告自测 07:15、卫青 07:40，这条夹在中间 07:25，三条不撞。
@@ -28,6 +32,8 @@ import { SOCIAL_LINE_SELFTEST_REQUESTED, type SocialLineSelftestRequestedData } 
 import { buildSocialAbortLine } from '@/lib/social-line-selftest/line'
 import { listExamClients, loadLineFacts } from '@/lib/social-line-selftest/load'
 import { runSocialSelftestRound, type SocialSelftestDeps, type SocialSelftestRequest } from '@/lib/social-line-selftest/run'
+import { readWeekPackEnv } from '@/lib/social/week-pack/switches'
+import { loadStewardFacts } from '@/lib/social-steward/load'
 
 export const SOCIAL_LINE_SELFTEST_FUNCTION_ID = `${CLOUD_FN_PREFIX}social-line-selftest`
 export const SOCIAL_LINE_SELFTEST_JOB = 'social-line-selftest'
@@ -50,6 +56,7 @@ export function createSocialSelftestDeps(): SocialSelftestDeps {
         instagramAvailable: Boolean(getInstagramConfig()),
       }),
     sendLine: sendToOps,
+    loadSteward: (input, now) => loadStewardFacts(supabaseAdmin, input, now, readWeekPackEnv()),
     now: () => new Date(),
   }
 }

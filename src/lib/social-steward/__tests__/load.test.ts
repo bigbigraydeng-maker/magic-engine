@@ -1,0 +1,133 @@
+/**
+ * 社媒总管 · 从库里读：只 select、点名列、每条读都按客户过滤；哪块读不到就那块记「读不到」，不连累别的块。
+ * 真读库代码（含复用的周卡片单、今日待办的周卡读法），只有数据库换成会记账的假库（照真表的列名和形状填行）。
+ */
+import { describe, expect, it, vi } from 'vitest'
+import { makeRecordingSupabase, type FakeDb, type RecordingSupabase } from '../../social-line-selftest/__tests__/recording-supabase'
+
+const state = vi.hoisted(() => ({ fake: null as RecordingSupabase | null }))
+vi.mock('@/lib/supabase', () => ({
+  supabaseAdmin: { from: (table: string) => state.fake!.client.from(table) },
+}))
+
+import { supabaseAdmin } from '@/lib/supabase'
+import { loadStewardFacts } from '../load'
+import type { StewardInput } from '../types'
+
+const A = 'client-a'
+const OTHER = 'client-other'
+/** 新西兰 12-07 周一 07:25；下一张周卡是 12-14 那一周，周五 12-11 点 */
+const NOW = new Date('2026-12-06T18:25:00Z')
+const ON = { WEEKLY_PACK_APPROVAL_ENABLED: 'true', WEEKLY_PACK_REEL_SCHEDULED_PUBLIC: 'true' }
+const INPUT: StewardInput = { client_id: A, client_name: 'Demo Client', selftest_line: 'line', youtube_connected: true }
+
+function db(): FakeDb {
+  const approved = (id: string, client: string, angle: string, publishOn: string) => ({
+    id, client_id: client, status: 'approved', created_at: '2026-12-05T00:00:00Z', angle,
+    review_ref: { approved_at: '2026-12-05T01:00:00Z', approved_by: 'pm' }, published_ref: null,
+    brief: { weekly_pack: { publish_on: publishOn } },
+  })
+  return {
+    clients: [
+      { id: A, name: 'Demo Client', youtube_channel_id: 'UCabcdefghijklmnopqrstuv', publishing_calendar_config: { weekly_pack: { approve_weekday: 5 } } },
+      { id: OTHER, name: 'Other', youtube_channel_id: 'UCzzzzzzzzzzzzzzzzzzzzzz', publishing_calendar_config: {} },
+    ],
+    content_work_orders: [
+      { id: 'r1', client_id: A, status: 'in_review' },
+      { id: 'r2', client_id: A, status: 'in_review' },
+      { id: 'r3', client_id: OTHER, status: 'in_review' },
+      approved('wo-1', A, 'Shanghai in 30 seconds: hook', '2026-12-15'),
+      approved('wo-2', A, 'Beijing walls', '2026-12-16'),
+      approved('wo-9', OTHER, 'Other film', '2026-12-15'),
+    ],
+    youtube_publish_receipts: [
+      { request_id: 'q1', client_id: A, work_order_id: 'wo-1', stage: 'staging', status: 'staged', reason: null, video_id: 'abcdefghijk',
+        detail: { documentary: { key: 'shanghai' } }, created_at: '2026-12-06T18:00:00Z' },
+      { request_id: 'q2', client_id: OTHER, work_order_id: 'wo-2', stage: 'public_step', status: 'published', reason: null, video_id: 'zzzzzzzzzzz',
+        detail: null, created_at: '2026-12-06T18:00:00Z' },
+    ],
+    action_runs: [
+      { id: 1, client_id: A, action_key: 'governance.p0_confirmation', status: 'authorized', input: { subject_key: `social:week-pack:${A}:2026-12-14` }, authorization_decision_id: 'd1' },
+    ],
+    authorization_decisions: [],
+  }
+}
+
+function setup(data: FakeDb = db()): RecordingSupabase {
+  state.fake = makeRecordingSupabase(data)
+  return state.fake
+}
+
+describe('loadStewardFacts', () => {
+  it('读出等审条数、周卡点没点、周卡上每条片在 YouTube 走到哪；别的客户的东西一条都不混进来', async () => {
+    setup()
+    const f = await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)
+    expect(f.review).toEqual({ pending: 2, capped: false, href: `https://app.magicengine.com.au/dashboard/factory?client=${A}` })
+    expect(f.week_card).toMatchObject({ state: 'agreed', week_start: '2026-12-14', week_end: '2026-12-20', approve_on: '2026-12-11', approve_weekday: 5 })
+    expect(f.youtube).toMatchObject({ state: 'on', connected: true, card_mode: 'scheduled', truncated: false })
+    const films = f.youtube !== 'unread' && f.youtube.state === 'on' ? f.youtube.films : []
+    expect(films.map((x) => [x.work_order_id, x.title, x.state, x.scheduled_on])).toEqual([
+      ['wo-1', 'Shanghai in 30 seconds', 'needs_link', '2026-12-15'],
+      ['wo-2', 'Beijing walls', 'not_uploaded', '2026-12-16'],
+    ])
+  })
+
+  it('🔴 只读、点名列、每条读都按这个客户过滤', async () => {
+    const fake = setup()
+    await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)
+    expect(fake.ops.length).toBeGreaterThan(0)
+    expect(fake.ops.every((o) => o.op === 'select')).toBe(true)
+    for (const o of fake.ops) {
+      expect(o.columns).not.toBe('*')
+      const scoped = o.filters.some((f) => (f.col === 'client_id' || f.col === 'id') && (f.val === A || (Array.isArray(f.val) && f.val.length === 1 && f.val[0] === A)))
+      expect(scoped, `${o.table} 没按客户过滤`).toBe(true)
+    }
+  })
+
+  it('下一张周卡没点过 → 还开着，写明周五 12-11 点', async () => {
+    const data = db()
+    data.action_runs = []
+    setup(data)
+    expect((await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)).week_card).toMatchObject({ state: 'open', approve_on: '2026-12-11' })
+  })
+
+  it('周卡总闸关着 → 周卡记「关着」，不去读确认卡', async () => {
+    const fake = setup()
+    const f = await loadStewardFacts(supabaseAdmin, INPUT, NOW, {})
+    expect(f.week_card).toEqual({ state: 'off' })
+    expect(fake.ops.some((o) => o.table === 'action_runs')).toBe(false)
+    expect(f.youtube).toMatchObject({ card_mode: 'off' })
+  })
+
+  it('没绑 YouTube 频道 → 记「没开」，不去读 YouTube 回执', async () => {
+    const data = db()
+    data.clients[0].youtube_channel_id = null
+    const fake = setup(data)
+    expect((await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)).youtube).toEqual({ state: 'no_channel' })
+    expect(fake.ops.some((o) => o.table === 'youtube_publish_receipts')).toBe(false)
+  })
+
+  it('🔴 工单表读不到 → 等审和周卡上的片记「读不到」，周卡照读；不抛', async () => {
+    const fake = setup()
+    fake.failTables.add('content_work_orders')
+    const f = await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)
+    expect(f.review).toBe('unread')
+    expect(f.youtube).toBe('unread')
+    expect(f.week_card).toMatchObject({ state: 'agreed' })
+  })
+
+  it('🔴 客户设置读不到 → 周卡和 YouTube 记「读不到」，等审照读', async () => {
+    const fake = setup()
+    fake.failTables.add('clients')
+    const f = await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)
+    expect(f.week_card).toBe('unread')
+    expect(f.youtube).toBe('unread')
+    expect(f.review).toMatchObject({ pending: 2 })
+  })
+
+  it('YouTube 回执读不到 → YouTube 记「读不到」，不当成「还没传」', async () => {
+    const fake = setup()
+    fake.failTables.add('youtube_publish_receipts')
+    expect((await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)).youtube).toBe('unread')
+  })
+})

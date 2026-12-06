@@ -52,6 +52,7 @@ import { gscQueryPageDailyFanOut, gscQueryPageDailyPull } from './gsc-query-page
 import { toolsLabLeadFollowUp, toolsLabReportEmailReceipt } from './tools-lab-lead-followup'
 import { dailyPlanAutoPublish } from './daily-plan-auto-publish'
 import { youtubeStaging, youtubePublicStep } from './youtube-publish'
+import { youtubeAutoStage } from './youtube-auto-stage'
 import { storyLitePublish } from './story-lite-publish'
 import { storyPublishActionRecorder } from './story-publish-action-recorder'
 import { storyPublishActionReconcile } from './story-publish-action-reconcile'
@@ -141,6 +142,7 @@ export const cloudFunctions = [
   dailyPlanAutoPublish,
   youtubeStaging,
   youtubePublicStep,
+  youtubeAutoStage,
   storyLitePublish,
   storyPublishActionRecorder,
   storyPublishActionReconcile,

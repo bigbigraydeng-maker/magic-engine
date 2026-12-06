@@ -8,6 +8,7 @@ import { checkPlatforms } from '../platforms'
 import { runSocialSelftestRound, type SocialSelftestDeps } from '../run'
 import { station } from '../stations'
 import type { DeliveryStatus } from '../types'
+import type { StewardClientFacts, StewardInput } from '@/lib/social-steward/types'
 import { NOW, facts, iso, order } from './fixtures'
 
 const passThrough = { run: <T,>(_id: string, fn: () => Promise<T>) => fn() }
@@ -99,7 +100,66 @@ describe('社媒自测一轮', () => {
     const ids: string[] = []
     const { d } = deps()
     await runSocialSelftestRound({ run: <T,>(id: string, fn: () => Promise<T>) => { ids.push(id); return fn() } }, d, 'run-1', { trigger: 'cron', dryRun: false })
-    expect(ids).toEqual(['log-start', 'exam-round', 'deliver-line', 'log-finish'])
+    expect(ids).toEqual(['log-start', 'exam-round', 'steward-round', 'deliver-line', 'log-finish'])
+  })
+})
+
+describe('社媒总管并进同一轮：每天只推一条', () => {
+  const steward = (input: StewardInput): StewardClientFacts => ({
+    client_id: input.client_id,
+    client_name: input.client_name,
+    review: { pending: 2, capped: false, href: 'https://app.magicengine.com.au/dashboard/factory?client=client-a' },
+    week_card: { state: 'off' },
+    youtube: { state: 'no_channel' },
+    selftest_line: input.selftest_line,
+  })
+
+  it('接了总管 → 推的是总管消息（一条），自测那一行在最后；回执里 line 仍是自测那一行', async () => {
+    const loadSteward = vi.fn(async (input: StewardInput) => steward(input))
+    const { d } = deps({ loadSteward })
+    const r = await runSocialSelftestRound(passThrough, d, 'run-1', { trigger: 'cron', dryRun: false })
+    expect(d.sendLine).toHaveBeenCalledTimes(1)
+    const sent = (d.sendLine as ReturnType<typeof vi.fn>).mock.calls[0][0] as string
+    expect(sent).toBe(r.message)
+    expect(sent.split('\n')[0]).toBe('社媒总管｜12-06 周日：今天要你做 1 件事')
+    expect(sent).toContain('1. 审片：2 条等你审 → https://app.magicengine.com.au/dashboard/factory?client=client-a')
+    expect(sent.split('\n').at(-1)).toBe(`自测：${LINE.replace('社媒自测：', '')}`)
+    expect(r.line).toBe(LINE)
+    expect(r.steward).toHaveLength(1)
+  })
+
+  it('总管把自测的 YouTube 体检结果接过去（通 = 授权有效），不再读一次连接表', async () => {
+    const loadSteward = vi.fn(async (input: StewardInput) => steward(input))
+    const { d } = deps({ loadSteward })
+    await runSocialSelftestRound(passThrough, d, 'run-1', { trigger: 'cron', dryRun: false })
+    expect(loadSteward).toHaveBeenCalledWith(
+      { client_id: 'client-a', client_name: expect.any(String), selftest_line: LINE.replace('社媒自测：', ''), youtube_connected: false },
+      expect.any(Date),
+    )
+  })
+
+  it('🔴 总管读数抛错 → 这个客户的总管事实整块记「读不到」，自测那一行照推，不拖垮这一轮', async () => {
+    const { d } = deps({ loadSteward: vi.fn(async () => { throw new Error('db down') }) })
+    const r = await runSocialSelftestRound(passThrough, d, 'run-1', { trigger: 'cron', dryRun: false })
+    expect(r.steward?.[0]).toMatchObject({ review: 'unread', week_card: 'unread', youtube: 'unread' })
+    expect(r.message).toContain('今天读不到几条等审')
+    expect(r.message.split('\n').at(-1)).toBe(`自测：${LINE.replace('社媒自测：', '')}`)
+    expect(r.delivery).toBe('sent')
+  })
+
+  it('演练 → 消息照样算出来写进回执，只是不推', async () => {
+    const { d } = deps({ loadSteward: vi.fn(async (input: StewardInput) => steward(input)) })
+    const r = await runSocialSelftestRound(passThrough, d, 'run-1', { trigger: 'manual', dryRun: true })
+    expect(d.sendLine).not.toHaveBeenCalled()
+    expect(r.message).toContain('社媒总管｜')
+    expect(r.line_sent).toBeNull()
+  })
+
+  it('没接总管 → 跟以前一样只推自测那一行', async () => {
+    const { d } = deps()
+    const r = await runSocialSelftestRound(passThrough, d, 'run-1', { trigger: 'cron', dryRun: false })
+    expect(r.steward).toBeNull()
+    expect(r.message).toBe(LINE)
   })
 })
 

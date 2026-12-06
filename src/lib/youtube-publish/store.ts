@@ -432,3 +432,24 @@ export async function recentYouTubeResults(clientId: string, sinceIso: string, m
   const titles = new Map(((orders ?? []) as Array<{ id: string; brief: unknown }>).map((o) => [o.id, shortsTitle(o.brief)]))
   return newest.map((r) => ({ ...r, title: titles.get(r.workOrderId) ?? null }))
 }
+
+/**
+ * Every YouTube receipt of these films (both stages), newest first, as the morning auto-stage needs them to tell
+ * "has a private copy / upload running / can try again". Narrow columns, read-only.
+ */
+export async function receiptFactsFor(
+  clientId: string,
+  workOrderIds: string[],
+): Promise<Array<{ workOrderId: string; stage: string; status: string; videoId: string | null; createdAt: string }>> {
+  if (workOrderIds.length === 0) return []
+  const { data, error } = await supabaseAdmin
+    .from('youtube_publish_receipts')
+    .select('work_order_id, stage, status, video_id, created_at')
+    .eq('client_id', clientId)
+    .in('work_order_id', workOrderIds)
+    .order('created_at', { ascending: false })
+    .limit(500)
+  if (error) throw error
+  return ((data ?? []) as Array<{ work_order_id: string | null; stage: string; status: string; video_id: string | null; created_at: string }>)
+    .flatMap((r) => (r.work_order_id ? [{ workOrderId: r.work_order_id, stage: r.stage, status: r.status, videoId: r.video_id, createdAt: r.created_at }] : []))
+}

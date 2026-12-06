@@ -12,6 +12,7 @@
  */
 
 import type { DeliveryStatus } from '@/lib/ads-line-selftest/types'
+import type { StewardClientFacts } from '@/lib/social-steward/types'
 
 export type { DeliveryStatus }
 
@@ -84,8 +85,12 @@ export interface SocialSelftestReceipt {
   /** 考哪些客户：开着「每周社媒循环」的客户（clients.publishing_calendar_config.weekly_loop.enabled = true） */
   client_source: 'weekly_loop_enabled'
   clients: ClientExam[]
-  /** 推给 PM 的全文（一个客户一行） */
+  /** 自测那一行（一个客户一行）；总管消息最后一行就是它 */
   line: string
+  /** 社媒总管：每个客户的等审条数、下一张周卡、周卡上的片在 YouTube 走到哪；没接总管为 null */
+  steward: StewardClientFacts[] | null
+  /** 推给 PM 的那一条全文（演练也算出来，只是不推） */
+  message: string
   /** 推送时用的原文；演练为 null */
   line_sent: string | null
   delivery: DeliveryStatus

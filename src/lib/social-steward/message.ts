@@ -1,0 +1,136 @@
+/**
+ * 社媒总管 · 每天早上推给 PM 的那一条消息（纯函数）。社媒这条线每天只推这一条：自测那一行也并在里面。
+ *
+ * 照 PM 的说话规矩写：中文、先结论（第一行就说今天要不要你动手、几件事）、不用黑话、
+ * 要你动手的每一件都带直达链接。读不到的一块照实说「读不到」，不当成没有。
+ * 客户名从库里读，代码里不写任何客户的事实。
+ */
+
+import { WEEKDAY_ZH, nzCalendar, nzDateKey } from '@/lib/social/week-pack/cadence'
+import { reviewHref } from './links'
+import type { StewardClientFacts, StewardFilm, StewardFilmState, StewardWeekCard, StewardYouTube } from './types'
+
+/** Telegram 一条最多 4096 字，留点余量。 */
+export const STEWARD_MESSAGE_MAX = 3900
+/** 私享版传好超过这么久还没挂纪录片：本机定时窗口一天两次，两次都没挂上 = 多半电脑没开或 Chrome 没连。 */
+export const STALE_LINK_HOURS = 14
+const TITLE_MAX = 30
+
+interface Todo {
+  text: string
+  href: string | null
+}
+
+const mmdd = (isoDate: string) => isoDate.slice(5, 10)
+const weekday = (isoDate: string) => WEEKDAY_ZH[nzCalendar(new Date(`${isoDate}T12:00:00+12:00`)).weekday] ?? ''
+const quote = (title: string) => `「${title.length > TITLE_MAX ? `${title.slice(0, TITLE_MAX)}…` : title}」`
+const weekSpan = (c: { week_start: string; week_end: string }) => `下一周（${mmdd(c.week_start)}～${mmdd(c.week_end)}）`
+
+function staleLinks(y: StewardYouTube | 'unread', now: Date): StewardFilm[] {
+  if (y === 'unread' || y.state !== 'on') return []
+  const cutoff = now.getTime() - STALE_LINK_HOURS * 3_600_000
+  return y.films.filter((f) => f.state === 'needs_link' && f.since !== null && Date.parse(f.since) < cutoff)
+}
+
+/** 周卡今天该不该点（今天就是批卡日，或批卡日已过、那一周还没开始）。 */
+function cardDue(card: StewardWeekCard | 'unread', today: string): boolean {
+  return card !== 'unread' && card.state === 'open' && today >= card.approve_on && today < card.week_start
+}
+
+function clientTodos(f: StewardClientFacts, now: Date, tag: string): Todo[] {
+  const today = nzDateKey(now.toISOString())
+  const todos: Todo[] = []
+  if (f.review !== 'unread' && f.review.pending > 0) {
+    todos.push({ text: `审片${tag}：${f.review.capped ? `${f.review.pending} 条以上` : `${f.review.pending} 条`}等你审`, href: f.review.href })
+  }
+  const card = f.week_card
+  if (card !== 'unread' && card.state === 'open' && cardDue(card, today)) {
+    const when = today === card.approve_on ? '今天该点了' : `${weekday(card.approve_on)} ${mmdd(card.approve_on)} 就该点了，还没点`
+    todos.push({ text: `点周卡${tag}：${weekSpan(card)}的周卡${when}`, href: card.href })
+  }
+  const stale = staleLinks(f.youtube, now)
+  if (stale.length > 0) {
+    todos.push({
+      text: `开着电脑和 Chrome${tag}：${stale.length} 条片私享版传好超过 ${STALE_LINK_HOURS} 小时还没挂上纪录片，多半是电脑没开或 Chrome 没连；开着，下一次本机定时窗口会去挂`,
+      href: null,
+    })
+  }
+  return todos
+}
+
+function reviewLine(f: StewardClientFacts): string {
+  if (f.review === 'unread') return `审片：今天读不到几条等审，不代表没有 → ${reviewHref(f.client_id)}`
+  return f.review.pending > 0 ? `审片：${f.review.pending}${f.review.capped ? ' 条以上' : ' 条'}等你审（见上面）` : '审片：没有片等你审'
+}
+
+function weekCardLine(card: StewardWeekCard | 'unread', today: string): string | null {
+  if (card === 'unread') return '周卡：今天读不到下一张周卡点没点，不代表不用点'
+  if (card.state === 'off') return null
+  if (card.state === 'agreed') return `周卡：${weekSpan(card)}已点同意`
+  if (card.state === 'declined') return `周卡：${weekSpan(card)}选了先不发`
+  if (cardDue(card, today)) return `周卡：${weekSpan(card)}还没点（见上面）`
+  return `周卡：${weekSpan(card)}${weekday(card.approve_on)} ${mmdd(card.approve_on)} 点，今天不用点`
+}
+
+const FILM_GROUPS: Array<{ state: StewardFilmState; label: string; withReason?: boolean }> = [
+  { state: 'stopped', label: '被拦下', withReason: true },
+  { state: 'needs_link', label: '已传私享、等本机定时窗口挂纪录片' },
+  { state: 'ready', label: '已传私享、纪录片挂好，等点公开' },
+  { state: 'uploading', label: '正在传' },
+  { state: 'not_uploaded', label: '还没传（每天早上自动补传，一次最多 4 条）' },
+  { state: 'public', label: '已公开' },
+]
+
+const CARD_MODE_NOTE: Record<string, string> = {
+  scheduled: '⚠️ 周卡现在是「到点自动公开」：你点周卡只放行 Facebook，YouTube 不跟着发，要另外点',
+  off: '⚠️ 周卡现在不管视频：点周卡不会公开视频',
+}
+
+function youtubeLines(y: StewardYouTube | 'unread'): string[] {
+  if (y === 'unread') return ['YouTube：今天读不到周卡上的片在 YouTube 走到哪了，不代表没事']
+  if (y.state === 'no_channel') return []
+  const lines = [`YouTube（周卡上 ${y.films.length} 条${y.truncated ? '，没读全' : ''}）：`]
+  if (!y.connected) lines.push('· YouTube 授权不通（见最后一行自测），私享上传和公开都会停下')
+  for (const g of FILM_GROUPS) {
+    const films = y.films.filter((f) => f.state === g.state)
+    if (films.length === 0) continue
+    if (g.withReason) films.forEach((f) => lines.push(`· ${g.label}：${quote(f.title)}——${f.text}`))
+    else lines.push(`· ${g.label}：${films.length} 条——${films.map((f) => quote(f.title)).join('')}`)
+  }
+  if (y.films.length > 0 && CARD_MODE_NOTE[y.card_mode]) lines.push(CARD_MODE_NOTE[y.card_mode])
+  return lines
+}
+
+function clientSection(f: StewardClientFacts, now: Date, many: boolean): string[] {
+  const today = nzDateKey(now.toISOString())
+  const lines = many ? [`【${f.client_name}】`] : []
+  lines.push(reviewLine(f))
+  const card = weekCardLine(f.week_card, today)
+  if (card) lines.push(card)
+  lines.push(...youtubeLines(f.youtube))
+  lines.push(`自测：${f.selftest_line}`)
+  return lines
+}
+
+function headline(todoCount: number, now: Date): string {
+  const today = nzCalendar(now)
+  const date = `${String(today.month).padStart(2, '0')}-${String(today.day).padStart(2, '0')} ${WEEKDAY_ZH[today.weekday] ?? ''}`
+  return todoCount > 0 ? `社媒总管｜${date}：今天要你做 ${todoCount} 件事` : `社媒总管｜${date}：今天不用你动手`
+}
+
+/** 没有客户开着每周社媒循环时，就推自测那一行。 */
+export function buildStewardMessage(facts: readonly StewardClientFacts[], now: Date, emptyLine: string): string {
+  if (facts.length === 0) return emptyLine
+  const many = facts.length > 1
+  const todos = facts.flatMap((f) => clientTodos(f, now, many ? `（${f.client_name}）` : ''))
+  const lines = [headline(todos.length, now)]
+  todos.forEach((t, i) => lines.push(`${i + 1}. ${t.text}${t.href ? ` → ${t.href}` : ''}`))
+  for (const f of facts) lines.push('', ...clientSection(f, now, many))
+  return capMessage(lines.join('\n'))
+}
+
+export function capMessage(text: string): string {
+  if (text.length <= STEWARD_MESSAGE_MAX) return text
+  const tail = '\n…（太长，后面省略；全文在运行记录里）'
+  return text.slice(0, STEWARD_MESSAGE_MAX - tail.length) + tail
+}

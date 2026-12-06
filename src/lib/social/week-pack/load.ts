@@ -103,6 +103,19 @@ function inWeek(slotAt: string, weekStart: string, weekEnd: string): boolean {
   return day.length > 0 && day >= weekStart && day <= weekEnd
 }
 
+/**
+ * The films on this client's upcoming week card (the same list the card shows), with the week they are for.
+ * Read-only; a failed read is `unread`, never an empty week.
+ */
+export async function loadTargetWeekReels(
+  db: SupabaseClient,
+  clientId: string,
+  now: Date,
+): Promise<{ weekStart: string; weekEnd: string; reels: WeekPackManifest['reels'] }> {
+  const week = targetWeek(now)
+  return { ...week, reels: await loadReels(db, clientId, week.weekStart, week.weekEnd) }
+}
+
 async function loadReels(
   db: SupabaseClient,
   clientId: string,

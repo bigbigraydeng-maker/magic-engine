@@ -82,6 +82,7 @@ export function makeRecordingSupabase(db: FakeDb = {}): RecordingSupabase {
     const filters: Filter[] = []
     const orders: Array<{ col: string; ascending: boolean }> = []
     let limitN: number | null = null
+    let offsetN = 0
     const rows = (): Row[] => (db[table] ??= [])
 
     function run(): Result {
@@ -108,7 +109,7 @@ export function makeRecordingSupabase(db: FakeDb = {}): RecordingSupabase {
           return 0
         })
       }
-      if (limitN !== null) out = out.slice(0, limitN)
+      out = out.slice(offsetN, limitN === null ? undefined : offsetN + limitN)
       return { data: out, error: null }
     }
 
@@ -128,6 +129,7 @@ export function makeRecordingSupabase(db: FakeDb = {}): RecordingSupabase {
       gt(col: string, val: unknown) { filters.push({ op: 'gt', col, val }); return b },
       order(col: string, opts?: { ascending?: boolean }) { orders.push({ col, ascending: opts?.ascending ?? true }); return b },
       limit(n: number) { limitN = n; return b },
+      range(from: number, to: number) { offsetN = from; limitN = to - from + 1; return b },
       maybeSingle() { const r = run(); return Promise.resolve({ data: Array.isArray(r.data) ? r.data[0] ?? null : null, error: r.error }) },
       single() { const r = run(); return Promise.resolve({ data: Array.isArray(r.data) ? r.data[0] ?? null : null, error: r.error }) },
       then(resolve: (r: Result) => unknown, reject?: (e: unknown) => unknown) {
