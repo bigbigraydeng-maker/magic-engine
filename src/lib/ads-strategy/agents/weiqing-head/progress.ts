@@ -3,16 +3,20 @@
  *
  * 🔴 读不到 / 算不出的一律 ok:false + 原因，不写 0。
  * 🔴 合格客人有滞后：第一次跟进不满观察期的单独计「还在观察期」，不算成没成。
+ * 🔴 每个合格客人花了多少：分子只算收表单的组（按每个组自己的结果种类），分母是这些组带来的合格客人；
+ *    开聊、攒播放量、官网点击这类广告带来的人对不上组，它们的钱不进分子（分子分母同口径）。
  */
+import type { ClientAdsFrame, FrameChannel } from '../../frame/client-frame'
 import { computeGoalPace } from '../../goal-pace'
 import { withThinSampleGuard } from '../../portfolio/goal-context'
-import type { QualifiedBlock } from '../../portfolio/qualified-leads'
+import type { QualifiedBlock, QualifiedRow } from '../../portfolio/qualified-leads'
+import type { CoreMetric } from '../../rules/core-metric'
 import type {
   CostPerQualified,
   GoalCard,
   HeadProgress,
-  HistoryReference,
   Measured,
+  MonthSpend,
   QualifiedProgress,
   ResultsProgress,
   SpendProgress,
@@ -36,6 +40,25 @@ export interface SpendFacts {
   byDay: Record<string, number>
 }
 
+/** 按组的每天花费。byAdset[组编号][日期] = 当天花费（账户币种）。 */
+export interface AdsetSpendFacts {
+  from: string
+  to: string
+  byAdset: Record<string, Record<string, number>>
+}
+
+/** 一个组是哪种广告：按它自己的目的地和优化目标判（同成绩单）；判不出 = null（播放量、官网转化等）。 */
+export interface AdsetType {
+  campaignId: string | null
+  resultType: CoreMetric | null
+}
+
+/** 收表单的组：带来的客人身上有组的记号，能数进合格客人。 */
+const FORM_RESULT: CoreMetric = 'lead'
+
+/** ME 读得到花费的那几样：老版 ME 的广告日报只有脸书在写，谷歌、YouTube 还没接进来。 */
+export const READABLE_SPEND_CHANNELS: ReadonlySet<FrameChannel> = new Set<FrameChannel>(['meta'])
+
 export interface ProgressInput {
   today: string
   dataThrough: string
@@ -43,16 +66,19 @@ export interface ProgressInput {
   /** 目标期内（截到数据截止日）的结果数，口径同目标卡页面 */
   resultsActual: Measured<number>
   spend: Measured<SpendFacts>
+  adsetSpend: Measured<AdsetSpendFacts>
+  adsetTypes: Measured<Record<string, AdsetType>>
   currency: Measured<string>
   /** 巡察那一行的合格客人块；巡察读不到时是那句原因 */
   qualified: Measured<QualifiedBlock>
   patrolDate: string | null
   patrolNote: string | null
-  targetCostPerQualified: number | null
-  history: HistoryReference | null
+  frame: Measured<ClientAdsFrame | null>
 }
 
 const fail = <T>(reason: string): Measured<T> => ({ ok: false, reason })
+
+const round2 = (n: number) => Math.round(n * 100) / 100
 
 const mmdd = (iso: string) => iso.slice(5)
 
@@ -145,16 +171,92 @@ export function qualifiedProgress(q: Measured<QualifiedBlock>): Measured<Qualifi
   }
 }
 
+/** 合格客人那块的一行是哪种广告：按组记的看那个组；整个系列分钱的，系列下花过钱的组种类一致才算。 */
+function rowResultType(row: QualifiedRow, types: Record<string, AdsetType>): CoreMetric | null | undefined {
+  if (row.level === 'adset') return types[row.id] ? types[row.id].resultType : undefined
+  const kinds = Object.values(types).filter(t => t.campaignId === row.id).map(t => t.resultType)
+  if (kinds.length === 0) return undefined
+  return kinds.every(k => k === kinds[0]) ? kinds[0] : null
+}
+
 function costPerQualified(input: ProgressInput, q: Measured<QualifiedProgress>): Measured<CostPerQualified> {
-  if (!q.ok) return fail(q.reason)
+  if (!q.ok || !input.qualified.ok) return fail(q.ok ? '合格客人那块没读到' : q.reason)
+  if (!input.adsetSpend.ok) return fail(input.adsetSpend.reason)
+  if (!input.adsetTypes.ok) return fail(input.adsetTypes.reason)
+  if (!input.currency.ok) return fail(input.currency.reason)
+  const { windowStart, windowEnd } = q.value
+  const spendFacts = input.adsetSpend.value
+  if (spendFacts.from > windowStart || spendFacts.to < windowEnd) return fail('合格客人那段日子的花费没读全')
+  const types = input.adsetTypes.value
+  let form = 0
+  let other = 0
+  let unknown = 0
+  for (const [adsetId, byDay] of Object.entries(spendFacts.byAdset)) {
+    const spent = sumSpend({ from: spendFacts.from, to: spendFacts.to, byDay }, windowStart, windowEnd).total
+    if (spent <= 0) continue
+    const kind = types[adsetId]
+    if (!kind) unknown += spent
+    else if (kind.resultType === FORM_RESULT) form += spent
+    else other += spent
+  }
+  let qualified = 0
+  let skipped = 0
+  for (const row of input.qualified.value.rows) {
+    if (rowResultType(row, types) === FORM_RESULT) qualified += row.qualified.total
+    else skipped += row.qualified.total
+  }
+  const spend = round2(form)
+  return {
+    ok: true,
+    value: {
+      // 合格 0 人是量到的数，不是没测成：照实写花了多少、一个都还没换来
+      value: qualified === 0 ? null : Math.round(spend / qualified),
+      spend,
+      qualified,
+      currency: input.currency.value,
+      otherSpend: round2(other),
+      unknownSpend: round2(unknown),
+      skippedQualified: skipped,
+    },
+  }
+}
+
+function daysInMonth(monthStart: string): number {
+  const y = Number(monthStart.slice(0, 4))
+  const m = Number(monthStart.slice(5, 7))
+  return new Date(Date.UTC(y, m, 0)).getUTCDate()
+}
+
+/** 本月框里那几样花了多少。框没定每月上限 = null（消息里不写这一行）。 */
+export function monthSpend(input: ProgressInput): Measured<MonthSpend> | null {
+  if (!input.frame.ok) return fail(input.frame.reason)
+  const frame = input.frame.value
+  if (!frame || !frame.monthlyCap) return null
+  const monthStart = `${input.today.slice(0, 8)}01`
+  if (input.dataThrough < monthStart) return fail('这个月还没有广告数据')
   if (!input.spend.ok) return fail(input.spend.reason)
   if (!input.currency.ok) return fail(input.currency.reason)
-  const { windowStart, windowEnd, qualified } = q.value
-  if (input.spend.value.from > windowStart || input.spend.value.to < windowEnd) return fail('合格客人那段日子的花费没读全')
-  const spend = sumSpend(input.spend.value, windowStart, windowEnd).total
-  // 合格 0 人是量到的数，不是没测成：照实写花了多少、一个都还没换来
-  const value = qualified === 0 ? null : Math.round(spend / qualified)
-  return { ok: true, value: { value, spend, qualified, currency: input.currency.value } }
+  if (input.currency.value.toUpperCase() !== frame.currency) return fail(`框写的是 ${frame.currency}，广告账户是 ${input.currency.value}，不比`)
+  if (input.spend.value.from > monthStart) return fail('这个月的花费没读全')
+  const metaSpent = sumSpend(input.spend.value, monthStart, input.dataThrough).total
+  const channels = frame.monthlyCap.channels
+  const readable = channels.filter(c => READABLE_SPEND_CHANNELS.has(c)).map(channel => ({ channel, spent: channel === 'meta' ? metaSpent : 0 }))
+  const spentReadable = round2(readable.reduce((a, r) => a + r.spent, 0))
+  const elapsed = dayDiff(monthStart, input.dataThrough) + 1
+  return {
+    ok: true,
+    value: {
+      monthStart,
+      through: input.dataThrough,
+      pctTime: Math.round((elapsed / daysInMonth(monthStart)) * 100),
+      cap: frame.monthlyCap.amount,
+      currency: frame.currency,
+      readable,
+      unreadable: channels.filter(c => !READABLE_SPEND_CHANNELS.has(c)),
+      spentReadable,
+      remaining: round2(frame.monthlyCap.amount - spentReadable),
+    },
+  }
 }
 
 export function buildProgress(input: ProgressInput): HeadProgress {
@@ -165,8 +267,8 @@ export function buildProgress(input: ProgressInput): HeadProgress {
     goal: input.goal,
     qualified: q,
     costPerQualified: costPerQualified(input, q),
-    targetCostPerQualified: input.targetCostPerQualified,
-    history: input.history,
+    frame: input.frame,
+    month: monthSpend(input),
     patrolDate: input.patrolDate,
     patrolNote: input.patrolNote,
   }

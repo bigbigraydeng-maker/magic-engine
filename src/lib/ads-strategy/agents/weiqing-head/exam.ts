@@ -18,7 +18,7 @@ import type { HeadReceipt, Measured } from './types'
 
 export const ADS_WEIQING_HEAD_EXAM_JOB = 'ads-weiqing-head-exam'
 export const EXAM_NO_MODEL_REASON = '考试固定走规则排序（可复现、不花钱、不出网）'
-const EXAM_SKIPS = '考试只考排先后，不看目标卡和花费'
+const EXAM_SKIPS = '考试只考排先后，不看目标卡、框和花费'
 
 export interface HeadExamInput {
   clientId: string
@@ -47,6 +47,9 @@ export function examFacts(input: HeadExamInput, now: Date): HeadFacts {
     goal: skip(),
     resultsActual: skip(),
     spend: skip(),
+    adsetSpend: skip(),
+    adsetTypes: skip(),
+    frame: skip(),
     currency: skip(),
     // 假题评估日就当「昨天」：考试考的是拼候选和排先后，不考日期新不新
     patrol: patrolFromRow({ date: input.evalDate, data_completeness: 'complete', payload: { problems: [...input.diagnoses], opportunities: [] } }, input.evalDate),
@@ -68,7 +71,7 @@ export async function runHeadExam(input: HeadExamInput, recorder: HeadExamRecord
   let draft: Awaited<ReturnType<typeof decideFromFacts>>
   try {
     draft = await decideFromFacts({
-      cfg: { clientId: input.clientId, label: input.label, targetCostPerQualified: null, history: null },
+      cfg: { clientId: input.clientId, label: input.label },
       facts: examFacts(input, now),
       caller: null,
       noModelReason: EXAM_NO_MODEL_REASON,

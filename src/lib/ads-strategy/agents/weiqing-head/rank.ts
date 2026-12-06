@@ -44,6 +44,23 @@ function progressLines(p: HeadProgress): string[] {
   else lines.push(`结果：没测成（${p.results.reason}）`)
   if (p.spend.ok) lines.push(`花钱：已花 ${p.spend.value.toDate} ${p.spend.value.currency}，这笔钱 ${p.spend.value.budget ?? '没写'}，时间过去 ${p.spend.value.pctTime}%`)
   if (p.qualified.ok) lines.push(`合格客人（${p.qualified.value.windowStart}~${p.qualified.value.windowEnd}）：广告带来 ${p.qualified.value.adLeads} 人，合格 ${p.qualified.value.qualified}，观察期 ${p.qualified.value.observing}，没人跟进 ${p.qualified.value.noFollowup}`)
+  lines.push(...frameLines(p))
+  return lines
+}
+
+/** 框（客户配置里的上限）和眼下离它多远；没配就照实说没定。 */
+function frameLines(p: HeadProgress): string[] {
+  if (!p.frame.ok) return [`框：读不到（${p.frame.reason}）`]
+  const frame = p.frame.value
+  const c = p.costPerQualified
+  const perQualified = frame?.maxCostPerQualified ? `上限 ${frame.maxCostPerQualified.amount} ${frame.currency}` : '上限还没定'
+  const now = c.ok ? (c.value.value === null ? `收表单的广告花了 ${c.value.spend}，合格 0 人` : `约 ${c.value.value} ${c.value.currency}（只算收表单的广告）`) : `没测成（${c.reason}）`
+  const lines = [`每个合格客人花了：${now}；${perQualified}`]
+  if (p.month?.ok) {
+    const m = p.month.value
+    const missing = m.unreadable.length > 0 ? `；${m.unreadable.length} 样读不到花费，实际剩得更少` : ''
+    lines.push(`本月：读得到的花了 ${m.spentReadable} ${m.currency}，每月上限 ${m.cap}，还剩 ${m.remaining}，本月过去 ${m.pctTime}%${missing}`)
+  }
   return lines
 }
 

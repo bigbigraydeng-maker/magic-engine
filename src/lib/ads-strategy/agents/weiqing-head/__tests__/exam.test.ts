@@ -19,10 +19,11 @@ function recorder(): HeadExamRecorder & { finished: Array<{ id: string; opts: Cr
 }
 
 describe('主脑考试入口', () => {
-  it('把假题诊断装成「巡察那一行能用」，目标卡和花费写「考试不看」', () => {
+  it('把假题诊断装成「巡察那一行能用」，目标卡、框和花费写「考试不看」', () => {
     const f = examFacts(input, NOW)
     expect([f.today, f.dataThrough, f.patrol.usable, f.patrol.date]).toEqual(['2026-12-15', '2026-12-14', true, '2026-12-14'])
-    expect(f.goal).toEqual({ ok: false, reason: '考试只考排先后，不看目标卡和花费' })
+    expect(f.goal).toEqual({ ok: false, reason: '考试只考排先后，不看目标卡、框和花费' })
+    expect(f.frame).toEqual({ ok: false, reason: '考试只考排先后，不看目标卡、框和花费' })
     expect(f.patrol.problems).toHaveLength(2)
   })
 

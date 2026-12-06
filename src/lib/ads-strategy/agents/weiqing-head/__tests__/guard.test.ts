@@ -51,14 +51,18 @@ describe('① 共享代码不点名任何客户', () => {
     expect(shared.filter(f => words.some(w => w.test(readFileSync(f, 'utf8')))).map(rel)).toEqual([])
   })
 
-  it('客户配置里每一家都写了称呼，目标成本没定就是 null（主脑不许自己定）', async () => {
+  it('客户名单里每一家只有编号和称呼——钱数（框）在库里的客户配置，不进代码', async () => {
     const { WEIQING_HEAD_CLIENTS } = await import('../client-config')
     expect(WEIQING_HEAD_CLIENTS.length).toBeGreaterThan(0)
     for (const c of WEIQING_HEAD_CLIENTS) {
+      expect(Object.keys(c).sort()).toEqual(['clientId', 'label'])
       expect(c.label.length).toBeGreaterThan(0)
-      expect(c.targetCostPerQualified === null || c.targetCostPerQualified > 0).toBe(true)
-      if (c.history) expect(c.history.source.length).toBeGreaterThan(0)
     }
+  })
+
+  it('客户名单文件里没有任何金额（三位以上的数）', () => {
+    const text = readFileSync(path.join(HEAD_DIR, 'client-config.ts'), 'utf8').replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '')
+    expect(text.match(/\b\d{3,}\b/g) ?? []).toEqual([])
   })
 })
 
