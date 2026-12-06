@@ -1,7 +1,9 @@
 /**
  * 社媒线六站自测 · 一轮怎么跑（编排，依赖全部注入，测试用假的）。
  *
- * 开记录 → 【读开着每周社媒循环的客户 → 每个客户读事实、判六站、体检四平台】→ 推一行 → 写回执。
+ * 开记录 → 【读开着每周社媒循环的客户 → 每个客户读事实、判六站、体检四平台】
+ *   → 【社媒总管：每个客户读等审条数、下一张周卡、周卡上的片在 YouTube 走到哪】→ 推一条 → 写回执。
+ * 社媒这条线每天只推 PM 这一条：自测那一行并在总管消息最后（src/lib/social-steward/message.ts）。
  *
  * 🔴 只读：整轮只 select ME 自己的库，不调任何平台接口，不发布，不给客户发东西，不往业务表写东西。
  *    唯一的写是运行记录（cron_run_logs）自己那一行。
@@ -14,6 +16,8 @@
 
 import { cronRunIdFromInngestRun, type CronRunFinishOpts } from '@/lib/cron/run-logger'
 import { deliveryFix, deliveryPassed } from '@/lib/ads-line-selftest/line'
+import { buildStewardMessage } from '@/lib/social-steward/message'
+import type { StewardClientFacts, StewardInput } from '@/lib/social-steward/types'
 import type { LineFacts } from './facts'
 import { buildSocialLine, clientLine } from './line'
 import { checkPlatforms } from './platforms'
@@ -27,8 +31,10 @@ export interface SocialSelftestDeps {
   listClients(): Promise<string[]>
   /** 一个客户的全部事实；读不到就抛 */
   loadFacts(clientId: string, now: Date): Promise<LineFacts>
-  /** 把那一行推给 ME 自己人；返回现成 Telegram 发送的状态值 */
+  /** 把那一条推给 ME 自己人；返回现成 Telegram 发送的状态值 */
   sendLine(text: string): Promise<Exclude<DeliveryStatus, 'dry_run'>>
+  /** 社媒总管：一个客户今天早上要说的事实；读不到的块是 'unread'，不抛。没配就只推自测那一行。 */
+  loadSteward?(input: StewardInput, now: Date): Promise<StewardClientFacts>
   now(): Date
 }
 
@@ -67,13 +73,44 @@ async function examRound(deps: SocialSelftestDeps, roundStartedAt: string): Prom
   return exams
 }
 
-async function deliverStep(deps: SocialSelftestDeps, exams: ClientExam[], dryRun: boolean): Promise<{ lineSent: string | null; delivery: DeliveryStatus }> {
+/** 社媒自测里 YouTube 那个词是「通」= 授权有效（总管不再读一次连接表）。 */
+function stewardInput(exam: ClientExam): StewardInput {
+  return {
+    client_id: exam.client_id,
+    client_name: exam.client_name,
+    selftest_line: exam.line,
+    youtube_connected: exam.platforms.find(p => p.platform === 'youtube')?.word === '通',
+  }
+}
+
+/** 读不到也不拖垮自测：这个客户的总管事实整块记「读不到」，自测那一行照推。 */
+function unreadSteward(input: StewardInput): StewardClientFacts {
+  return { client_id: input.client_id, client_name: input.client_name, review: 'unread', week_card: 'unread', youtube: 'unread', selftest_line: input.selftest_line }
+}
+
+async function stewardRound(deps: SocialSelftestDeps, exams: ClientExam[], roundStartedAt: string): Promise<StewardClientFacts[] | null> {
+  const load = deps.loadSteward
+  if (!load) return null
+  const now = new Date(roundStartedAt)
+  const out: StewardClientFacts[] = []
+  for (const exam of exams) {
+    const input = stewardInput(exam)
+    out.push(await load(input, now).catch(() => unreadSteward(input)))
+  }
+  return out
+}
+
+/** 推给 PM 的那一条：有总管就是总管消息（自测那一行并在最后），没有就是自测那一行。 */
+export function messageFor(exams: ClientExam[], steward: StewardClientFacts[] | null, roundStartedAt: string): string {
+  return steward ? buildStewardMessage(steward, new Date(roundStartedAt), buildSocialLine(exams)) : buildSocialLine(exams)
+}
+
+async function deliverStep(deps: SocialSelftestDeps, message: string, dryRun: boolean): Promise<{ lineSent: string | null; delivery: DeliveryStatus }> {
   if (dryRun) return { lineSent: null, delivery: 'dry_run' }
-  const lineSent = buildSocialLine(exams)
   try {
-    return { lineSent, delivery: await deps.sendLine(lineSent) }
+    return { lineSent: message, delivery: await deps.sendLine(message) }
   } catch {
-    return { lineSent, delivery: 'send_failed' }
+    return { lineSent: message, delivery: 'send_failed' }
   }
 }
 
@@ -104,7 +141,9 @@ export async function runSocialSelftestRound(step: StepTools, deps: SocialSelfte
     return { runLogId, startedAtMs: now.getTime(), roundStartedAt: now.toISOString() }
   })
   const exams = await step.run('exam-round', () => examRound(deps, started.roundStartedAt))
-  const sent = await step.run('deliver-line', () => deliverStep(deps, exams, request.dryRun))
+  const steward = await step.run('steward-round', () => stewardRound(deps, exams, started.roundStartedAt))
+  const message = messageFor(exams, steward, started.roundStartedAt)
+  const sent = await step.run('deliver-line', () => deliverStep(deps, message, request.dryRun))
 
   const receipt: SocialSelftestReceipt = {
     request_id: started.runLogId,
@@ -114,6 +153,8 @@ export async function runSocialSelftestRound(step: StepTools, deps: SocialSelfte
     client_source: 'weekly_loop_enabled',
     clients: exams,
     line: buildSocialLine(exams, request.dryRun),
+    steward,
+    message,
     line_sent: sent.lineSent,
     delivery: sent.delivery,
     delivery_fix: deliveryFix(sent.delivery),

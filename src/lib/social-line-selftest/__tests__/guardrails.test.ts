@@ -4,7 +4,7 @@
  * 护栏 1：只读。整轮唯一的写是运行记录（cron_run_logs）自己那一行；业务表一行不写、不改、不删。
  * 护栏 2：不调任何平台接口，网络只许去 Telegram，而且只发给 ME 自己人的对话编号。
  * 护栏 3：授权内容一个字都不进回执、运行记录、Telegram（连接表只走设置页那个窄读取，只选非密钥列）。
- * 护栏 4：共享代码里没有客户名、客户编号、写库语句、网络调用（逐个文件扫源码）。
+ * 护栏 4：共享代码里没有客户名、客户编号、写库语句、网络调用（逐个文件扫源码，含社媒总管 src/lib/social-steward/）。
  */
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -85,8 +85,12 @@ describe('整轮真跑（只有数据库和网络是假的）', () => {
     expect(url).toMatch(/^https:\/\/api\.telegram\.org\/bot[^/]+\/sendMessage$/)
     const body = JSON.parse(init.body) as { chat_id: string; text: string }
     expect(body.chat_id).toBe('42')
-    expect(body.text).toBe(receipt.line)
+    // 社媒这条线每天只推这一条：总管消息，自测那一行并在最后
+    expect(body.text).toBe(receipt.message)
+    expect(receipt.line_sent).toBe(receipt.message)
     expect(receipt.line).toBe('社媒自测：6 站通了 3 站，断在第 4 站「发布」；Facebook 授权快到期、Instagram 没连、YouTube 没连、TikTok 没连')
+    expect(body.text).toMatch(/^社媒总管｜\d{2}-\d{2} 周./)
+    expect(body.text.split('\n').at(-1)).toBe('自测：6 站通了 3 站，断在第 4 站「发布」；Facebook 授权快到期、Instagram 没连、YouTube 没连、TikTok 没连')
 
     const log = state.fake!.db.cron_run_logs.find(r => r.job_name === SOCIAL_LINE_SELFTEST_JOB && r.status === 'completed')
     expect(log?.status).toBe('completed')
@@ -101,6 +105,19 @@ describe('整轮真跑（只有数据库和网络是假的）', () => {
     expect(connReads).toHaveLength(1)
     expect(connReads[0].columns).not.toBe('*')
     expect(connReads[0].columns).not.toMatch(/_enc|error_message/)
+  })
+
+  it('🔴 总管读周卡、YouTube 回执这些块时也只读：周卡总闸开、绑了频道，唯一的写仍是运行记录，网络仍只去 Telegram 一次', async () => {
+    vi.stubEnv('WEEKLY_PACK_APPROVAL_ENABLED', 'true')
+    state.fake!.db.clients[0].youtube_channel_id = 'UCabcdefghijklmnopqrstuv'
+    const receipt = await runSocialSelftestRound(passThrough, createSocialSelftestDeps(), 'inngest-run-4', { trigger: 'cron', dryRun: false })
+    const writes = state.fake!.ops.filter(o => o.op !== 'select')
+    expect(new Set(writes.map(o => o.table))).toEqual(new Set(['cron_run_logs']))
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(state.fake!.ops.filter(o => o.table === 'platform_oauth_connections')).toHaveLength(1)
+    expect(state.fake!.ops.some(o => o.table === 'action_runs')).toBe(true)
+    expect(state.fake!.ops.some(o => o.table === 'youtube_publish_receipts')).toBe(true)
+    expect(receipt.steward?.[0]).toMatchObject({ client_id: A, review: { pending: 0 }, week_card: { state: 'open' }, youtube: { state: 'on' } })
   })
 
   it('名单没填 → 不发任何网络请求，运行记录记失败、写明没推出去', async () => {
@@ -140,8 +157,11 @@ describe('失败收口真跑（真 onFailure、真运行记录代码、真 Teleg
 
 describe('🔴 源码护栏：共享代码里没有写库、网络调用、授权字段、客户名和客户编号', () => {
   const dir = join(__dirname, '..')
+  const stewardDir = join(__dirname, '../../social-steward')
   const files = [
     ...readdirSync(dir).filter(f => f.endsWith('.ts')).map(f => join(dir, f)),
+    // 社媒总管跟自测在同一轮里跑、推同一条，护栏一样
+    ...readdirSync(stewardDir).filter(f => f.endsWith('.ts')).map(f => join(stewardDir, f)),
     join(__dirname, '../../inngest/functions/social-line-selftest.ts'),
   ]
 

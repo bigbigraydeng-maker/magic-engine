@@ -439,6 +439,11 @@ const CRON_REGISTRY_ENTRIES = [
   // 只读、不发布、不调平台接口、不外发给客户、不花钱。🔴 schedule 唯一定义在 src/lib/inngest/functions/social-line-selftest.ts 的 SOCIAL_LINE_SELFTEST_CRON。
   // 部署后正式环境启动时自动登记到 Inngest（src/lib/inngest/sync-on-boot.ts）；登记失败 Render 日志有 inngest boot sync failed。
   { service: 'inngest:cloud-social-line-selftest', jobName: 'social-line-selftest', schedule: '25 7 * * *', logsRuns: true, scheduler: 'inngest', addedAt: '2026-12-06' },
+  // YouTube 自动补传私享版：每天新西兰 06:50，把下一张周卡上还没有 YouTube 私享版的片排进私享上传（每次最多 4 条）；
+  // 上传前照旧过固定检查和纪录片匹配，只传私享，不公开、不发帖、不外发。回执写这一行 job 名。YOUTUBE_AUTO_STAGE=off 关掉也写一行 disabled 回执。
+  // 🔴 schedule 唯一定义在 src/lib/inngest/functions/youtube-auto-stage.ts 的 YOUTUBE_AUTO_STAGE_CRON。
+  // 部署后正式环境启动时自动登记到 Inngest（src/lib/inngest/sync-on-boot.ts）；登记失败 Render 日志有 inngest boot sync failed。
+  { service: 'inngest:cloud-youtube-auto-stage', jobName: 'youtube-auto-stage', schedule: '50 6 * * *', logsRuns: true, scheduler: 'inngest', addedAt: '2026-12-07' },
   // Reel 按日公开：每 30 分钟醒一次（新西兰时间），到了客户发布时点（默认 18:00）才把当天已在周卡上授权的 Reel 走转公开；
   // 总开关 WEEKLY_PACK_REEL_SCHEDULED_PUBLIC 关着也写一行 disabled 回执，所以每次醒来都有一行。
   // 🔴 schedule 不许手抄：唯一定义在 src/lib/inngest/functions/cloud-reel-scheduled-go-public.ts 的 REEL_SCHEDULED_CRON。
