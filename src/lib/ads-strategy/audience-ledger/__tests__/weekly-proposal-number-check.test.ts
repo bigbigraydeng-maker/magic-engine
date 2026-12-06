@@ -140,7 +140,7 @@ describe('中文数字能读出来、但台账里没有这个数，照样丢掉'
   it.each([
     ['audience', '约两千五百人', 'numbers_audience'],
     ['why', '建好二十八天', 'numbers_why'],
-    ['test', '跑二十天看看', 'numbers_test'],
+    ['test', '分二十批投', 'numbers_test'],
   ])('%s 里写了台账没有的数：%s', (field, text, reason) => {
     const r = one({ [field]: text })
     expect(r.dropped).toBe(1)

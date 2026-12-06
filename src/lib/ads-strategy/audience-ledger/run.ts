@@ -42,7 +42,7 @@ import {
   type WeeklyContext,
   type WeeklyUnitInput,
 } from './weekly-proposal'
-import { askModelForProposals, type AskModel, type ModelAnswer } from './weekly-proposal-model'
+import { askModelForProposals, type AskModel, type ModelAnswer, type ModelAttempt } from './weekly-proposal-model'
 
 export interface WeeklyRunDeps {
   askModel: AskModel
@@ -63,8 +63,16 @@ export interface WeeklyClientReceipt {
   proposals_dropped: number
   /** 每条被丢的提议一个原因代号（只记代号，不记内容）；没有就是空数组 */
   proposals_drop_reasons?: DropReason[]
-  /** 模型原话：只有演练才存，真推时一律 null（跟消息原文同一个规矩） */
+  /** 模型原话（用上的那次）：只有演练才存，真推时一律 null（跟消息原文同一个规矩） */
   model_raw?: string | null
+  /** 有没有带着原因重问模型 */
+  model_retried?: boolean
+  /** 每次问模型的状态、条数、原因代号（不含原话）；没问过模型为空数组 */
+  model_attempts?: ModelAttempt[]
+  /** 用的是第几次的回答（从 1 数）；没问过为 null */
+  model_chosen_attempt?: number | null
+  /** 每次的原话：只有演练才存，真推时一律 null */
+  model_raw_attempts?: (string | null)[] | null
   delivery: EarlyWarningTelegramStatus | 'dry_run' | 'not_sent'
   dry_run: boolean
   message_chars: number
@@ -122,6 +130,7 @@ export function failedClientReceipt(clientId: string, dryRun: boolean, error: st
   return {
     client_id: clientId, ok: false, error, as_of: null, breakpoints: [], model_status: 'skipped', model_error: null,
     model_cost_usd: 0, proposals_kept: 0, proposals_dropped: 0, proposals_drop_reasons: [], model_raw: null,
+    model_retried: false, model_attempts: [], model_chosen_attempt: null, model_raw_attempts: null,
     delivery: 'not_sent', dry_run: dryRun, message_chars: 0,
     weekly_error: null, prepare_ms: prepareMs,
   }
@@ -269,6 +278,10 @@ export async function finishWeekly(
     proposals_kept: proposals.kept.length, proposals_dropped: proposals.dropped,
     proposals_drop_reasons: proposals.dropReasons ?? [],
     model_raw: opts.dryRun && answer.text !== null ? answer.text.slice(0, 4000) : null,
+    model_retried: (answer.attempts?.length ?? 0) > 1,
+    model_attempts: answer.attempts ?? [],
+    model_chosen_attempt: answer.chosenAttempt ?? null,
+    model_raw_attempts: opts.dryRun ? (answer.rawAttempts ?? []).map(t => (t === null ? null : t.slice(0, 4000))) : null,
     delivery, dry_run: opts.dryRun,
     message_chars: message.length, weekly_error: p.weeklyError, prepare_ms: p.prepareMs,
   }
