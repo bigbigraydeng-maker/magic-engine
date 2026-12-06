@@ -25,6 +25,15 @@ const RULES: Array<{ hero: string; patterns: RegExp }> = [
   { hero: 'shanghai-disneyland', patterns: /disney|迪士尼/i },
   // 亲子主题乐园：北京环球影城 / 泛指主题乐园仍用迪士尼+环球拼图（客户 2026-11-11 要求的亲子封面）
   { hero: 'family-theme-parks', patterns: /disney|迪士尼|universal (studios|beijing|resort)|环球影城|theme park|主题乐园/i },
+  // —— 台湾（客人单子常用繁体，繁简都要认）。「故宫」只认带台北/台湾限定的写法，避免抢北京故宫 ——
+  { hero: 'yehliu',               patterns: /yeh ?liu|野柳/i },
+  { hero: 'shifen-waterfall',     patterns: /shifen|十分(瀑布|老街)/i },
+  { hero: 'jiufen',               patterns: /jiufen|chiufen|九份/i },
+  { hero: 'taipei-palace-museum', patterns: /national palace museum|(台北|臺北|台湾|台灣|臺灣)故[宫宮]/i },
+  { hero: 'longshan-temple',      patterns: /l(o|u)ngshan temple|[龙龍]山寺/i },
+  { hero: 'anping-fort',          patterns: /anping|fort zeelandia|安平(古堡|[树樹]屋|老街)/i },
+  { hero: 'sun-moon-lake',        patterns: /sun[ -]moon lake|日月潭/i },
+  { hero: 'taipei-101',           patterns: /taipei 101|(台北|臺北) ?101/i },
   { hero: 'temple-of-heaven',   patterns: /temple of heaven|天坛/i },
   { hero: 'tiananmen-square',   patterns: /tian'?anmen|天安门/i },
   { hero: 'olympic-green',      patterns: /water cube|bird'?s nest|olympic|aquatics cent|national stadium|水立方|鸟巢|奥林匹克/i },
@@ -49,6 +58,8 @@ const RULES: Array<{ hero: string; patterns: RegExp }> = [
   { hero: 'yangtze-gorges-detail', patterns: /qutang gorge|wu gorge|xiling gorge|瞿塘峡|巫峡|西陵峡/i },
   { hero: 'yangtze-gorges',     patterns: /three gorges|yangtze|yichang|长江|三峡|宜昌/i },
   // —— 城市级（兜底）——
+  { hero: 'anping-fort',    patterns: /tainan|台南|臺南/i },
+  { hero: 'taipei-101',     patterns: /taipei|taiwan|台北|臺北|台湾|台灣|臺灣/i },
   { hero: 'zhangjiajie',    patterns: /zhangjiajie|tianmen|张家界|天门/i },
   { hero: 'guilin',         patterns: /guilin|桂林/i },
   { hero: 'yangshuo',       patterns: /yangshuo|阳朔/i },
@@ -161,4 +172,12 @@ export const HERO_CHOICES: Array<{ name: string; label: string }> = [
   { name: 'oriental-pearl-tower', label: '上海 · 东方明珠' },
   { name: 'pingyao',        label: '平遥 · 古城楼' },
   { name: 'yangtze-gorges-detail', label: '长江 · 三峡峡口' },
+  { name: 'taipei-101', label: '台湾 · 台北 101' },
+  { name: 'taipei-palace-museum', label: '台湾 · 台北故宫博物院' },
+  { name: 'longshan-temple', label: '台湾 · 龙山寺' },
+  { name: 'yehliu', label: '台湾 · 野柳女王头' },
+  { name: 'shifen-waterfall', label: '台湾 · 十分瀑布' },
+  { name: 'jiufen', label: '台湾 · 九份老街夜景' },
+  { name: 'anping-fort', label: '台湾 · 台南安平古堡' },
+  { name: 'sun-moon-lake', label: '台湾 · 日月潭' },
 ]
