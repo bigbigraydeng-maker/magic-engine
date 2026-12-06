@@ -52,10 +52,10 @@ describe('musicGain', () => {
     }
   })
 
-  test('every template component multiplies the Audio volume by musicGain', () => {
+  test('every template component multiplies the soundtrack volume by musicGain', () => {
     for (const f of ['ListReel', 'PostcardReel', 'DataCardReel', 'AtmosphereReel', 'MontageReel']) {
       const src = readFileSync(new URL(`../src/${f}.tsx`, import.meta.url), 'utf8')
-      assert.match(src, /<Audio[^>]*volume=\{[^}]*\(props\.musicGain \?\? 1\)[^}]*\}/, `${f} must apply musicGain inside the Audio volume prop`)
+      assert.match(src, /<TemplateAudio[^>]*volume=\{[^}]*\(props\.musicGain \?\? 1\)[^}]*\}/, `${f} must apply musicGain inside the soundtrack volume prop`)
     }
   })
 })

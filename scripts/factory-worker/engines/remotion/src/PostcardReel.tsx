@@ -1,5 +1,5 @@
 import React from 'react'
-import { AbsoluteFill, Audio, interpolate, Sequence, staticFile, useCurrentFrame } from 'remotion'
+import { AbsoluteFill, interpolate, Sequence, staticFile, useCurrentFrame } from 'remotion'
 import { BrandEndCard } from './BrandEndCard'
 import { Footage, Logo } from './components'
 import {
@@ -20,6 +20,7 @@ import { FPS } from './timing'
 import { fontFamily } from './theme'
 import { templateProps } from './aspect'
 import { useStage } from './stage'
+import { TemplateAudio } from './templateAudio'
 
 const LegacyHookText: React.FC<{ lines: string[] }> = ({ lines }) => {
   const stage = useStage()
@@ -143,7 +144,7 @@ export const PostcardReel: React.FC<Record<string, unknown>> = (rawProps) => {
           <BrandEndCard card={plan.endCard} brandColor={brandColorOf(props)} solid />
         </Sequence>
       ) : null}
-      {props.musicFile !== null ? <Audio src={staticFile(props.musicFile)} volume={vol * 0.9 * (props.musicGain ?? 1)} startFrom={Math.round((props.musicStartSec ?? 0) * FPS)} /> : null}
+      {props.musicFile !== null ? <TemplateAudio src={staticFile(props.musicFile)} volume={vol * 0.9 * (props.musicGain ?? 1)} startFrom={Math.round((props.musicStartSec ?? 0) * FPS)} /> : null}
     </AbsoluteFill>
   )
 }

@@ -1,5 +1,5 @@
 import React from 'react'
-import { AbsoluteFill, Audio, interpolate, Sequence, spring, staticFile, useCurrentFrame, useVideoConfig } from 'remotion'
+import { AbsoluteFill, interpolate, Sequence, spring, staticFile, useCurrentFrame, useVideoConfig } from 'remotion'
 import { CutFlash, Footage, Logo, Reveal } from './components'
 import { FrameOverlay } from './FrameOverlay'
 import { templateProps } from './aspect'
@@ -10,6 +10,7 @@ import { parseListReelProps, type ListReelProps } from './schema'
 import { useStage } from './stage'
 import { computeTimingFromProps, FPS } from './timing'
 import { fontFamily } from './theme'
+import { TemplateAudio } from './templateAudio'
 
 const Hook: React.FC<{ props: ListReelProps; shared: ResolvedHook | null }> = ({ props, shared }) => {
   const frame = useCurrentFrame()
@@ -91,7 +92,7 @@ export const ListReel: React.FC<Record<string, unknown>> = (rawProps) => {
       </Sequence>
       {logoUntil > timing.logoFrom ? <Sequence from={timing.logoFrom} durationInFrames={logoUntil - timing.logoFrom}><Logo file={props.logoFile} /></Sequence> : null}
       <FrameOverlay totalFrames={timing.totalFrames} hook={null} endCard={plan.endCard} brandColor={brandColorOf(props)} />
-      {props.musicFile !== null ? <Audio src={staticFile(props.musicFile)} volume={vol * 0.9 * (props.musicGain ?? 1)} startFrom={Math.round((props.musicStartSec ?? 0) * FPS)} /> : null}
+      {props.musicFile !== null ? <TemplateAudio src={staticFile(props.musicFile)} volume={vol * 0.9 * (props.musicGain ?? 1)} startFrom={Math.round((props.musicStartSec ?? 0) * FPS)} /> : null}
     </AbsoluteFill>
   )
 }

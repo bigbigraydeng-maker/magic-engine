@@ -264,3 +264,11 @@ describe('pool entry', () => {
     expect(blocked.ok).toBe(false)
   })
 })
+
+describe('opener card wording', () => {
+  it('is collected as an unsourced claim, so it cannot pass dual review on its own', () => {
+    const claims = collectFactClaims({ remotion: { template: 'datacard', props: {}, opener: { lines: ['FROM $1,999'] } } })
+    expect(claims).toEqual([{ text: 'FROM $1,999', sourceUrl: '', sourceQuote: '' }])
+    expect(decideAssetDualReview(input({ claims, pages: {} })).passed).toBe(false)
+  })
+})
