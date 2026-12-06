@@ -3,6 +3,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { loadSocialFactSource } from '@/lib/social/weekly-loop/fact-aliases'
 import { supabaseAdmin } from '@/lib/supabase'
+import { createPromoteYouTube } from '@/lib/youtube-publish/go-public-trigger'
 import { resolveTarget, scanPublishCaption } from '../publish-worker'
 import { createPromoteBooks } from './books-port'
 import { createPromoteMeta } from './meta-port'
@@ -21,5 +22,6 @@ export function createProductionPromoteDeps(): PromoteDeps {
     uuid: () => randomUUID(),
     randomToken: () => randomBytes(24).toString('base64url'),
     alert: (message) => console.error(`[reel-promote] ${message}`),
+    youtube: createPromoteYouTube(),
   }
 }

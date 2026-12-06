@@ -1,12 +1,18 @@
 /**
- * Orchestration for the two YouTube workflow stages. Pure of I/O: every
- * dependency is injected so the stages are testable and the Inngest functions
- * stay thin. Both stages are fail-closed and always leave a receipt.
+ * Orchestration for the YouTube workflow stages. Pure of I/O: every dependency is injected so the
+ * stages are testable and the Inngest functions stay thin. Every stage is fail-closed and always
+ * leaves a receipt.
  *
- * Stage 1 (staging): approved factory work order -> private upload -> read-back.
- * Stage 2 (public step): one-time grant consumed -> publishStagedVideo, which is
- * hard-wired to dry_run here. There is intentionally no path from an event to
- * `execute`; enabling it needs a separate, reviewed change (see scope gap).
+ * Stage 1 (staging, at review approval or from the admin tool): reviewed factory work order -> the checks a
+ *   film must pass before any copy exists (four fixed gates + a matching documentary episode) -> credentials
+ *   renewed and channel verified -> private upload -> read-back. Then a person links the documentary in
+ *   YouTube Studio and records it through ME (long-video-link.ts).
+ * Stage 2 (public step): one-time grant consumed -> seven gates computed with evidence ->
+ *   publishStagedVideo. The mode comes from the CALLER, never from event data:
+ *   - `youtube.public.authorized` (admin tool, authorize-public route) stays dry_run;
+ *   - `youtube.go_public.requested` (a person confirmed going public for this film) runs execute,
+ *     which still writes nothing unless the grant, all seven gates and the channel check pass,
+ *     and reports `published` only after YouTube reads back public. A click never uploads.
  */
 
 import { randomUUID } from 'node:crypto'
@@ -16,12 +22,14 @@ import {
   readBackVideo,
   uploadStagingVideo,
 } from './client'
-import { publishStagedVideo, type PublishReceipt } from './publish'
-import type { ApprovedWorkOrder, ReceiptRow } from './store'
-import type { GateResult } from './gates'
+import { AUTHORIZATION_TTL_MS, publishStagedVideo, type PublishReceipt } from './publish'
+import type { ApprovedWorkOrder, ReceiptRow, StagedVideo, StagingOutcome } from './store'
+import type { GateWithNote } from './gate-evidence'
+import type { StagingChecks } from './gates-loader'
 
 export const YOUTUBE_STAGING_REQUESTED_EVENT = 'youtube.staging.requested' as const
 export const YOUTUBE_PUBLIC_AUTHORIZED_EVENT = 'youtube.public.authorized' as const
+export const YOUTUBE_GO_PUBLIC_REQUESTED_EVENT = 'youtube.go_public.requested' as const
 
 export interface StagingEventData {
   requestId: string
@@ -33,18 +41,41 @@ export interface StagingEventData {
 export interface PublicAuthorizedEventData {
   clientId: string
   nonce: string
+  /** Labels every receipt of this public step with the film; set by the go-public path (click already verified). */
+  workOrderId?: string
 }
+
+/** A person confirmed going public for this film. `nonce` is that click's request id (uuid). */
+export interface GoPublicEventData {
+  clientId: string
+  nonce: string
+  workOrderId: string
+  clickedBy: string
+  /** ISO time of the click; the one-time grant is dated from it. */
+  clickedAt: string
+}
+
+export type PublicStepMode = 'dry_run' | 'execute'
 
 export interface StagingDeps {
   getChannelId: (clientId: string) => Promise<string | null>
   getWorkOrder: (clientId: string, id: string) => Promise<ApprovedWorkOrder | null>
   getContentPost: (clientId: string, id: string) => Promise<ApprovedWorkOrder | null>
   alreadyStaged: (clientId: string, source: { workOrderId: string } | { contentPostId: string }) => Promise<boolean>
+  /**
+   * Work-order films only, before anything is uploaded: the fixed gates and the documentary match. A film that
+   * fails them could never go public, so it gets a `blocked` receipt and no private copy.
+   */
+  stagingChecks: (clientId: string, workOrderId: string, title: string) => Promise<StagingChecks>
   getToken: (clientId: string) => Promise<string>
   fetchVideo: (url: string) => Promise<Blob>
   saveReceipt: (r: ReceiptRow) => Promise<void>
   fetchImpl?: typeof fetch
 }
+
+const notPassing = (gates: GateWithNote[]) => gates
+  .filter((g) => g.status !== 'pass' || !g.evidence?.trim())
+  .map((g) => ({ id: g.id, reason: g.status === 'pass' ? 'pass without evidence' : g.status }))
 
 export async function runStaging(ev: StagingEventData, deps: StagingDeps): Promise<ReceiptRow> {
   let pendingWritten = false
@@ -65,6 +96,7 @@ export async function runStaging(ev: StagingEventData, deps: StagingDeps): Promi
 
   let channelId: string | null
   let wo: ApprovedWorkOrder | null
+  let documentary: { key: string; place: string; url: string } | null = null
   const hasWorkOrder = Boolean(ev.workOrderId)
   const hasContentPost = Boolean(ev.contentPostId)
   const source = hasWorkOrder ? { workOrderId: ev.workOrderId! } : { contentPostId: ev.contentPostId! }
@@ -82,6 +114,21 @@ export async function runStaging(ev: StagingEventData, deps: StagingDeps): Promi
     }
     if (await deps.alreadyStaged(ev.clientId, source)) {
       return finish({ channelId, status: 'blocked', reason: 'already_staged', noPublish: true })
+    }
+    if (hasWorkOrder) {
+      const checks = await deps.stagingChecks(ev.clientId, ev.workOrderId!, wo.title)
+      const blockingGates = notPassing(checks.gates)
+      const match = checks.documentary
+      if (blockingGates.length > 0 || match.kind !== 'match') {
+        return finish({
+          channelId,
+          status: 'blocked',
+          reason: blockingGates.length > 0 ? 'gates_not_passed' : 'no_matching_documentary',
+          noPublish: true,
+          detail: { preflight: true, title: wo.title, blockingGates, gates: checks.gates, documentary: match },
+        })
+      }
+      documentary = { key: match.episode.key, place: match.episode.place, url: match.episode.url }
     }
   } catch (err) {
     return finish({ status: 'failed', reason: 'preflight_error', noPublish: true, detail: { error: err instanceof Error ? err.message.slice(0, 300) : 'unknown' } })
@@ -111,7 +158,7 @@ export async function runStaging(ev: StagingEventData, deps: StagingDeps): Promi
       status: ok ? 'staged' : 'failed',
       reason: ok ? undefined : 'readback_mismatch',
       noPublish: true,
-      detail: { privacyStatus: back?.privacyStatus ?? null, thumbnailUrl: back?.thumbnailUrl ?? null, gates: [] },
+      detail: { privacyStatus: back?.privacyStatus ?? null, thumbnailUrl: back?.thumbnailUrl ?? null, title: wo.title, documentary },
     })
   } catch (err) {
     const reason = err instanceof ChannelLockError ? 'channel_mismatch' : 'staging_error'
@@ -133,24 +180,28 @@ export interface PublicStepDeps {
     grantedBy: string
     grantedAt: string
   } | null>
-  getStaged: (clientId: string, videoId: string) => Promise<{ gates: GateResult[]; channelId: string } | null>
+  getStaged: (clientId: string, videoId: string) => Promise<StagedVideo | null>
   getChannelId: (clientId: string) => Promise<string | null>
   getToken: (clientId: string) => Promise<string>
+  /** The seven gate results for this staged video, each with its evidence or the reason it has none. */
+  buildGates: (clientId: string, staged: StagedVideo, accessToken: string) => Promise<GateWithNote[]>
   saveReceipt: (r: ReceiptRow) => Promise<void>
   fetchImpl?: typeof fetch
 }
 
-export async function runPublicStep(ev: PublicAuthorizedEventData, deps: PublicStepDeps): Promise<ReceiptRow> {
+const errText = (err: unknown) => (err instanceof Error ? err.message.slice(0, 300) : 'unknown')
+
+export async function runPublicStep(
+  ev: PublicAuthorizedEventData,
+  deps: PublicStepDeps,
+  mode: PublicStepMode = 'dry_run',
+): Promise<ReceiptRow> {
   const requestId = randomUUID()
   const grant = await deps.consume(ev.nonce, ev.clientId)
   const save = async (r: Partial<ReceiptRow> & Pick<ReceiptRow, 'status' | 'channelId'>): Promise<ReceiptRow> => {
     const row: ReceiptRow = {
-      requestId,
-      clientId: ev.clientId,
-      stage: 'public_step',
-      noPublish: true,
-      authorizationNonce: ev.nonce,
-      ...r,
+      requestId, clientId: ev.clientId, stage: 'public_step', noPublish: true, authorizationNonce: ev.nonce,
+      ...(ev.workOrderId ? { workOrderId: ev.workOrderId } : {}), ...r,
     }
     await deps.saveReceipt(row)
     return row
@@ -158,53 +209,90 @@ export async function runPublicStep(ev: PublicAuthorizedEventData, deps: PublicS
   if (!grant || grant.clientId !== ev.clientId) {
     return save({ status: 'blocked', reason: 'authorization_invalid', channelId: grant?.channelId ?? 'unknown' })
   }
+  const who = { channelId: grant.channelId, videoId: grant.videoId, authorizedBy: grant.grantedBy }
+  let staged: StagedVideo | null = null
+  let gates: GateWithNote[] = []
   let receipt: PublishReceipt
-  let staged: Awaited<ReturnType<PublicStepDeps['getStaged']>>
   try {
     staged = await deps.getStaged(grant.clientId, grant.videoId)
-    if (!staged || staged.channelId !== grant.channelId) {
-      return await save({ status: 'blocked', reason: 'video_not_staged', channelId: grant.channelId, videoId: grant.videoId })
-    }
+    if (!staged || staged.channelId !== grant.channelId) return await save({ ...who, status: 'blocked', reason: 'video_not_staged' })
     // A grant issued before the client's channel was reconfigured must not apply to the new setup.
     if ((await deps.getChannelId(grant.clientId)) !== grant.channelId) {
-      return await save({ status: 'blocked', reason: 'channel_config_changed', channelId: grant.channelId, videoId: grant.videoId })
+      return await save({ ...who, status: 'blocked', reason: 'channel_config_changed' })
     }
     const token = await deps.getToken(grant.clientId)
-    receipt = await publishStagedVideo(
-      {
-        accessToken: token,
-        clientId: grant.clientId,
-        channelId: grant.channelId,
-        videoId: grant.videoId,
-        gates: staged.gates,
-        authorization: {
-          videoId: grant.videoId,
-          channelId: grant.channelId,
-          grantedBy: grant.grantedBy,
-          nonce: ev.nonce,
-          grantedAt: grant.grantedAt,
-        },
-        mode: 'dry_run', // never 'execute' from an event; see file header
-      },
-      deps.fetchImpl,
-    )
+    gates = await deps.buildGates(grant.clientId, staged, token)
+    receipt = await publishStagedVideo({
+      accessToken: token, clientId: grant.clientId, channelId: grant.channelId, videoId: grant.videoId, gates, mode,
+      authorization: { videoId: grant.videoId, channelId: grant.channelId, grantedBy: grant.grantedBy, nonce: ev.nonce, grantedAt: grant.grantedAt },
+    }, deps.fetchImpl)
   } catch (err) {
-    return save({
-      status: 'failed',
-      reason: 'public_step_error',
-      channelId: grant.channelId,
-      videoId: grant.videoId,
-      authorizedBy: grant.grantedBy,
-      detail: { error: err instanceof Error ? err.message.slice(0, 300) : 'unknown' },
-    })
+    return save({ ...who, status: 'failed', reason: 'public_step_error', detail: { error: errText(err), mode, gates } })
   }
   return save({
+    ...who,
+    workOrderId: staged?.workOrderId ?? ev.workOrderId,
     status: receipt.status,
     reason: receipt.reason,
-    channelId: grant.channelId,
-    videoId: grant.videoId,
-    noPublish: true,
-    authorizedBy: grant.grantedBy,
-    detail: { publishRequestId: receipt.requestId, blockingGates: receipt.blockingGates ?? [] },
+    noPublish: receipt.noPublish,
+    detail: { publishRequestId: receipt.requestId, mode, blockingGates: receipt.blockingGates ?? [], gates },
   })
+}
+
+export interface GoPublicDeps {
+  /**
+   * Re-reads the Facebook side's record of this click: true only when this person's claim on this film, with this
+   * request id and claim time, is there — the event alone is never trusted.
+   */
+  verifyClick: (ev: GoPublicEventData) => Promise<boolean>
+  /** A click older than the one-time grant's life is refused before anything is read or uploaded. */
+  now: () => Date
+  getChannelId: (clientId: string) => Promise<string | null>
+  findStaged: (clientId: string, workOrderId: string) => Promise<StagedVideo | null>
+  /** The film's newest private-upload attempt: with nothing staged, its outcome is the reason the click names. */
+  lastStaging: (clientId: string, workOrderId: string) => Promise<StagingOutcome | null>
+  grant: (g: { nonce: string; clientId: string; channelId: string; videoId: string; grantedBy: string; grantedAt: string }) => Promise<void>
+  publicStep: (ev: PublicAuthorizedEventData) => Promise<ReceiptRow>
+  saveReceipt: (r: ReceiptRow) => Promise<void>
+}
+
+/**
+ * One confirmed click -> verified against the Facebook record -> still within the grant's life -> this film's
+ * private upload (made at review approval and linked to its documentary in Studio since) -> one-time grant bound to
+ * that video and dated at the click -> public step in execute mode. A click never uploads: a film with no private
+ * copy yet gets a `not_staged` receipt, because the documentary link can only be made between upload and public.
+ */
+export async function runGoPublic(ev: GoPublicEventData, deps: GoPublicDeps): Promise<ReceiptRow> {
+  const stopped = async (r: Partial<ReceiptRow> & Pick<ReceiptRow, 'status' | 'reason' | 'channelId'>) => {
+    const row: ReceiptRow = {
+      requestId: randomUUID(), clientId: ev.clientId, stage: 'public_step', noPublish: true,
+      workOrderId: ev.workOrderId, authorizationNonce: ev.nonce, authorizedBy: ev.clickedBy, ...r,
+    }
+    await deps.saveReceipt(row)
+    return row
+  }
+  let staged: StagedVideo | null
+  try {
+    if (!(await deps.verifyClick(ev))) return await stopped({ status: 'blocked', reason: 'click_not_found', channelId: 'unknown' })
+    const age = deps.now().getTime() - Date.parse(ev.clickedAt)
+    if (!(age >= 0 && age <= AUTHORIZATION_TTL_MS)) {
+      return await stopped({ status: 'blocked', reason: 'click_expired', channelId: 'unknown', detail: { clickedAt: ev.clickedAt, ageMs: Number.isFinite(age) ? age : null } })
+    }
+    staged = await deps.findStaged(ev.clientId, ev.workOrderId)
+    if (!staged) {
+      // Extra information only: a failed lookup still leaves the plain "not uploaded" receipt.
+      const staging = await deps.lastStaging(ev.clientId, ev.workOrderId).catch(() => null)
+      return await stopped({
+        status: 'blocked', reason: 'not_staged', channelId: (await deps.getChannelId(ev.clientId)) ?? 'unknown',
+        ...(staging ? { detail: { staging } } : {}),
+      })
+    }
+    await deps.grant({
+      nonce: ev.nonce, clientId: ev.clientId, channelId: staged.channelId, videoId: staged.videoId,
+      grantedBy: ev.clickedBy, grantedAt: ev.clickedAt,
+    })
+  } catch (err) {
+    return stopped({ status: 'failed', reason: 'go_public_error', channelId: 'unknown', detail: { error: errText(err) } })
+  }
+  return deps.publicStep({ clientId: ev.clientId, nonce: ev.nonce, workOrderId: ev.workOrderId })
 }

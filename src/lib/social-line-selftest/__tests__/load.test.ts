@@ -124,6 +124,19 @@ describe('读事实', () => {
     expect(f.youtube.last_published_at).toBe(iso(8))
   })
 
+  it('YouTube 窗口内公开条数只认带授权人的、往回看窗口内的、现在以前的', async () => {
+    state.fake!.db.youtube_publish_receipts = [
+      { client_id: A, status: 'published', no_publish: false, created_at: iso(2), authorized_by: 'pm@example.com' },
+      { client_id: A, status: 'published', no_publish: false, created_at: iso(3), authorized_by: null },
+      { client_id: A, status: 'published', no_publish: false, created_at: iso(40), authorized_by: 'pm@example.com' },
+      { client_id: A, status: 'published', no_publish: false, created_at: iso(-1), authorized_by: 'pm@example.com' },
+      { client_id: A, status: 'blocked', no_publish: true, created_at: iso(1), authorized_by: 'pm@example.com' },
+      { client_id: B, status: 'published', no_publish: false, created_at: iso(1), authorized_by: 'pm@example.com' },
+    ]
+    const f = await loadLineFacts(supabaseAdmin, A, NOW, opts)
+    expect(f.youtube).toEqual({ last_published_at: iso(2), published_in_window: 1 })
+  })
+
   it('任何一张表读不到 → 抛错（让这一步重跑），不当成没有记录', async () => {
     state.fake!.failTables.add('story_items')
     await expect(loadLineFacts(supabaseAdmin, A, NOW, opts)).rejects.toThrow('stories_read_failed')

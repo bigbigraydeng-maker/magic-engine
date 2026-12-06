@@ -71,7 +71,8 @@ export interface LineFacts {
   factory_auto_order: boolean
   stories: { sent_in_window: number; last_sent_at: string | null }
   daily_plan_posts: { last_published_at: string | null }
-  youtube: { last_published_at: string | null }
+  /** YouTube 公开回执：最近一次（不限窗口），和往回看窗口里经人授权、读回是公开的条数 */
+  youtube: { last_published_at: string | null; published_in_window: number }
   social_facts: SocialClientFacts
   connections: SocialConnectionFact[]
   instagram_available: boolean
