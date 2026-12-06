@@ -83,9 +83,14 @@ export function retryFeedback(v: ValidatedProposals): string {
 
 const STATUS_RANK: Record<ModelStatus, number> = { used: 3, all_dropped: 2, unreadable: 1, skipped: 0 }
 
-/** 两次里挑好的：留下的条数多 → 状态好 → 丢得少；一样就用第一次 */
+/**
+ * 两次里挑好的：留下的条数多 → 状态好 → 丢得少；一样就用第一次。
+ * 例外：第一次提了却全没过核对（或读不出），重问时模型把提议删光（空的 used）——用第一次，
+ * 免得消息写成「模型没提出值得试的人群」，把「提议老被核对拦下」藏进回执里。
+ */
 export function pickBetter(first: ValidatedProposals, second: ValidatedProposals): 1 | 2 {
   if (second.kept.length !== first.kept.length) return second.kept.length > first.kept.length ? 2 : 1
+  if (first.kept.length === 0 && second.status === 'used' && first.status !== 'used') return 1
   if (STATUS_RANK[second.status] !== STATUS_RANK[first.status]) return STATUS_RANK[second.status] > STATUS_RANK[first.status] ? 2 : 1
   return second.dropped < first.dropped ? 2 : 1
 }

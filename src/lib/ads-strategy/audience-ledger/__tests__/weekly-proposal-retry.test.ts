@@ -239,11 +239,16 @@ describe('askWithRetry：没过核对就带着原因重问一次，取好的那�
     expect(a.attempts?.[1]).toMatchObject({ status: 'unreadable', error: '模型回答是空的' })
   })
 
-  it('第一次全被丢、重问时模型照提示删光（{"proposals":[]}）：用第二次，第一次的状态留在 attempts 里', async () => {
-    const f = fake([WRONG_NUMBER, '{"proposals":[]}'])
+  it.each([
+    ['全被丢', WRONG_NUMBER, 'all_dropped'],
+    ['读不出', UNREADABLE, 'unreadable'],
+  ] as const)('第一次%s、重问时模型把提议删光（{"proposals":[]}）：用第一次，消息照旧说没过核对 / 没读出', async (_label, firstText, firstStatus) => {
+    const f = fake([firstText, '{"proposals":[]}'])
     const a = await askWithRetry(FACTS, f.call, f.now)
-    expect(a.chosenAttempt).toBe(2)
-    expect(a.attempts?.map((x) => x.status)).toEqual(['all_dropped', 'used'])
+    expect(a.chosenAttempt).toBe(1)
+    expect(a.text).toBe(firstText)
+    expect(a.attempts?.map((x) => x.status)).toEqual([firstStatus, 'used'])
+    expect(validateProposals(a.text, REFS, FACTS).status).toBe(firstStatus)
   })
 
   it('重问那次出错：保留第一次，第二次记下错误', async () => {
@@ -269,11 +274,13 @@ describe('askWithRetry：没过核对就带着原因重问一次，取好的那�
 
 describe('pickBetter / retryFeedback', () => {
   const v = (raw: string) => validateProposals(raw, REFS, FACTS)
-  it('留下的多的赢；一样多看状态；再一样用第一次', () => {
+  it('留下的多的赢；一样多看状态（第一次没过、第二次删光除外）；再一样用第一次', () => {
     expect(pickBetter(v(WRONG_NUMBER), v(GOOD))).toBe(2)
     expect(pickBetter(v(GOOD), v(WRONG_NUMBER))).toBe(1)
     expect(pickBetter(v(UNREADABLE), v(WRONG_NUMBER))).toBe(2)
-    expect(pickBetter(v(WRONG_NUMBER), v('{"proposals":[]}'))).toBe(2)
+    expect(pickBetter(v(WRONG_NUMBER), v('{"proposals":[]}'))).toBe(1)
+    expect(pickBetter(v(UNREADABLE), v('{"proposals":[]}'))).toBe(1)
+    expect(pickBetter(v(UNREADABLE), v('{"proposals":[{"audience":"x"}]}'))).toBe(2)
     expect(pickBetter(v(GOOD), v(GOOD))).toBe(1)
   })
 
