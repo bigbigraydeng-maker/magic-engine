@@ -202,6 +202,17 @@ describe('dry run', () => {
   })
 })
 
+describe('the site limit is shared between searches', () => {
+  it('a dry run takes sites from both searches in turn instead of filling every slot from the first', async () => {
+    const batches = ['a', 'b'].map((p) => Array.from({ length: 6 }, (_, i) => hit(`${p}-${i}.example`)))
+    let n = 0
+    const { store } = makeStore()
+    const { deps } = makeDeps({ store, fetchText: makeFetch({}).fetchText, hits: () => batches[n++] ?? [] })
+    expect((await planSearch(deps, DRY)).candidates.map((c) => c.domain)).toEqual(
+      ['a-0.example', 'b-0.example', 'a-1.example', 'b-1.example', 'a-2.example'])
+  })
+})
+
 describe('search trouble is never reported as "found nothing"', () => {
   it('three failed searches in a row stop the run and mark it failed', async () => {
     const { store } = makeStore()

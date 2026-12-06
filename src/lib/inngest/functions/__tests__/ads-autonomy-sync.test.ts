@@ -60,6 +60,7 @@ interface FakeOpts {
   config?: ConfigRow | null
   priorReceipts?: PriorReceipt[]
   policies?: Record<string, string>
+  policyMeta?: Record<string, unknown>
   rpcOutcome?: (actionKey: string) => string
   rpcError?: string
 }
@@ -123,7 +124,8 @@ function fakeSupabase(opts: FakeOpts) {
       is: () => chain,
       maybeSingle: async () => {
         const mode = actionKey !== null ? opts.policies?.[actionKey] : undefined
-        return { data: mode ? { mode } : null, error: null }
+        const metadata = actionKey !== null ? opts.policyMeta?.[actionKey] ?? {} : {}
+        return { data: mode ? { mode, metadata } : null, error: null }
       },
     }
     return chain
@@ -241,9 +243,9 @@ describe('ads-autonomy-sync handler', () => {
     }
 
     expect(receipts).toHaveLength(keys.length)
-    // 加钱类三件 + 只能人点头的 D3 自动暂停（内核对它 + auto_approve 直接拒，2026-11-04）
+    // 加钱类四件（含撤回）+ 只能人点头的 D3 自动暂停（内核对它 + auto_approve 直接拒，2026-11-04）
     expect(receipts.filter((r) => r.to_mode === 'require_approval').map((r) => r.action_key).sort()).toEqual(
-      ['ads.add_retargeting_adset', 'ads.auto_pause_on_d3', 'ads.budget_move_plan', 'ads.scale_unit_budget'],
+      ['ads.add_retargeting_adset', 'ads.auto_pause_on_d3', 'ads.budget_move_plan', 'ads.scale_unit_budget', 'ads.undo_auto_action'],
     )
     for (const row of receipts) {
       expect(row.client_id).toBe(CLIENT)
@@ -302,7 +304,7 @@ describe('ads-autonomy-sync handler', () => {
     expect(receipts).toHaveLength(0)
   })
 
-  it('🔴 第 3 刀 3a + 11-04：部署前的旧回执写的是 auto_approve → 设置没人动也会把加钱类和 D3 自动暂停改成 require_approval', async () => {
+  it('🔴 第 3 刀 3a + 11-04：部署前的旧回执写的是 auto_approve → 设置没人动也会把加钱类和 D3 自动暂停改成 require_approval（12-06 起多一件：撤回）', async () => {
     const updatedAt = '2026-09-25T10:00:00+00:00'
     const priorReceipts: PriorReceipt[] = listAdsActionKeys().map((key) => ({
       action_key: key,
@@ -318,9 +320,9 @@ describe('ads-autonomy-sync handler', () => {
     })
     const result = (await run(sb)) as { applied: number; skipped: number }
     const rewritten = rpc.mock.calls.map((c) => (c[1] as Record<string, unknown>).p_action_key).sort()
-    expect(rewritten).toEqual(['ads.add_retargeting_adset', 'ads.auto_pause_on_d3', 'ads.budget_move_plan', 'ads.scale_unit_budget'])
+    expect(rewritten).toEqual(['ads.add_retargeting_adset', 'ads.auto_pause_on_d3', 'ads.budget_move_plan', 'ads.scale_unit_budget', 'ads.undo_auto_action'])
     for (const call of rpc.mock.calls) expect((call[1] as Record<string, unknown>).p_mode).toBe('require_approval')
-    expect(result.applied).toBe(4)
+    expect(result.applied).toBe(5)
   })
 
   it('🔴 sync_failed 回执不算「已同步」—— 一次失败不能把键永久锁死', async () => {
@@ -423,5 +425,85 @@ describe('ads-autonomy-sync onFailure', () => {
     const { sb, receipts } = fakeSupabase({})
     await runOnFailure(sb, { client_id: 'nope' })
     expect(receipts).toHaveLength(0)
+  })
+})
+
+describe('撤回之后改成要人批的那一行（PM 2026-12-06）', () => {
+  it('🔴 设置面板改成自动也不把它改回去：不调写入函数，只记一行跳过回执', async () => {
+    const hold = {
+      undo_hold: {
+        prior_mode: 'auto_approve',
+        source_run_id: 'run-src',
+        undo_run_id: 'run-undo',
+        held_at: '2026-12-06T00:00:00.000Z',
+        held_by: 'kernel:ads.undo_auto_action',
+      },
+    }
+    const { sb, receipts, rpc } = fakeSupabase({
+      config: { autonomy_mode: 'bounded_auto', updated_at: '2026-12-07T00:00:00+00:00', autonomy_mode_updated_by: 'pm@example.test' },
+      policies: { 'ads.cut_unit_budget': 'require_approval' },
+      policyMeta: { 'ads.cut_unit_budget': hold },
+      rpcOutcome: () => 'updated',
+    })
+    await run(sb)
+    const touched = rpc.mock.calls.map((call) => String((call[1] as Record<string, unknown>).p_action_key))
+    expect(touched).not.toContain('ads.cut_unit_budget')
+    expect(touched).toContain('ads.pause_unit')
+    const row = receipts.find((r) => r.action_key === 'ads.cut_unit_budget')
+    expect(row?.skipped_reason).toBe('locked_by_undo_hold')
+    expect(row?.from_mode).toBe('require_approval')
+  })
+
+  const holdMeta = {
+    undo_hold: {
+      prior_mode: 'auto_approve', source_run_id: 'run-src', undo_run_id: 'run-undo',
+      held_at: '2026-12-06T00:00:00.000Z', held_by: 'kernel:ads.undo_auto_action',
+    },
+  }
+
+  it('设置面板改成「只观察」（目标是要人批）→ 照常调写入函数，不当成被撤回锁住', async () => {
+    const { sb, receipts, rpc } = fakeSupabase({
+      config: { autonomy_mode: 'observe', updated_at: '2026-12-07T00:00:00+00:00', autonomy_mode_updated_by: 'pm@example.test' },
+      policies: { 'ads.cut_unit_budget': 'require_approval' },
+      policyMeta: { 'ads.cut_unit_budget': holdMeta },
+      rpcOutcome: () => 'unchanged',
+    })
+    await run(sb)
+    const call = rpc.mock.calls.find((c) => (c[1] as Record<string, unknown>).p_action_key === 'ads.cut_unit_budget')
+    expect((call?.[1] as Record<string, unknown> | undefined)?.p_mode).toBe('require_approval')
+    expect(receipts.find((r) => r.action_key === 'ads.cut_unit_budget')?.skipped_reason).not.toBe('locked_by_undo_hold')
+  })
+
+  it('🔴 上一次因撤回限制跳过的回执不算「已同步」：限制解除后同一版设置再跑一次会真的同步', async () => {
+    const updatedAt = '2026-12-07T00:00:00+00:00'
+    const priorReceipts: PriorReceipt[] = listAdsActionKeys().map((key) => ({
+      action_key: key,
+      source_updated_at: updatedAt,
+      skipped_reason: key === 'ads.cut_unit_budget' ? 'locked_by_undo_hold' : null,
+      synced_at: updatedAt,
+      to_mode: targetModeFor(key, 'bounded_auto'),
+    }))
+    const { sb, rpc } = fakeSupabase({
+      config: { autonomy_mode: 'bounded_auto', updated_at: updatedAt, autonomy_mode_updated_by: 'pm@example.test' },
+      policies: { 'ads.cut_unit_budget': 'require_approval' },
+      priorReceipts,
+      rpcOutcome: () => 'updated',
+    })
+    await run(sb)
+    const touched = rpc.mock.calls.map((call) => String((call[1] as Record<string, unknown>).p_action_key))
+    expect(touched).toEqual(['ads.cut_unit_budget'])
+    expect((rpc.mock.calls[0][1] as Record<string, unknown>).p_mode).toBe('auto_approve')
+  })
+
+  it('标记形状不对（没有 prior_mode）就不认，照常同步', async () => {
+    const { sb, rpc } = fakeSupabase({
+      config: { autonomy_mode: 'bounded_auto', updated_at: '2026-12-07T00:00:00+00:00', autonomy_mode_updated_by: 'pm@example.test' },
+      policies: { 'ads.cut_unit_budget': 'require_approval' },
+      policyMeta: { 'ads.cut_unit_budget': { undo_hold: { source_run_id: 'x' } } },
+      rpcOutcome: () => 'updated',
+    })
+    await run(sb)
+    const touched = rpc.mock.calls.map((call) => String((call[1] as Record<string, unknown>).p_action_key))
+    expect(touched).toContain('ads.cut_unit_budget')
   })
 })

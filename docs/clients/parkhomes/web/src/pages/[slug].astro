@@ -85,6 +85,14 @@ const serviceSchema = {
                       </figure>
                     ))}
                   </div>
+                  {u.video && (
+                    <div class="story-video" style="margin-top:18px;max-width:760px">
+                      <video controls preload="metadata" playsinline poster={u.video.poster} aria-label={u.video.title} style="width:100%;height:auto;aspect-ratio:16/9;border-radius:4px;background:#000;display:block">
+                        <source src={u.video.src} type="video/mp4" />
+                      </video>
+                      <p style="font-size:12.5px;color:var(--mute);margin-top:8px">{u.video.caption}</p>
+                    </div>
+                  )}
                 </li>
               ))}
               <li class="plog-next"><p class="yr">Next</p><h4>More to come</h4><p>This log grows with the build. <a href="#register" class="link-p" style="margin-top:6px">Register to hear about the next update →</a></p></li>

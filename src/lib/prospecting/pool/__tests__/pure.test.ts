@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildQueries, hostOf, isExcludedHost, toCandidates } from '../domain'
+import { buildQueries, hostOf, isExcludedHost, roundRobin, toCandidates } from '../domain'
 import { extractEmails, findAnchors, findRefusal, maskSensitive, pickBusinessEmail, pickSiteLinks } from '../extract'
 import { JUDGE_SYSTEM, buildJudgeInput, judgeVisibleText, validateJudge } from '../judge'
 import { prefilter } from '../prefilter'
@@ -66,6 +66,27 @@ describe('domains, exclusions and dedupe', () => {
     expect(all).toHaveLength(3)
     const withRun = buildQueries(P, { [all[0]!]: 5 }, 3)
     expect(withRun).not.toContain(all[0])
+  })
+  it('a two-query dry run spans two kinds of company, each in its own query style', () => {
+    const [first, second, third] = buildQueries(P, {}, 3)
+    expect(first).toBe('OEM ODM small appliance factory Foshan about us Co., Ltd')
+    expect(second).toBe('深圳 国际货运代理有限公司 联系我们')
+    expect(third).toBe('美国海外仓 一件代发 深圳 有限公司 联系我们')
+  })
+  it('builds every query with both placeholders filled and no duplicates', () => {
+    const all = buildQueries(P, {}, 100_000)
+    expect(all.some((q) => /\{(term|place)\}/.test(q))).toBe(false)
+    expect(new Set(all).size).toBe(all.length)
+    expect(all).toHaveLength(8 * 11 + 3 * 10 + 3 * 10)
+  })
+  it('excludes the trade-data, job and listing sites that filled the first live trial', () => {
+    for (const h of ['tradeatlas.com', 'zhipin.com', 'zbqzw.cn', 'izhanchi.com', 'volza.com', 'abc.goldsupplier.com', 'sourcing.hktdc.com']) {
+      expect(isExcludedHost(h, P), h).toBe(true)
+    }
+  })
+  it('roundRobin takes one from each list in turn and keeps the leftovers', () => {
+    expect(roundRobin([[1, 2, 3], [], [4]])).toEqual([1, 4, 2, 3])
+    expect(roundRobin([])).toEqual([])
   })
 })
 

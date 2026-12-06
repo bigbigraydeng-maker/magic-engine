@@ -44,6 +44,8 @@ export type ActionKey =
   | 'ads.budget_move_plan'
   | 'ads.add_retargeting_adset'
   | 'ads.swap_creative'
+  /** 撤回一次已做成的暂停 / 减预算，原样恢复（PM 2026-12-06 回「允许」）。只有 PM 本人能批。 */
+  | 'ads.undo_auto_action'
   /**
    * P0 confirmation card. Approval is recorded here.
    * The capability refuses to run, so a click never spends or publishes.

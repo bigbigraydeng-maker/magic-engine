@@ -108,6 +108,28 @@ export interface PromoteBooks {
   writeWorkLog(a: { clientId: string; summary: string }): Promise<void>
 }
 
+/** One claimed go-public of one film: who and when (the claim time), and the Facebook request it belongs to. */
+export interface PromoteClick {
+  clientId: string
+  workOrderId: string
+  /** The Facebook side's request id for this claim; the YouTube side uses it as its click id. */
+  requestId: string
+  by: string
+  at: string
+}
+
+/**
+ * The YouTube Shorts outlet, as the promote action sees it. Optional: absent = the action never touches YouTube.
+ * Implementations resolve and never reject; whatever happens on YouTube is written into a YouTube receipt.
+ * The action calls it AFTER the Facebook side has run and ignores the outcome, so it can never change Facebook's result.
+ */
+export interface PromoteYouTube {
+  /** A person confirmed and this film's authorization was claimed: queue YouTube once for this click. */
+  personConfirmed(click: PromoteClick): Promise<void>
+  /** A scheduled go-public ran with nobody clicking: YouTube does not follow, only a receipt says why. */
+  scheduledRan(run: PromoteClick): Promise<void>
+}
+
 export interface PromoteDeps {
   store: PromoteStore
   books: PromoteBooks
@@ -123,6 +145,8 @@ export interface PromoteDeps {
   randomToken(): string
   /** 需要人看的异常:首版写日志 + 回执 needs_attention,不接今日待办(见 PR 正文)。 */
   alert(message: string): void
+  /** YouTube Shorts 出口(可选;没配 = 不碰 YouTube)。 */
+  youtube?: PromoteYouTube
 }
 
 export interface PromoteInput {

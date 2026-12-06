@@ -1,20 +1,36 @@
 /**
  * YouTube publishing workflow (design: CLAUDE.md §3 Inngest rule).
  *
- *   youtube.staging.requested  -> private upload of an approved factory video + read-back receipt
- *   youtube.public.authorized  -> one-time grant consumed -> public step, DRY RUN ONLY
+ *   youtube.staging.requested   -> (sent at review approval, or by the admin tool) the film's fixed gates and
+ *                                  documentary match are checked first; only then credentials renewed,
+ *                                  channel verified, private upload of the reviewed factory video +
+ *                                  read-back receipt. A person then links the documentary in Studio.
+ *   youtube.public.authorized   -> admin tool: one-time grant consumed -> public step, DRY RUN
+ *   youtube.go_public.requested -> a person confirmed going public for this film: the click is re-read
+ *                                  from the Facebook record and must be under 30 minutes old, then the
+ *                                  film's private upload (never a new upload) -> one-time grant dated at
+ *                                  the click -> public step in EXECUTE mode (still blocked unless all
+ *                                  seven gates pass with evidence — the documentary link included — and
+ *                                  YouTube reads back the right channel; `published` only after the
+ *                                  read-back says public)
  *
  * retries: 0 on purpose — an upload retried blindly is a duplicate video on the client's channel.
- * Both events are cloud-owned (not in WORKER_OWNED_EVENTS).
+ * All events are cloud-owned (not in WORKER_OWNED_EVENTS).
  */
 import { inngest, CLOUD_FN_PREFIX } from '../client'
 import { getYouTubePublishToken } from '@/lib/youtube-publish/token'
 import {
+  runGoPublic,
   runPublicStep,
   runStaging,
+  YOUTUBE_GO_PUBLIC_REQUESTED_EVENT,
   YOUTUBE_PUBLIC_AUTHORIZED_EVENT,
   YOUTUBE_STAGING_REQUESTED_EVENT,
+  type GoPublicEventData,
   type PublicAuthorizedEventData,
+  type PublicStepDeps,
+  type PublicStepMode,
+  type StagingDeps,
   type StagingEventData,
 } from '@/lib/youtube-publish/workflow'
 import {
@@ -24,8 +40,12 @@ import {
   getApprovedWorkOrder,
   hasStagingAttempt,
   getClientChannelId,
+  insertAuthorization,
   insertReceipt,
+  latestStagingReceipt,
 } from '@/lib/youtube-publish/store'
+import { loadGateResults, loadStagingChecks } from '@/lib/youtube-publish/gates-loader'
+import { verifyRecordedClick } from '@/lib/youtube-publish/click-check'
 
 const getToken = (clientId: string) => getYouTubePublishToken(clientId)
 
@@ -62,6 +82,26 @@ export async function fetchFactoryVideo(url: string, fetchImpl: typeof fetch = f
   return new Blob(parts as BlobPart[], { type: res.headers.get('content-type') ?? 'video/mp4' })
 }
 
+const stagingDeps: StagingDeps = {
+  getChannelId: getClientChannelId,
+  getWorkOrder: getApprovedWorkOrder,
+  getContentPost: getApprovedContentPost,
+  alreadyStaged: hasStagingAttempt,
+  stagingChecks: (clientId, workOrderId, title) => loadStagingChecks(clientId, workOrderId, title),
+  getToken,
+  fetchVideo: fetchFactoryVideo,
+  saveReceipt: insertReceipt,
+}
+
+const publicStepDeps: PublicStepDeps = {
+  consume: (nonce, clientId) => consumeAuthorization(nonce, clientId),
+  getStaged: (c, v) => findStagedReceipt(c, { videoId: v }),
+  getChannelId: getClientChannelId,
+  getToken,
+  buildGates: (clientId, staged, token) => loadGateResults(clientId, staged, token),
+  saveReceipt: insertReceipt,
+}
+
 export const youtubeStaging = inngest.createFunction(
   {
     id: `${CLOUD_FN_PREFIX}youtube-staging`,
@@ -72,38 +112,37 @@ export const youtubeStaging = inngest.createFunction(
   { event: YOUTUBE_STAGING_REQUESTED_EVENT },
   async ({ event, step }) => {
     const data = event.data as StagingEventData
-    return step.run('stage', () =>
-      runStaging(data, {
-        getChannelId: getClientChannelId,
-        getWorkOrder: getApprovedWorkOrder,
-        getContentPost: getApprovedContentPost,
-        alreadyStaged: hasStagingAttempt,
-        getToken,
-        fetchVideo: fetchFactoryVideo,
-        saveReceipt: insertReceipt,
-      }),
-    )
+    return step.run('stage', () => runStaging(data, stagingDeps))
   },
 )
 
+/** Shares the staging function's single lane in spirit: one public step at a time, never retried. */
 export const youtubePublicStep = inngest.createFunction(
   {
     id: `${CLOUD_FN_PREFIX}youtube-public-step`,
-    name: 'YouTube — public step (dry run only)',
+    name: 'YouTube — public step (admin dry run / confirmed click)',
     retries: 0,
     concurrency: { limit: 1 },
+    // Each grant (admin tool) or click (go-public) carries its own uuid; a re-delivered event is dropped.
+    idempotency: 'event.data.nonce',
   },
-  { event: YOUTUBE_PUBLIC_AUTHORIZED_EVENT },
+  [{ event: YOUTUBE_PUBLIC_AUTHORIZED_EVENT }, { event: YOUTUBE_GO_PUBLIC_REQUESTED_EVENT }],
   async ({ event, step }) => {
-    const data = event.data as PublicAuthorizedEventData
-    return step.run('public-step', () =>
-      runPublicStep(data, {
-        consume: (nonce, clientId) => consumeAuthorization(nonce, clientId),
-        getStaged: (c, v) => findStagedReceipt(c, { videoId: v }),
+    if (event.name === YOUTUBE_GO_PUBLIC_REQUESTED_EVENT) {
+      const data = event.data as GoPublicEventData
+      return step.run('go-public', () => runGoPublic(data, {
+        verifyClick: (ev) => verifyRecordedClick(ev),
+        now: () => new Date(),
         getChannelId: getClientChannelId,
-        getToken,
+        findStaged: (c, w) => findStagedReceipt(c, { workOrderId: w }),
+        lastStaging: latestStagingReceipt,
+        grant: insertAuthorization,
+        publicStep: (ev) => runPublicStep(ev, publicStepDeps, 'execute'),
         saveReceipt: insertReceipt,
-      }),
-    )
+      }))
+    }
+    const data = event.data as PublicAuthorizedEventData
+    const mode: PublicStepMode = 'dry_run' // the admin tool never publishes
+    return step.run('public-step', () => runPublicStep(data, publicStepDeps, mode))
   },
 )

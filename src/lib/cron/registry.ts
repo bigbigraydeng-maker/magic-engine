@@ -430,6 +430,15 @@ const CRON_REGISTRY_ENTRIES = [
   { service: 'inngest:cloud-social-account-audit', jobName: 'social-account-audit', schedule: '0 6 * * 1', logsRuns: true, scheduler: 'inngest', addedAt: '2026-11-05' },
   // 社媒每周回看建议：公开满 72 小时的 Reel 成绩 → 多做/少做建议；只读、不改设置、不外发、不花钱。🔴 schedule 唯一定义在 src/lib/inngest/functions/cloud-social-readback-weekly.ts 的 READBACK_WEEKLY_CRON。
   { service: 'inngest:cloud-social-readback-weekly', jobName: 'social-readback-weekly', schedule: '10 6 * * 1', logsRuns: true, scheduler: 'inngest', addedAt: '2026-11-05' },
+  // 广告「找人」每周提议：每周一新西兰 08:30，给 ADS_AUDIENCE_LEDGER_CLIENT_IDS 里的客户各算台账 + 断点，推 0–2 条「本周想试」给 ME 自己人。
+  // 只读 + 只提议：不建改删名单、不改广告预算开关、不花广告钱。没开客户也写一行 no_clients 回执。
+  // 🔴 schedule 唯一定义在 src/lib/inngest/functions/cloud-ads-audience-weekly-proposal.ts 的 AUDIENCE_WEEKLY_CRON。
+  // 部署后正式环境启动时自动登记到 Inngest（src/lib/inngest/sync-on-boot.ts）；登记失败 Render 日志有 inngest boot sync failed。
+  { service: 'inngest:cloud-ads-audience-weekly-proposal', jobName: 'ads-audience-weekly-proposal', schedule: '30 8 * * 1', logsRuns: true, scheduler: 'inngest', addedAt: '2026-12-05' },
+  // 社媒线六站自测 + 四平台体检：每天新西兰 07:25 把开着每周社媒循环的客户的社媒线按库里记录走一遍，推一行给 ME 自己人；回执写这一行 job 名。
+  // 只读、不发布、不调平台接口、不外发给客户、不花钱。🔴 schedule 唯一定义在 src/lib/inngest/functions/social-line-selftest.ts 的 SOCIAL_LINE_SELFTEST_CRON。
+  // 部署后正式环境启动时自动登记到 Inngest（src/lib/inngest/sync-on-boot.ts）；登记失败 Render 日志有 inngest boot sync failed。
+  { service: 'inngest:cloud-social-line-selftest', jobName: 'social-line-selftest', schedule: '25 7 * * *', logsRuns: true, scheduler: 'inngest', addedAt: '2026-12-06' },
   // Reel 按日公开：每 30 分钟醒一次（新西兰时间），到了客户发布时点（默认 18:00）才把当天已在周卡上授权的 Reel 走转公开；
   // 总开关 WEEKLY_PACK_REEL_SCHEDULED_PUBLIC 关着也写一行 disabled 回执，所以每次醒来都有一行。
   // 🔴 schedule 不许手抄：唯一定义在 src/lib/inngest/functions/cloud-reel-scheduled-go-public.ts 的 REEL_SCHEDULED_CRON。
@@ -507,6 +516,16 @@ const CRON_REGISTRY_ENTRIES = [
   // 每一轮都写一行运行记录。默认只演练：CRM_DNC_REENGAGE_WRITE_CLIENTS 名单里的客户才真写。设计稿 docs/specs/2026-11-08-crm-ai-takeover-and-dnc-reengage-design-v0.md §3。
   // 🔴 schedule 不许手抄：唯一定义在 src/lib/inngest/functions/crm-dnc-reengage-sweep.ts 的 CRM_DNC_REENGAGE_CRON（去掉 TZ 前缀）。
   { service: 'inngest:cloud-crm-dnc-reengage-sweep', jobName: 'crm-dnc-reengage-sweep', schedule: '5 * * * *', logsRuns: true, scheduler: 'inngest', addedAt: '2026-11-08' },
+
+  // 广告线六站自测：每天新西兰 07:15 拿演示旅行社走一遍六站，推一行到 ME 自己人的 Telegram；回执在本表 summary。
+  // 只读写演示旅行社的假账户数据（每轮写完即删），不调广告平台、不外发客户。新函数，部署后要对 /api/inngest 重新 Sync。
+  // 🔴 schedule 不许手抄：唯一定义在 src/lib/inngest/functions/ads-line-selftest.ts 的 ADS_LINE_SELFTEST_CRON（去掉 TZ 前缀）。
+  { service: 'inngest:cloud-ads-line-selftest', jobName: 'ads-line-selftest', schedule: '15 7 * * *', logsRuns: true, scheduler: 'inngest', addedAt: '2026-12-04' },
+
+  // 卫青 · 主脑早报：每天新西兰 07:40 读当月目标进度 + 巡察发现，排今天最值得做的 1–3 件，推 ME 自己人的 Telegram。
+  // 只提议不动手（不向内核提交、不调广告平台、不外发客户）；决定记录在本表 summary。只对 weiqing-head/client-config.ts 里配了的客户跑。
+  // 🔴 schedule 不许手抄：唯一定义在 src/lib/inngest/functions/ads-weiqing-head.ts 的 ADS_WEIQING_HEAD_CRON（去掉 TZ 前缀）。
+  { service: 'inngest:cloud-ads-weiqing-head', jobName: 'ads-weiqing-head', schedule: '40 7 * * *', logsRuns: true, scheduler: 'inngest', addedAt: '2026-12-05' },
 
   // Intraday spend samples for the close-of-day forecast. Every 10 minutes on the
   // existing frequent dispatcher. Read-only Meta insights. Does not change other schedules.
@@ -599,4 +618,9 @@ export const UNSCHEDULED_CRON_ROUTES: Readonly<Record<string, string>> = {
   // Render 上这条从 2026-10-24 审计起已是暂停、30 天没有运行。不进 dispatcher。
   // 路由留着给人手补跑。恢复时要重新加登记、加进 DISPATCH_CATALOG，并在 Render 打开它。
   'oztop-seo-optimizer': '2026-10-24 审计时 Render 上已暂停且 30 天无运行，不进 dispatcher',
+
+  // 卫青 · 主脑的考试记录（src/lib/ads-strategy/agents/weiqing-head/exam.ts）：每天跟着广告线六站自测（ads-line-selftest）
+  // 那一轮写一行，记下主脑对演示旅行社假题的决定，给自测第 3 站「决定」查。它不是独立周期任务——自测有没有跑，
+  // 看 ads-line-selftest 那条登记就够了；把它也排班会让健康检查重复报同一件事。
+  'ads-weiqing-head-exam': '跟着 ads-line-selftest 每轮写一行考试决定记录，不独立排班；自测跑没跑看 ads-line-selftest 那条登记',
 }
