@@ -268,4 +268,11 @@ describe('提示词要求数字照抄', () => {
     expect(prompt.system).toContain('数字一律用阿拉伯数字照抄')
     expect(prompt.system).not.toContain('也不要用中文写数字')
   })
+
+  it('例子用编的数，不用客户台账里的真数（模型照抄例子时核对拦不住）', () => {
+    const prompt = buildModelPrompt('{}')
+    expect(prompt.system).toContain('例如 1234、56')
+    expect(prompt.system).toContain('一千二百三十四、五十六')
+    expect(prompt.system).not.toMatch(/1300|一千三百|二十九/)
+  })
 })
