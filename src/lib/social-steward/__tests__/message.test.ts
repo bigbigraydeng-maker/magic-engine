@@ -50,12 +50,14 @@ describe('社媒总管消息', () => {
     const text = buildStewardMessage([facts({ review: { pending: 3, capped: false, href: `${APP}/dashboard/factory?client=client-a` } })], MON, 'unused')
     expect(lines(text)[0]).toBe('社媒总管｜12-07 周一：今天要你做 1 件事')
     expect(lines(text)[1]).toBe(`1. 审片：3 条等你审 → ${APP}/dashboard/factory?client=client-a`)
+    expect(text.match(/等你审/g)).toHaveLength(1)
   })
 
   it('周五批卡日卡还开着 → 点周卡算一件事，带周卡直达链接', () => {
     const text = buildStewardMessage([facts()], FRI, 'unused')
     expect(lines(text)[0]).toBe('社媒总管｜12-11 周五：今天要你做 1 件事')
     expect(lines(text)[1]).toBe(`1. 点周卡：下一周（12-14～12-20）的周卡今天该点了 → ${CARD_HREF}`)
+    expect(lines(text).filter((l) => l.startsWith('周卡：'))).toEqual([])
   })
 
   it('批卡日过了还没点 → 写明哪天就该点了', () => {
@@ -85,7 +87,7 @@ describe('社媒总管消息', () => {
       film({ title: 'Ready', state: 'ready' }),
       film({ title: 'Waiting', state: 'not_uploaded' }),
     ] }) })], MON, 'unused')
-    expect(text).toContain('YouTube（周卡上 3 条）：')
+    expect(text).toContain('YouTube（下周排了日子的 3 条）：')
     expect(text).toContain('· 被拦下：「Blocked」——对不上纪录片：片名里没有有纪录片的城市')
     expect(text).toContain('· 已传私享、纪录片挂好，等点公开：1 条——「Ready」')
     expect(text).toContain('· 还没传（每天早上自动补传，一次最多 4 条）：1 条——「Waiting」')

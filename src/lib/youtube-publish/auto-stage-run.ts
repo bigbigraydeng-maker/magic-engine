@@ -29,7 +29,7 @@ export interface AutoStageDeps {
   /** Clients with the weekly social loop on. */
   listClients(): Promise<string[]>
   outlet(clientId: string): Promise<YouTubeOutlet>
-  /** The upcoming week card's films; 'unread' when the list cannot be read. */
+  /** The upcoming week card's films dated inside that week; 'unread' when the list cannot be read. */
   weekFilms(clientId: string, now: Date): Promise<AutoStageFilm[] | 'unread'>
   receipts(clientId: string, workOrderIds: string[]): Promise<ReceiptFact[]>
   now(): Date

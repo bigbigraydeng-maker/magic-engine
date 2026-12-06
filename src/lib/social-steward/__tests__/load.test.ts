@@ -39,6 +39,8 @@ function db(): FakeDb {
       approved('wo-1', A, 'Shanghai in 30 seconds: hook', '2026-12-15'),
       approved('wo-2', A, 'Beijing walls', '2026-12-16'),
       approved('wo-9', OTHER, 'Other film', '2026-12-15'),
+      { ...approved('wo-undated', A, 'Old undated draft', '2026-12-15'), brief: {} },
+      approved('wo-next', A, 'Following week film', '2026-12-22'),
     ],
     youtube_publish_receipts: [
       { request_id: 'q1', client_id: A, work_order_id: 'wo-1', stage: 'staging', status: 'staged', reason: null, video_id: 'abcdefghijk',
@@ -59,7 +61,7 @@ function setup(data: FakeDb = db()): RecordingSupabase {
 }
 
 describe('loadStewardFacts', () => {
-  it('读出等审条数、周卡点没点、周卡上每条片在 YouTube 走到哪；别的客户的东西一条都不混进来', async () => {
+  it('读出等审条数、周卡点没点、周卡上排了那一周日子的片在 YouTube 走到哪；没排日子的、别的周的、别的客户的都不混进来', async () => {
     setup()
     const f = await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)
     expect(f.review).toEqual({ pending: 2, capped: false, href: `https://app.magicengine.com.au/dashboard/factory?client=${A}` })

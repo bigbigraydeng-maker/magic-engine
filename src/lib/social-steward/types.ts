@@ -57,8 +57,9 @@ export type StewardYouTube =
       connected: boolean
       /** 周卡点同意时视频怎么走：now = 当场公开（YouTube 跟着发）；scheduled = 到点自动公开（YouTube 不跟）；off = 周卡不管视频 */
       card_mode: ReelCardMode
+      /** 下一张周卡上排了那一周日子的片（周卡只授权这些） */
       films: StewardFilm[]
-      /** 周卡上的片没读全 */
+      /** 片单只读了最新 30 条（跟周卡同一个上限）；只进回执，不进消息 */
       truncated: boolean
     }
 

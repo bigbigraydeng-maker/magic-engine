@@ -6,7 +6,8 @@
  * documentary match before anything is uploaded, uploads PRIVATE only, and reads the result back. Nothing here goes
  * public, posts, or contacts anyone.
  *
- * Which films: exactly the week card's list (loadTargetWeekReels). Which clients: weekly loop on AND a YouTube
+ * Which films: the week card's films dated inside that week (loadTargetWeekReels; an undated film is not authorized
+ * by a click, so it is not uploaded either). Which clients: weekly loop on AND a YouTube
  * channel bound AND an active authorization for that channel (outlet.ts). Platform-shared: no client is named here.
  *
  * Retries: a film whose last attempt was stopped (gates, no documentary) or failed without leaving a video is tried

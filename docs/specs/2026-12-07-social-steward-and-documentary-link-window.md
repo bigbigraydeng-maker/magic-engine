@@ -9,8 +9,8 @@
 
 | 件 | 在哪 | 什么时候 | 做什么 | 不做什么 |
 |---|---|---|---|---|
-| 社媒总管消息 | `src/lib/social-steward/`，并进 `cloud-social-line-selftest` | 每天 07:25 | 读：几条片等审、下一张周卡该哪天点 / 点没点、周卡上每条片在 YouTube 走到哪；拼成一条推给 ME 自己人 | 不写任何业务表，不调平台接口，不给客户发东西 |
-| 自动补传私享版 | `src/lib/youtube-publish/auto-stage*.ts` + `cloud-youtube-auto-stage` | 每天 06:50 | 给周卡上还没私享版的片排 `youtube.staging.requested`（一次最多 4 条，每条每天最多一次） | 不上传（上传由原来的私享上传任务做，照旧过固定检查和纪录片匹配），不公开 |
+| 社媒总管消息 | `src/lib/social-steward/`，并进 `cloud-social-line-selftest` | 每天 07:25 | 读：几条片等审、下一张周卡该哪天点 / 点没点、下周排了日子的每条片在 YouTube 走到哪；拼成一条推给 ME 自己人 | 不写任何业务表，不调平台接口，不给客户发东西 |
+| 自动补传私享版 | `src/lib/youtube-publish/auto-stage*.ts` + `cloud-youtube-auto-stage` | 每天 06:50 | 给下一张周卡上**排了那一周日子**、还没私享版的片排 `youtube.staging.requested`（没排日子的片点周卡也不放行，所以也不传）（一次最多 4 条，每条每天最多一次） | 不上传（上传由原来的私享上传任务做，照旧过固定检查和纪录片匹配），不公开 |
 | 本机挂纪录片窗口 | 仓库 skill `.claude/skills/youtube-documentary-link-window/` + 本机定时任务 | 每天 08:30、20:30 | 在 PM 的 Chrome 里取待挂清单 → YouTube 工作室只改「相关视频」→ 刷新读回 → 用 ME 管理接口记下 → 切回原频道、关掉自己开的标签 | 不公开、不改别的设置、不读密钥文件；Chrome 没开或扩展没连就停下 |
 
 ## 2. 消息长什么样（单客户）
@@ -22,7 +22,7 @@
 
 审片：3 条等你审（见上面）
 周卡：下一周（12-14～12-20）还没点（见上面）
-YouTube（周卡上 4 条）：
+YouTube（下周排了日子的 4 条）：
 · 被拦下：「…」——对不上纪录片：片名里没有有纪录片的城市，YouTube 不传也不发；Facebook 照常
 · 已传私享、纪录片挂好，等点公开：2 条——「…」「…」
 · 还没传（每天早上自动补传，一次最多 4 条）：1 条——「…」

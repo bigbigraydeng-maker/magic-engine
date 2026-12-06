@@ -14,7 +14,8 @@ import type { StewardClientFacts, StewardFilm, StewardFilmState, StewardWeekCard
 export const STEWARD_MESSAGE_MAX = 3900
 /** 私享版传好超过这么久还没挂纪录片：本机定时窗口一天两次，两次都没挂上 = 多半电脑没开或 Chrome 没连。 */
 export const STALE_LINK_HOURS = 14
-const TITLE_MAX = 30
+/** 周卡片名本身最长 40 字（reelTitle），这里不再多截，免得看不出是哪一条。 */
+const TITLE_MAX = 40
 
 interface Todo {
   text: string
@@ -58,9 +59,10 @@ function clientTodos(f: StewardClientFacts, now: Date, tag: string): Todo[] {
   return todos
 }
 
-function reviewLine(f: StewardClientFacts): string {
+/** 有片等审时上面「要你做」里已经写了，这里不重复。 */
+function reviewLine(f: StewardClientFacts): string | null {
   if (f.review === 'unread') return `审片：今天读不到几条等审，不代表没有 → ${reviewHref(f.client_id)}`
-  return f.review.pending > 0 ? `审片：${f.review.pending}${f.review.capped ? ' 条以上' : ' 条'}等你审（见上面）` : '审片：没有片等你审'
+  return f.review.pending > 0 ? null : '审片：没有片等你审'
 }
 
 function weekCardLine(card: StewardWeekCard | 'unread', today: string): string | null {
@@ -68,7 +70,8 @@ function weekCardLine(card: StewardWeekCard | 'unread', today: string): string |
   if (card.state === 'off') return null
   if (card.state === 'agreed') return `周卡：${weekSpan(card)}已点同意`
   if (card.state === 'declined') return `周卡：${weekSpan(card)}选了先不发`
-  if (cardDue(card, today)) return `周卡：${weekSpan(card)}还没点（见上面）`
+  // 今天该点：上面「要你做」里已经写了，这里不重复。
+  if (cardDue(card, today)) return null
   return `周卡：${weekSpan(card)}${weekday(card.approve_on)} ${mmdd(card.approve_on)} 点，今天不用点`
 }
 
@@ -82,14 +85,14 @@ const FILM_GROUPS: Array<{ state: StewardFilmState; label: string; withReason?: 
 ]
 
 const CARD_MODE_NOTE: Record<string, string> = {
-  scheduled: '⚠️ 周卡现在是「到点自动公开」：你点周卡只放行 Facebook，YouTube 不跟着发，要另外点',
+  scheduled: '⚠️ 周卡现在是「到点自动公开」：你点周卡只放行 Facebook，YouTube 不跟着发',
   off: '⚠️ 周卡现在不管视频：点周卡不会公开视频',
 }
 
 function youtubeLines(y: StewardYouTube | 'unread'): string[] {
   if (y === 'unread') return ['YouTube：今天读不到周卡上的片在 YouTube 走到哪了，不代表没事']
   if (y.state === 'no_channel') return []
-  const lines = [`YouTube（周卡上 ${y.films.length} 条${y.truncated ? '，没读全' : ''}）：`]
+  const lines = [`YouTube（下周排了日子的 ${y.films.length} 条）：`]
   if (!y.connected) lines.push('· YouTube 授权不通（见最后一行自测），私享上传和公开都会停下')
   for (const g of FILM_GROUPS) {
     const films = y.films.filter((f) => f.state === g.state)
@@ -104,7 +107,8 @@ function youtubeLines(y: StewardYouTube | 'unread'): string[] {
 function clientSection(f: StewardClientFacts, now: Date, many: boolean): string[] {
   const today = nzDateKey(now.toISOString())
   const lines = many ? [`【${f.client_name}】`] : []
-  lines.push(reviewLine(f))
+  const review = reviewLine(f)
+  if (review) lines.push(review)
   const card = weekCardLine(f.week_card, today)
   if (card) lines.push(card)
   lines.push(...youtubeLines(f.youtube))
