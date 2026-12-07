@@ -73,11 +73,19 @@ const HOOK_LINE = z
   })
   .strict();
 
+// Optional official-page citations (same idea as the postcard template). They do not change the render; the
+// material-only dual review checks each on-screen line against them. A line without one stays unverified.
+const SOURCE_URL = z.string().trim().min(1, { message: '出处链接不能为空' }).optional();
+const SOURCE_QUOTE = text(300).optional();
+const OFFICIAL_URL = /^https?:\/\/[^\s/]+\.[^\s/]+(\/\S*)?$/;
+
 const ITEM = z
   .object({
     text: text(48),
     clip: relFile('条目镜头', CLIP_EXTS),
     blurBackdrop: z.boolean(),
+    sourceUrl: SOURCE_URL,
+    sourceQuote: SOURCE_QUOTE,
   })
   .strict();
 
@@ -94,6 +102,12 @@ const PRICE = z
     layout: z.enum(['center', 'corner']).optional(),
     qualifierSize: z.number().int().min(30, { message: '限定语字号必须在 30 到 60 之间' }).max(60, { message: '限定语字号必须在 30 到 60 之间' }).optional(),
     footnoteBackdrop: z.boolean().optional(),
+    // sourceQuote backs the price line (fromLabel + amount); the other quotes back their own line and fall back to it.
+    sourceUrl: SOURCE_URL,
+    sourceQuote: SOURCE_QUOTE,
+    qualifierSourceQuote: SOURCE_QUOTE,
+    dateLineSourceQuote: SOURCE_QUOTE,
+    footnoteSourceQuote: SOURCE_QUOTE,
   })
   .strict();
 
@@ -123,6 +137,44 @@ export const frameSchema = z
     endCard: z.union([z.literal(false), frameEndSpec]).optional(),
   })
   .strict();
+
+interface SourceGroup {
+  path: Array<string | number>;
+  sourceUrl: string | undefined;
+  quotes: Array<string | undefined>;
+}
+
+/** A quote needs its page and a page needs a quote; the page must be a plain http(s) URL. */
+function checkSourceGroup(group: SourceGroup, ctx: z.RefinementCtx): void {
+  const hasQuote = group.quotes.some((quote) => quote !== undefined);
+  if (group.sourceUrl === undefined && !hasQuote) return;
+  if (group.sourceUrl === undefined || !hasQuote) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: group.path, message: '出处链接和出处片段要么都填，要么都不填' });
+    return;
+  }
+  if (!OFFICIAL_URL.test(group.sourceUrl)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: [...group.path, 'sourceUrl'], message: '出处链接必须是 http 或 https 网址' });
+  }
+}
+
+interface ListSourceShape {
+  sourceUrl?: string;
+  itemLabelSourceQuote?: string;
+  revealTitleSourceQuote?: string;
+  hook: { sourceUrl?: string; sourceQuote?: string };
+  items: Array<{ sourceUrl?: string; sourceQuote?: string }>;
+  price: { sourceUrl?: string; sourceQuote?: string; qualifierSourceQuote?: string; dateLineSourceQuote?: string; footnoteSourceQuote?: string };
+}
+
+function checkListSources(val: ListSourceShape, ctx: z.RefinementCtx): void {
+  checkSourceGroup({ path: [], sourceUrl: val.sourceUrl, quotes: [val.itemLabelSourceQuote, val.revealTitleSourceQuote] }, ctx);
+  checkSourceGroup({ path: ['hook'], sourceUrl: val.hook.sourceUrl, quotes: [val.hook.sourceQuote] }, ctx);
+  val.items.forEach((item, i) => {
+    checkSourceGroup({ path: ['items', i], sourceUrl: item.sourceUrl, quotes: [item.sourceQuote] }, ctx);
+  });
+  const p = val.price;
+  checkSourceGroup({ path: ['price'], sourceUrl: p.sourceUrl, quotes: [p.sourceQuote, p.qualifierSourceQuote, p.dateLineSourceQuote, p.footnoteSourceQuote] }, ctx);
+}
 
 /** Schema for the generic "what's included" checklist video template props. */
 export const ListReelPropsSchema = z
@@ -154,6 +206,8 @@ export const ListReelPropsSchema = z
       .object({
         clip: relFile('开场镜头', CLIP_EXTS),
         lines: z.tuple([HOOK_LINE, HOOK_LINE, HOOK_LINE]),
+        sourceUrl: SOURCE_URL,
+        sourceQuote: SOURCE_QUOTE,
       })
       .strict(),
     items: z
@@ -166,9 +220,14 @@ export const ListReelPropsSchema = z
     revealTitleSize: z.number().int().min(36, { message: '片尾标题字号必须在 36 到 60 之间' }).max(60, { message: '片尾标题字号必须在 36 到 60 之间' }).optional(),
     price: PRICE,
     frame: frameSchema.optional(),
+    // Citation page for itemLabel / revealTitle; each title has its own quote.
+    sourceUrl: SOURCE_URL,
+    itemLabelSourceQuote: SOURCE_QUOTE,
+    revealTitleSourceQuote: SOURCE_QUOTE,
   })
   .strict()
   .superRefine((val, ctx) => {
+    checkListSources(val, ctx);
     // The corner card sits in the lower right (x 270-960, from y=820) and must stay inside the 1248 safe-zone
     // floor and the 960 right edge, so its text blocks are capped to one line each.
     if (val.price.layout === 'corner') {

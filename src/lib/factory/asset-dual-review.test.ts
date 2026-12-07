@@ -106,7 +106,7 @@ describe('asset dual review decision', () => {
     }
     const claims = collectFactClaims(brief)
     expect(claims.find((claim) => claim.text === '99 day tour')).toMatchObject({ sourceUrl: '', sourceQuote: '' })
-    expect(claims.some((claim) => claim.text.includes('4999') && claim.sourceUrl === '')).toBe(true)
+    expect(claims.some((claim) => claim.text.includes('4,999') && claim.sourceUrl === '')).toBe(true)
     expect(claims.find((claim) => claim.text === 'Explore China')).toMatchObject({ sourceUrl: '', sourceQuote: '' })
     const decision = decideAssetDualReview(input({
       claims,
@@ -262,5 +262,100 @@ describe('pool entry', () => {
   it('does not take a video id that already belongs to another row', () => {
     const blocked = poolAfterPass([{ kind: 'meta_video', ref: '555', status: 'candidate' }], 'wo-1', 't', '555')
     expect(blocked.ok).toBe(false)
+  })
+})
+
+describe('list template official-page citations', () => {
+  const tour = 'https://example.com/tours/example-tour'
+  const page = [
+    'Example Tour Highlights. 9 Days from A$1,999 per person.',
+    'Per person, twin share. Departs 11 March 2027. Flights from Sydney included.',
+    'Ride the high-speed train. Enjoy an old harbour cruise. Example tour unveiled.',
+  ].join(' ')
+  const listBrief = () => ({
+    remotion: {
+      template: 'list',
+      props: {
+        sourceUrl: tour,
+        itemLabelSourceQuote: 'Example Tour Highlights.',
+        revealTitleSourceQuote: 'Example tour unveiled.',
+        itemLabel: 'HIGHLIGHTS',
+        revealTitle: 'EXAMPLE TOUR UNVEILED.',
+        hook: {
+          lines: [{ badge: null, text: 'FROM' }, { badge: null, text: 'A$1,999' }, { badge: '9', text: 'DAYS' }],
+          sourceUrl: tour,
+          sourceQuote: '9 Days from A$1,999 per person.',
+        },
+        items: [
+          { text: 'HIGH-SPEED TRAIN', sourceUrl: tour, sourceQuote: 'Ride the high-speed train.' },
+          { text: 'OLD HARBOUR CRUISE', sourceUrl: tour, sourceQuote: 'Enjoy an old harbour cruise.' } as Record<string, unknown>,
+        ],
+        price: {
+          fromLabel: 'FROM', currencyPrefix: 'A$', amount: 1999,
+          qualifier: 'PER PERSON · TWIN SHARE', dateLine: 'DEPARTS 11 MARCH 2027', footnote: 'FLIGHTS FROM SYDNEY INCLUDED',
+          sourceUrl: tour,
+          sourceQuote: 'from A$1,999 per person.',
+          qualifierSourceQuote: 'Per person, twin share.',
+          dateLineSourceQuote: 'Departs 11 March 2027.',
+          footnoteSourceQuote: 'Flights from Sydney included.',
+        },
+      },
+    },
+  })
+
+  it('collects every on-screen line with its own quote, price lines worded as rendered', () => {
+    const claims = collectFactClaims(listBrief())
+    expect(claims.find((claim) => claim.text === 'HIGHLIGHTS')).toMatchObject({ sourceUrl: tour, sourceQuote: 'Example Tour Highlights.' })
+    expect(claims.find((claim) => claim.text === 'EXAMPLE TOUR UNVEILED.')).toMatchObject({ sourceQuote: 'Example tour unveiled.' })
+    expect(claims.find((claim) => claim.text === '9')).toMatchObject({ sourceQuote: '9 Days from A$1,999 per person.' })
+    expect(claims.find((claim) => claim.text === 'FROM A$1,999')).toMatchObject({ sourceQuote: 'from A$1,999 per person.' })
+    expect(claims.find((claim) => claim.text === 'DEPARTS 11 MARCH 2027')).toMatchObject({ sourceQuote: 'Departs 11 March 2027.' })
+    expect(claims.every((claim) => claim.sourceUrl === tour)).toBe(true)
+  })
+
+  it('passes a list asset whose every line is backed by the official page', () => {
+    const decision = decideAssetDualReview(input({ claims: collectFactClaims(listBrief()), pages: { [tour]: page } }))
+    expect(decision.sudongpo).toEqual({ verdict: 'pass', reason: '官网对得上' })
+    expect(decision.passed).toBe(true)
+  })
+
+  it('stays unverified when any one item has no quote', () => {
+    const brief = listBrief()
+    const item = brief.remotion.props.items[1]
+    delete item.sourceUrl
+    delete item.sourceQuote
+    const decision = decideAssetDualReview(input({ claims: collectFactClaims(brief), pages: { [tour]: page } }))
+    expect(decision.sudongpo).toEqual({ verdict: 'unreadable', reason: UNVERIFIED })
+    expect(decision.passed).toBe(false)
+  })
+
+  it('fails when a price line quote is not on the page, and does not borrow another page\'s words', () => {
+    const wrongDate = listBrief()
+    wrongDate.remotion.props.price.dateLineSourceQuote = 'Departs 18 March 2027.'
+    expect(decideAssetDualReview(input({ claims: collectFactClaims(wrongDate), pages: { [tour]: page } })).sudongpo.reason).toBe('官网原文对不上')
+
+    const mismatch = listBrief()
+    mismatch.remotion.props.price.dateLine = 'DEPARTS 18 MARCH 2027'
+    expect(decideAssetDualReview(input({ claims: collectFactClaims(mismatch), pages: { [tour]: page } })).sudongpo).toEqual({ verdict: 'unreadable', reason: UNVERIFIED })
+  })
+
+  it('does not let a shorter amount match a longer price on the page', () => {
+    for (const amount of [1, 19, 199]) {
+      const brief = listBrief()
+      brief.remotion.props.price.amount = amount
+      const decision = decideAssetDualReview(input({ claims: collectFactClaims(brief), pages: { [tour]: page } }))
+      expect(decision.sudongpo).toEqual({ verdict: 'unreadable', reason: UNVERIFIED })
+    }
+    const hookOnly = listBrief()
+    hookOnly.remotion.props.hook.lines[1] = { badge: null, text: 'A$1' }
+    expect(decideAssetDualReview(input({ claims: collectFactClaims(hookOnly), pages: { [tour]: page } })).passed).toBe(false)
+  })
+
+  it('falls back to the price quote for a price line without its own quote', () => {
+    const brief = listBrief()
+    const price = brief.remotion.props.price as Record<string, unknown>
+    delete price.footnoteSourceQuote
+    expect(collectFactClaims(brief).find((claim) => claim.text === 'FLIGHTS FROM SYDNEY INCLUDED')).toMatchObject({ sourceQuote: 'from A$1,999 per person.' })
+    expect(decideAssetDualReview(input({ claims: collectFactClaims(brief), pages: { [tour]: page } })).passed).toBe(false)
   })
 })
