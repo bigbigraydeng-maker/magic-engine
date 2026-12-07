@@ -44,7 +44,7 @@ const PUBLIC_REASON: Record<string, string> = {
   click_expired: '这次点击过了 30 分钟才轮到后台处理，授权已过期，没传也没发',
   not_staged: '这条还没私享上传，YouTube 没发（要先私享上传、在 YouTube 工作室挂好纪录片，再点公开）；Facebook 照常',
   outlet_not_connected: 'Facebook 照常；YouTube 授权断了（频道还绑着，但没有对得上的有效授权），没发——要频道主人重新授权',
-  scheduled_no_click: '这条是排了时间、到点自动公开的，当时没人点，YouTube 不跟着发',
+  scheduled_no_click: '这条到点自动公开了 Facebook，但它不是从周卡「同意这一周」批的（或批的时候 YouTube 没接上），YouTube 不跟着发',
 }
 
 export interface ReceiptLike {
@@ -54,16 +54,42 @@ export interface ReceiptLike {
   detail: Record<string, unknown> | null
 }
 
+/**
+ * The gate labels read as the thing that must hold (「标题对得上画面」), so each is quoted and the line says how many
+ * did NOT hold — never 「检查没过：标题对得上画面」, which reads as if the title did match.
+ */
 function blockingText(detail: Record<string, unknown> | null): string {
   const blocking = Array.isArray(detail?.['blockingGates']) ? (detail!['blockingGates'] as Array<{ id?: string }>) : []
   const names = blocking.map((b) => GATE_LABEL[b.id as PublishGateId] ?? String(b.id)).filter(Boolean)
-  const list = names.length > 0 ? `：${names.join('、')}` : ''
+  const failed = (all: string) => (names.length > 0 ? `${all}有 ${names.length} 项没过：${names.map((n) => `「${n}」`).join('')}` : `${all}没过`)
   // Checked before any upload: nothing was put on the channel.
   if (detail?.['preflight'] === true) {
     const noDocumentary = rec(detail['documentary'])?.['kind'] === 'none' ? '（也对不上纪录片）' : ''
-    return `上传前检查没过${list}${noDocumentary}，YouTube 没传也没发；Facebook 照常`
+    return `${failed('上传前检查')}${noDocumentary}，YouTube 没传也没发；Facebook 照常`
   }
-  return `七项检查没全过${list}，没发`
+  return `${failed('七项检查')}，没发`
+}
+
+/** A go-public that rode on the week card's 「同意这一周」 (PM 2026-12-07 「跟」): nobody clicked this film at the hour. */
+function isWeekCard(r: ReceiptLike): boolean {
+  return r.stage === 'public_step' && r.detail?.['authorizationBasis'] === 'week_card'
+}
+
+const WEEK_CARD_REASON: Record<string, string> = {
+  click_not_found: '到点后台核对不到周卡授权的记录，YouTube 没跟着发；Facebook 照常',
+  click_expired: '到点后排队超过 30 分钟才轮到 YouTube，授权过期，没跟着发；Facebook 照常',
+  queue_failed: 'Facebook 照常；到点 YouTube 没排上（后台队列出错），没跟着发——找技术窗口',
+}
+
+/** The week-card wording where the click wording would mislead (「再点公开」 has no meaning at the hour). */
+function weekCardText(r: ReceiptLike): string | null {
+  if (r.status === 'published') return '到点跟着 Facebook 公开了，YouTube 读回确认是公开'
+  if (r.reason === 'not_staged') {
+    const inner = notStagedText(r.detail)
+    return inner === PUBLIC_REASON['not_staged'] ? '到点时这条还没私享上传，YouTube 没跟着发；Facebook 照常' : `到点 YouTube 没跟着发：${inner}`
+  }
+  if (r.reason === 'gates_not_passed') return `到点再核：${blockingText(r.detail).replace(/，没发$/, '')}，YouTube 没跟着发；Facebook 照常`
+  return (r.reason && WEEK_CARD_REASON[r.reason]) || null
 }
 
 function rec(v: unknown): Record<string, unknown> | null {
@@ -107,6 +133,8 @@ function notStagedText(detail: Record<string, unknown> | null): string {
 }
 
 export function receiptText(r: ReceiptLike): string {
+  const weekCard = isWeekCard(r) ? weekCardText(r) : null
+  if (weekCard) return weekCard
   if (r.status === 'published') return '已公开，YouTube 读回确认是公开'
   if (r.reason === 'not_staged') return notStagedText(r.detail)
   if (r.status === 'staged') return stagedText(r.detail)

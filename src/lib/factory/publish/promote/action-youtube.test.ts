@@ -14,10 +14,13 @@ vi.mock('@/lib/social/content-review', () => ({
 
 import { runPromote, YOUTUBE_NOTIFY_TIMEOUT_MS } from './action'
 import { authorizeScheduledReel } from './scheduled-authorize'
-import { runScheduledPromote } from './scheduled-action'
-import type { PromoteClick, PromoteDeps, PromoteResult, PromoteYouTube, TrafficRow } from './types'
+import { authorizeFromList } from './scheduled-authorize-list'
+import { buildContext } from './context'
+import { grantFingerprint, runScheduledPromote } from './scheduled-action'
+import { revokeGrant } from './scheduled-grants-admin'
+import type { PromoteClick, PromoteDeps, PromoteResult, PromoteYouTube, ScheduledRun, TrafficRow } from './types'
 import { clickRecordFromPayload, isRecordedClick } from '@/lib/youtube-publish/click-check'
-import { createPromoteYouTube, goPublicEventFromClick } from '@/lib/youtube-publish/go-public-trigger'
+import { createPromoteYouTube, goPublicEventFromClick, goPublicEventFromWeekCardRun } from '@/lib/youtube-publish/go-public-trigger'
 import type { GoPublicEventData } from '@/lib/youtube-publish/workflow'
 
 const ORDER_ID = 'c0000000-0000-4000-8000-0000000000a1'
@@ -50,11 +53,11 @@ function makeWorld(): World {
   }
 }
 
-interface Calls { person: PromoteClick[]; scheduled: PromoteClick[] }
+interface Calls { person: PromoteClick[]; scheduled: ScheduledRun[] }
 
 function recorder(behaviour: 'ok' | 'throws' | 'rejects' = 'ok'): PromoteYouTube & { calls: Calls } {
   const calls: Calls = { person: [], scheduled: [] }
-  const act = async (list: PromoteClick[], c: PromoteClick) => {
+  const act = async <T extends PromoteClick>(list: T[], c: T) => {
     list.push(c)
     if (behaviour === 'throws') throw new Error('youtube side exploded')
     if (behaviour === 'rejects') return Promise.reject(new Error('queue down'))
@@ -237,8 +240,8 @@ describe('the YouTube side can never change Facebook', () => {
   })
 })
 
-describe('scheduled go-public (nobody clicking at the time) → YouTube does not follow', () => {
-  it('week-card grant then the scheduled run: Facebook publishes, YouTube only gets the "scheduled, nobody clicked" note', async () => {
+describe('scheduled go-public armed without the week card list nod → YouTube does not follow', () => {
+  it('grant armed from a preview (not the week card list approval) then the scheduled run: Facebook publishes, YouTube only gets the "scheduled, nobody clicked" note', async () => {
     const yt = recorder()
     const deps = makeDeps(w, yt)
     const armed = await authorizeScheduledReel(deps, { orderId: ORDER_ID, adminEmail: ADMIN, previewToken: await previewToken(deps), source: 'run-1' })
@@ -249,7 +252,7 @@ describe('scheduled go-public (nobody clicking at the time) → YouTube does not
     expect(res.outcome).toBe('published')
     expect(yt.calls.person).toHaveLength(0)
     expect(yt.calls.scheduled).toHaveLength(1)
-    expect(yt.calls.scheduled[0]).toMatchObject({ clientId: CLIENT_ID, workOrderId: ORDER_ID, by: ADMIN })
+    expect(yt.calls.scheduled[0]).toMatchObject({ clientId: CLIENT_ID, workOrderId: ORDER_ID, by: ADMIN, weekCard: null })
   })
 
   it('a dry run of the scheduled executor tells YouTube nothing', async () => {
@@ -318,6 +321,116 @@ describe('the YouTube job reads back what this Facebook action really stores (no
     expect(res.outcome).toBe('published')
     expect(yt.calls.scheduled).toHaveLength(1)
     expect(isRecordedClick([clickRecordFromPayload(w.row.payload)], goPublicEventFromClick(yt.calls.scheduled[0]))).toBe(false)
+  })
+})
+
+/** The week card's 「同意这一周」 (scheduled mode) approves from the server-rebuilt list, as week-pack/wire.ts does. */
+async function armFromList(deps: PromoteDeps, follows?: { weekCardRunId: string }) {
+  const order = await deps.store.loadOrder(ORDER_ID)
+  if (!order) throw new Error('no order')
+  const ctx = await buildContext(deps, order)
+  if ('ok' in ctx) throw new Error(`context: ${ctx.error}`)
+  return authorizeFromList(deps, {
+    orderId: ORDER_ID, adminEmail: ADMIN, fingerprint: grantFingerprint(ctx), publishOn: '2026-10-20', listId: 'L1', dryRun: false,
+    ...(follows ? { youtubeFollows: follows } : {}),
+  })
+}
+const atTheHour = (deps: PromoteDeps) => {
+  w.now += 5 * 60 * 60 * 1000
+  return runScheduledPromote(deps, { orderId: ORDER_ID, executedBy: 'system:week-card:run-1', isApprover: (e) => e === ADMIN, dryRun: false })
+}
+
+describe('week card 「同意这一周」 also nods YouTube (PM 2026-12-07 「跟」)', () => {
+  it('approved from the week card: at the hour Facebook publishes, then YouTube is told once with the week card\'s nod', async () => {
+    const yt = recorder()
+    const deps = makeDeps(w, yt)
+    expect(await armFromList(deps, { weekCardRunId: 'card-run-1' })).toMatchObject({ ok: true, outcome: 'armed' })
+    const grant = w.row.payload['scheduled_go_public'] as Record<string, unknown>
+    expect(grant['youtube_follows']).toEqual({ week_card_run_id: 'card-run-1' })
+    expect(yt.calls.scheduled).toHaveLength(0) // approving is not publishing
+    expect((await atTheHour(deps)).outcome).toBe('published')
+    expect(yt.calls.person).toHaveLength(0)
+    expect(yt.calls.scheduled).toHaveLength(1)
+    expect(yt.calls.scheduled[0].weekCard).toEqual({ weekCardRunId: 'card-run-1', approvedBy: ADMIN, approvedAt: grant['authorized_at'] })
+  })
+
+  it('the production port queues an event the YouTube job\'s record check accepts; any changed field is refused', async () => {
+    const sent: GoPublicEventData[] = []
+    const port = createPromoteYouTube({
+      outlet: async () => ({ connected: true, channelId: 'UC_x' }),
+      send: async (event) => { sent.push(event.data as unknown as GoPublicEventData); return { event_ids: ['e1'] } },
+      saveReceipt: async () => undefined,
+      log: () => undefined,
+    })
+    const deps = makeDeps(w, port)
+    await armFromList(deps, { weekCardRunId: 'card-run-1' })
+    expect((await atTheHour(deps)).outcome).toBe('published')
+    expect(sent).toHaveLength(1)
+    expect(sent[0].weekCard?.cardRunId).toBe('card-run-1')
+    const stored = clickRecordFromPayload(w.row.payload)
+    expect(isRecordedClick([stored], sent[0])).toBe(true)
+    for (const change of [
+      { clickedBy: 'someone@example.com' }, { clickedAt: new Date(w.now + 1).toISOString() }, { nonce: '00000000-0000-4000-8000-0000000000ff' },
+      { weekCard: { cardRunId: 'card-run-2', approvedAt: sent[0].weekCard?.approvedAt ?? '' } },
+      { weekCard: { cardRunId: 'card-run-1', approvedAt: new Date(w.now).toISOString() } },
+    ]) {
+      expect(isRecordedClick([stored], { ...sent[0], ...change })).toBe(false)
+    }
+  })
+
+  it('approved from the daily list (no week card): YouTube is not told to follow', async () => {
+    const yt = recorder()
+    const deps = makeDeps(w, yt)
+    await armFromList(deps)
+    expect(w.row.payload['scheduled_go_public']).not.toHaveProperty('youtube_follows')
+    expect((await atTheHour(deps)).outcome).toBe('published')
+    expect(yt.calls.scheduled).toHaveLength(1)
+    expect(yt.calls.scheduled[0].weekCard).toBeNull()
+  })
+
+  it('a later daily-list approval never takes the week card\'s nod away; a week card after a daily list adds it', async () => {
+    const deps = makeDeps(w, recorder())
+    await armFromList(deps, { weekCardRunId: 'card-run-1' })
+    expect(await armFromList(deps)).toMatchObject({ ok: true, outcome: 'already_armed' })
+    expect((w.row.payload['scheduled_go_public'] as Record<string, unknown>)['youtube_follows']).toEqual({ week_card_run_id: 'card-run-1' })
+    const x = makeWorld()
+    const d2 = makeDeps(x, recorder())
+    await armFromList(d2)
+    expect(await armFromList(d2, { weekCardRunId: 'card-run-2' })).toMatchObject({ ok: true, outcome: 'armed' })
+    expect((x.row.payload['scheduled_go_public'] as Record<string, unknown>)['youtube_follows']).toEqual({ week_card_run_id: 'card-run-2' })
+  })
+
+  it('PM revokes the Facebook go-public before the hour: nothing publishes, YouTube is never told', async () => {
+    const yt = recorder()
+    const deps = makeDeps(w, yt)
+    await armFromList(deps, { weekCardRunId: 'card-run-1' })
+    expect(await revokeGrant(deps, { orderId: ORDER_ID, clientId: CLIENT_ID, by: ADMIN })).toEqual({ ok: true })
+    const res = await atTheHour(deps)
+    expect(res.outcome).not.toBe('published')
+    expect(w.log).not.toContain('meta.promote')
+    expect(yt.calls.scheduled).toHaveLength(0)
+    expect(yt.calls.person).toHaveLength(0)
+  })
+
+  it('Facebook fails at the hour: YouTube is never told, nod or not', async () => {
+    const yt = recorder()
+    const deps = makeDeps(w, yt)
+    await armFromList(deps, { weekCardRunId: 'card-run-1' })
+    w.promoteError = new Error('meta said no')
+    expect((await atTheHour(deps)).outcome).not.toBe('published')
+    expect(yt.calls.scheduled).toHaveLength(0)
+  })
+
+  it('the run cannot be replayed: a second wake-up after publishing does nothing more on either side', async () => {
+    const yt = recorder()
+    const deps = makeDeps(w, yt)
+    await armFromList(deps, { weekCardRunId: 'card-run-1' })
+    expect((await atTheHour(deps)).outcome).toBe('published')
+    const again = await runScheduledPromote(deps, { orderId: ORDER_ID, executedBy: 'system:week-card:run-1', isApprover: () => true, dryRun: false })
+    expect(again.outcome).not.toBe('published')
+    expect(w.log.filter((l) => l === 'meta.promote')).toHaveLength(1)
+    expect(yt.calls.scheduled).toHaveLength(1)
+    expect(goPublicEventFromWeekCardRun({ ...yt.calls.scheduled[0], weekCard: yt.calls.scheduled[0].weekCard! }).nonce).toBe(yt.calls.scheduled[0].requestId)
   })
 })
 

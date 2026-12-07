@@ -79,30 +79,44 @@ function weekCardLine(card: StewardWeekCard | 'unread', today: string): string |
   return `周卡：${weekSpan(card)}${weekday(card.approve_on)} ${mmdd(card.approve_on)} 点，今天不用点`
 }
 
-const FILM_GROUPS: Array<{ state: StewardFilmState; label: string; withReason?: boolean }> = [
+const FILM_GROUPS: Array<{ state: StewardFilmState; label: string; scheduledLabel?: string; withReason?: boolean }> = [
   { state: 'stopped', label: '被拦下', withReason: true },
   { state: 'needs_link', label: '已传私享、等本机定时窗口挂纪录片' },
-  { state: 'ready', label: '已传私享、纪录片挂好，等点公开' },
+  { state: 'ready', label: '已传私享、纪录片挂好，等点公开', scheduledLabel: '已传私享、纪录片挂好，到点跟着 Facebook 发' },
   { state: 'uploading', label: '正在传' },
   { state: 'not_uploaded', label: '还没传（每天早上自动补传，一次最多 4 条）' },
   { state: 'public', label: '已公开' },
 ]
 
+// PM 2026-12-07 回「跟」：周卡点同意 = 这几条片的 YouTube 也点了头，到点 Facebook 真发出去后 YouTube 跟着发。
 const CARD_MODE_NOTE: Record<string, string> = {
-  scheduled: '⚠️ 周卡现在是「到点自动公开」：你点周卡只放行 Facebook，YouTube 不跟着发',
+  scheduled: '周卡点同意后：勾上的片到点 Facebook 发出去，YouTube 跟着发；检查没过、纪录片没挂好的照样不发，撤掉的 Facebook 那条 YouTube 也不发',
   off: '⚠️ 周卡现在不管视频：点周卡不会公开视频',
+}
+
+/** 昨天到点自动公开的片，YouTube 跟没跟、为什么（没跟上的每条都写原因）。 */
+function hourRunLines(runs: Extract<StewardYouTube, { state: 'on' }>['hour_runs']): string[] {
+  if (runs === 'unread') return ['YouTube：今天读不到昨天到点的片 YouTube 跟没跟上，不代表没事']
+  if (runs.length === 0) return []
+  const name = (title: string | null) => (title ? quote(title) : '一条片')
+  const lines = [`昨天到点自动公开的 ${runs.length} 条，YouTube：`]
+  const followed = runs.filter((r) => r.followed)
+  if (followed.length > 0) lines.push(`· 跟着公开了：${followed.length} 条——${followed.map((r) => name(r.title)).join('')}`)
+  runs.filter((r) => !r.followed).forEach((r) => lines.push(`· 没跟上：${name(r.title)}——${r.text}`))
+  return lines
 }
 
 function youtubeLines(y: StewardYouTube | 'unread'): string[] {
   if (y === 'unread') return ['YouTube：今天读不到周卡上的片在 YouTube 走到哪了，不代表没事']
   if (y.state === 'no_channel') return []
-  const lines = [`YouTube（下周排了日子的 ${y.films.length} 条）：`]
+  const lines = [...hourRunLines(y.hour_runs), `YouTube（下周排了日子的 ${y.films.length} 条）：`]
   if (!y.connected) lines.push('· YouTube 授权不通（见最后一行自测），私享上传和公开都会停下')
   for (const g of FILM_GROUPS) {
     const films = y.films.filter((f) => f.state === g.state)
     if (films.length === 0) continue
-    if (g.withReason) films.forEach((f) => lines.push(`· ${g.label}：${quote(f.title)}——${f.text}`))
-    else lines.push(`· ${g.label}：${films.length} 条——${films.map((f) => quote(f.title)).join('')}`)
+    const label = y.card_mode === 'scheduled' && g.scheduledLabel ? g.scheduledLabel : g.label
+    if (g.withReason) films.forEach((f) => lines.push(`· ${label}：${quote(f.title)}——${f.text}`))
+    else lines.push(`· ${label}：${films.length} 条——${films.map((f) => quote(f.title)).join('')}`)
   }
   if (y.films.length > 0 && CARD_MODE_NOTE[y.card_mode]) lines.push(CARD_MODE_NOTE[y.card_mode])
   return lines

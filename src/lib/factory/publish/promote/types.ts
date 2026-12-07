@@ -118,6 +118,20 @@ export interface PromoteClick {
   at: string
 }
 
+/** The week card's 「同意这一周」 that also nodded YouTube for this film (PM 2026-12-07 「跟」), as recorded on its grant. */
+export interface WeekCardNod {
+  weekCardRunId: string
+  approvedBy: string
+  /** ISO time the week card was clicked (the grant's authorized_at). */
+  approvedAt: string
+}
+
+/** A scheduled go-public that really turned the film public on Facebook; `at` is the run's claim time. */
+export interface ScheduledRun extends PromoteClick {
+  /** The week card's nod for YouTube, or null when the grant carries none (YouTube then does not follow). */
+  weekCard: WeekCardNod | null
+}
+
 /**
  * The YouTube Shorts outlet, as the promote action sees it. Optional: absent = the action never touches YouTube.
  * Implementations resolve and never reject; whatever happens on YouTube is written into a YouTube receipt.
@@ -126,8 +140,11 @@ export interface PromoteClick {
 export interface PromoteYouTube {
   /** A person confirmed and this film's authorization was claimed: queue YouTube once for this click. */
   personConfirmed(click: PromoteClick): Promise<void>
-  /** A scheduled go-public ran with nobody clicking: YouTube does not follow, only a receipt says why. */
-  scheduledRan(run: PromoteClick): Promise<void>
+  /**
+   * A scheduled go-public ran at its hour. With the week card's nod on the grant: queue YouTube once for this run.
+   * Without it: YouTube does not follow, only a receipt says why.
+   */
+  scheduledRan(run: ScheduledRun): Promise<void>
 }
 
 export interface PromoteDeps {

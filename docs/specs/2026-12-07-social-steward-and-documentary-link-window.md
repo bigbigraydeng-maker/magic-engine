@@ -49,6 +49,6 @@ L1 平台能力（社媒支柱 · 发布环节的读数与提醒），不新增�
 
 ## 5. 已知限制
 
-- 正式环境周卡是「到点自动公开」模式（`WEEKLY_PACK_REEL_SCHEDULED_PUBLIC=true`）：点周卡只授权 Facebook 到点发，YouTube 到点时只写一条 `scheduled_no_click` 回执，不跟着发。要不要让 YouTube 跟着周卡走是规则改动，等 PM 拍板，不在本刀里改。总管消息里照实写出这一点。
+- 正式环境周卡是「到点自动公开」模式（`WEEKLY_PACK_REEL_SCHEDULED_PUBLIC=true`）：点周卡只授权 Facebook 到点发，YouTube 到点时只写一条 `scheduled_no_click` 回执，不跟着发。要不要让 YouTube 跟着周卡走是规则改动，等 PM 拍板，不在本刀里改。总管消息里照实写出这一点。（12-07 PM 回「跟」，改法见 `docs/specs/2026-12-07-youtube-follows-week-card.md`。）
 - YouTube 上传额度：默认一个项目每天约 6 条，自动补传一次最多排 4 条，剩下的第二天再排。
 - 本机窗口依赖 PM 的电脑开着、Chrome 开着且扩展连着；做不到时不绕路，靠第二天的总管消息提醒。

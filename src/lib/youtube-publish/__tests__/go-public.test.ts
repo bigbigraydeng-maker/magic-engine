@@ -12,6 +12,7 @@ import { loadGateResults, loadStagingChecks, type GateLoaderDeps } from '../gate
 import type { DocumentaryEpisode } from '../documentary'
 import { longVideoLinkFrom, recordLongVideoLink, type LinkInput, type StagedForLink } from '../long-video-link'
 import { readBackVideo } from '../client'
+import { verifyRecordedClick } from '../click-check'
 import { fetchFactoryVideo } from '@/lib/inngest/functions/youtube-publish'
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://proj.supabase.co'
@@ -191,13 +192,29 @@ describe('runGoPublic', () => {
     expect(r).toMatchObject({ status: 'blocked', reason: 'not_staged', noPublish: true, detail: { staging: stopped } })
     expect(deps.lastStaging).toHaveBeenCalledWith('c1', 'w1')
     const text = receiptText({ stage: r.stage, status: r.status, reason: r.reason ?? null, detail: r.detail ?? null })
-    expect(text).toBe('上传前检查没过：画面上没有价格，YouTube 没传也没发；Facebook 照常')
+    expect(text).toBe('上传前检查有 1 项没过：「画面上没有价格」，YouTube 没传也没发；Facebook 照常')
     expect(deps.grant).not.toHaveBeenCalled()
   })
 
   it('the upload-attempt lookup failing still leaves the plain not_staged receipt (never a failure)', async () => {
     const { deps } = goDeps({ findStaged: vi.fn(async () => null), lastStaging: vi.fn(async () => { throw new Error('db down') }) })
     expect(await runGoPublic(click, deps)).toMatchObject({ status: 'blocked', reason: 'not_staged' })
+  })
+
+  it('a week-card run (PM 2026-12-07 「跟」): the public step is told so, and every early stop is labelled with that card', async () => {
+    const weekCard = { cardRunId: 'card-run-1', approvedAt: '2026-12-04T03:00:00.000Z' }
+    const { deps } = goDeps()
+    await runGoPublic({ ...click, weekCard }, deps)
+    expect(deps.publicStep).toHaveBeenCalledWith({ clientId: 'c1', nonce: click.nonce, workOrderId: 'w1', basis: 'week_card' })
+    const notFound = await runGoPublic({ ...click, weekCard }, goDeps({ verifyClick: vi.fn(async () => false) }).deps)
+    expect(notFound.detail).toEqual({ authorizationBasis: 'week_card', weekCardRunId: 'card-run-1' })
+    const text = (r: ReceiptRow) => receiptText({ stage: r.stage, status: r.status, reason: r.reason ?? null, detail: r.detail ?? null })
+    expect(text(notFound)).toBe('到点后台核对不到周卡授权的记录，YouTube 没跟着发；Facebook 照常')
+    const noCopy = await runGoPublic({ ...click, weekCard }, goDeps({ findStaged: vi.fn(async () => null) }).deps)
+    expect(text(noCopy)).toBe('到点时这条还没私享上传，YouTube 没跟着发；Facebook 照常')
+    const stopped: StagingOutcome = { status: 'blocked', reason: 'gates_not_passed', detail: { preflight: true, blockingGates: [{ id: 'title_matches_footage', reason: 'fail' }] } }
+    const blocked = await runGoPublic({ ...click, weekCard }, goDeps({ findStaged: vi.fn(async () => null), lastStaging: vi.fn(async () => stopped) }).deps)
+    expect(text(blocked)).toBe('到点 YouTube 没跟着发：上传前检查有 1 项没过：「标题对得上画面」，YouTube 没传也没发；Facebook 照常')
   })
 
   it('a grant that cannot be written (e.g. the same click delivered twice) -> failed receipt, no public step', async () => {
@@ -445,6 +462,46 @@ describe('approval -> private upload -> documentary linked in Studio -> click, r
     expect(net.state).toMatchObject({ uploads: 0, statusWrites: 0 })
     expect(net.state.unexpected).toEqual([])
     expect(receipts.map((x) => `${x.stage}:${x.status}`)).toEqual(['staging:blocked'])
+  })
+
+  it('week-card run: real record check; linked film goes public once, labelled; a second delivery of the same run publishes nothing', async () => {
+    const net = fakeNetwork()
+    const { deps, receipts, approve, recordLink } = realChain(net.fetchImpl)
+    await approve()
+    await recordLink()
+    const runId = '77777777-7777-4777-8777-777777777777'
+    const ran = new Date().toISOString()
+    const approvedAt = '2026-12-04T03:00:00.000Z'
+    const record = {
+      auth: { status: 'consumed', request_id: runId, work_order_id: 'w1', authorized_by: 'pm@example.com', authorized_at: approvedAt, claimed_at: ran },
+      scheduled: { status: 'consumed', attempt_id: runId, work_order_id: 'w1', authorized_by: 'pm@example.com', authorized_at: approvedAt, youtube_follows: { week_card_run_id: 'card-run-1' } },
+    }
+    const real = { ...deps, verifyClick: (e: GoPublicEventData) => verifyRecordedClick(e, async () => [record]) }
+    const ev: GoPublicEventData = { ...click, nonce: runId, clickedAt: ran, weekCard: { cardRunId: 'card-run-1', approvedAt } }
+    const r = await runGoPublic(ev, real)
+    expect(r).toMatchObject({ status: 'published', noPublish: false, authorizedBy: 'pm@example.com', detail: { authorizationBasis: 'week_card' } })
+    expect(receiptText({ stage: r.stage, status: r.status, reason: r.reason ?? null, detail: r.detail ?? null })).toBe('到点跟着 Facebook 公开了，YouTube 读回确认是公开')
+    expect(net.state).toMatchObject({ uploads: 1, statusWrites: 1, privacy: 'public' })
+    const again = await runGoPublic(ev, real)
+    expect(again).toMatchObject({ status: 'failed', reason: 'go_public_error', noPublish: true })
+    expect(net.state).toMatchObject({ uploads: 1, statusWrites: 1 })
+    const noNod = { ...record, scheduled: { ...record.scheduled, youtube_follows: undefined } }
+    const other = await runGoPublic({ ...ev, nonce: '12121212-1212-4212-8212-121212121212' }, { ...deps, verifyClick: (e: GoPublicEventData) => verifyRecordedClick(e, async () => [noNod]) })
+    expect(other).toMatchObject({ status: 'blocked', reason: 'click_not_found' })
+    expect(net.state.statusWrites).toBe(1)
+    expect(receipts.filter((x) => x.stage === 'public_step').map((x) => x.status)).toEqual(['published', 'failed', 'blocked'])
+  })
+
+  it('week-card run on a film whose seven checks fail at the hour: blocked, labelled, the reason reads as the hour', async () => {
+    const net = fakeNetwork()
+    const { deps, approve } = realChain(net.fetchImpl)
+    await approve() // staged, but the documentary is never linked -> the long-video gate fails at the hour
+    const ev: GoPublicEventData = { ...nowClick('13131313-1313-4313-8313-131313131313'), weekCard: { cardRunId: 'card-run-1', approvedAt: '2026-12-04T03:00:00.000Z' } }
+    const r = await runGoPublic(ev, deps)
+    expect(r).toMatchObject({ status: 'blocked', reason: 'gates_not_passed', noPublish: true, detail: { authorizationBasis: 'week_card' } })
+    expect(receiptText({ stage: r.stage, status: r.status, reason: r.reason ?? null, detail: r.detail ?? null }))
+      .toBe('到点再核：七项检查有 1 项没过：「已挂关联长视频」，YouTube 没跟着发；Facebook 照常')
+    expect(net.state).toMatchObject({ uploads: 1, statusWrites: 0, privacy: 'private' })
   })
 
   it('read-back still private after the update -> receipt is not published', async () => {

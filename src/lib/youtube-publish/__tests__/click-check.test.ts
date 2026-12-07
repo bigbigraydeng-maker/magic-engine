@@ -60,3 +60,48 @@ describe('verifyRecordedClick', () => {
     await expect(verifyRecordedClick(ev, async () => { throw new Error('db down') })).rejects.toThrow('db down')
   })
 })
+
+describe('isRecordedClick · a week-card scheduled run (PM 2026-12-07 「跟」)', () => {
+  const approvedAt = '2026-12-11T03:00:00.000Z'
+  const ranAt = '2026-12-14T05:00:00.000Z'
+  const wev: GoPublicEventData = { ...ev, clickedAt: ranAt, weekCard: { cardRunId: 'card-run-1', approvedAt } }
+  const runAuth = { status: 'consumed', request_id: ev.nonce, work_order_id: ev.workOrderId, authorized_by: ev.clickedBy, authorized_at: approvedAt, claimed_at: ranAt }
+  const grant = {
+    status: 'consumed', attempt_id: ev.nonce, work_order_id: ev.workOrderId, authorized_by: ev.clickedBy, authorized_at: approvedAt,
+    card_run_id: 'daily-list:abc', youtube_follows: { week_card_run_id: 'card-run-1' },
+  }
+
+  it('the run as Facebook recorded it, under the week card nod from that card, counts (closed out or still claimed)', () => {
+    expect(isRecordedClick([rec(runAuth, grant)], wev)).toBe(true)
+    expect(isRecordedClick([rec({ ...runAuth, status: 'claimed' }, { ...grant, status: 'claimed' })], wev)).toBe(true)
+  })
+
+  it.each([
+    ['no nod on the schedule (approved from the daily list, or YouTube was not connected at the click)', { youtube_follows: undefined }],
+    ['a nod from another week card', { youtube_follows: { week_card_run_id: 'card-run-2' } }],
+    ['a nod without a card run', { youtube_follows: {} }],
+    ['another attempt (a different run)', { attempt_id: '33333333-3333-4333-8333-333333333333' }],
+    ['a schedule still armed (never ran)', { status: 'armed' }],
+    ['a revoked schedule', { status: 'revoked' }],
+    ['another approver on the schedule', { authorized_by: 'someone@example.com' }],
+    ['another approval time on the schedule', { authorized_at: '2026-12-10T03:00:00.000Z' }],
+    ['another film on the schedule', { work_order_id: '44444444-4444-4444-8444-444444444444' }],
+  ])('%s does not count', (_label, change) => {
+    expect(isRecordedClick([rec(runAuth, { ...grant, ...change })], wev)).toBe(false)
+  })
+
+  it.each([
+    ['another request id', { request_id: '33333333-3333-4333-8333-333333333333' }],
+    ['another claim time', { claimed_at: '2026-12-14T05:00:01.000Z' }],
+    ['another person', { authorized_by: 'someone@example.com' }],
+    ['a Facebook claim that failed', { status: 'failed' }],
+  ])('the Facebook claim with %s does not count', (_label, change) => {
+    expect(isRecordedClick([rec({ ...runAuth, ...change }, grant)], wev)).toBe(false)
+  })
+
+  it('no schedule at all (a person click record) never passes as a week-card run, and a week-card run never passes as a click', () => {
+    expect(isRecordedClick([rec(runAuth, null)], wev)).toBe(false)
+    const { weekCard: _drop, ...asClick } = wev
+    expect(isRecordedClick([rec(runAuth, grant)], asClick)).toBe(false)
+  })
+})
