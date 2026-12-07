@@ -48,7 +48,11 @@ async function precheck(
 /** Arms a grant for one reel the admin approved on the daily list. */
 export async function authorizeFromList(
   deps: PromoteDeps,
-  input: { orderId: string; adminEmail: string; fingerprint: string; publishOn: string; listId: string; dryRun: boolean },
+  input: {
+    orderId: string; adminEmail: string; fingerprint: string; publishOn: string; listId: string; dryRun: boolean
+    /** Only the week card's 「同意这一周」 passes this: that click also nods YouTube for this film. */
+    youtubeFollows?: { weekCardRunId: string }
+  },
 ): Promise<ListAuthorizeResult> {
   const order = await deps.store.loadOrder(input.orderId)
   if (!order) return no(404, 'not_found', '找不到这个工单')
@@ -57,7 +61,10 @@ export async function authorizeFromList(
   const { ctx, publishOn, fingerprint } = checked
   const prior = readGrant(ctx.row.payload)
   if (prior && (prior.status === 'claimed' || prior.status === 'consumed')) return no(409, 'in_flight', '这条正在发或已经发过')
-  if (prior?.status === 'armed' && prior.fingerprint === fingerprint && prior.publish_on === publishOn) {
+  // The same film already armed for the same content and day stays as it is, unless this is the week card adding
+  // YouTube's nod to a grant that lacks it (a later daily-list approval never takes a week card's nod away).
+  if (prior?.status === 'armed' && prior.fingerprint === fingerprint && prior.publish_on === publishOn
+    && (prior.youtube_follows !== undefined || !input.youtubeFollows)) {
     return { ok: true, outcome: 'already_armed', publishOn, fingerprint }
   }
   if (input.dryRun) return { ok: true, outcome: 'armed', publishOn, fingerprint }
@@ -65,6 +72,7 @@ export async function authorizeFromList(
     status: 'armed', work_order_id: order.id, publish_on: publishOn, fingerprint,
     card_run_id: `daily-list:${input.listId}`, authorized_by: input.adminEmail, authorized_at: deps.now().toISOString(),
     catalog_version_at_approval: ctx.factCheck.catalog_version,
+    ...(input.youtubeFollows ? { youtube_follows: { week_card_run_id: input.youtubeFollows.weekCardRunId } } : {}),
   }
   const res = await mutatePayload(deps, ctx.row, (cur) => {
     const latest = readGrant(cur)

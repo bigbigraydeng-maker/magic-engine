@@ -4,7 +4,11 @@
  * - A person confirmed and the Facebook side claimed this film's authorization → queue ONE YouTube go-public
  *   request. That event is the only source of YouTube's one-time grant: bound to this work order, carrying who
  *   clicked and when; its id is the click id, so the same click can never queue two runs.
- * - A scheduled go-public ran at its time with nobody clicking → YouTube does not follow; one receipt says why.
+ * - A scheduled go-public ran at its time and really turned the film public on Facebook:
+ *   - its grant carries the week card's nod (PM 2026-12-07 「跟」: 「同意这一周」 also nods YouTube for the films it
+ *     approved) → queue ONE YouTube go-public request for this run, labelled as a week-card run, bound to the person
+ *     who clicked the week card; its id is the run id, so the same run can never queue two;
+ *   - no nod → YouTube does not follow; one receipt says why.
  *
  * Never throws and never delays, changes or fails the Facebook side: every outcome is written into a YouTube
  * receipt instead. Only clients whose YouTube outlet is truly connected (outlet.ts) are touched; a client with no
@@ -13,10 +17,10 @@
 
 import { randomUUID } from 'node:crypto'
 import { sendInngestEvent } from '@/lib/workflows/inngest-event'
-import type { PromoteClick, PromoteYouTube } from '@/lib/factory/publish/promote/types'
+import type { PromoteClick, PromoteYouTube, ScheduledRun } from '@/lib/factory/publish/promote/types'
 import { readYouTubeOutlet, type YouTubeOutlet } from './outlet'
 import { insertReceipt, type ReceiptRow } from './store'
-import { YOUTUBE_GO_PUBLIC_REQUESTED_EVENT, type GoPublicEventData } from './workflow'
+import { WEEK_CARD_BASIS, YOUTUBE_GO_PUBLIC_REQUESTED_EVENT, type GoPublicEventData } from './workflow'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -71,7 +75,10 @@ export async function requestYouTubeGoPublic(click: GoPublicEventData, deps: GoP
     deps.log(`malformed click for work order ${String(click.workOrderId).slice(0, 40)}; not queued`)
     return 'invalid'
   }
-  const who = { authorizationNonce: click.nonce, authorizedBy: click.clickedBy }
+  const who = {
+    authorizationNonce: click.nonce, authorizedBy: click.clickedBy,
+    ...(click.weekCard ? { detail: { authorizationBasis: WEEK_CARD_BASIS, weekCardRunId: click.weekCard.cardRunId } } : {}),
+  }
   const outlet = await outletOrReceipt(deps, click.clientId, click.workOrderId, who)
   if (!outlet) return 'queue_failed'
   if (!outlet.channelId) return 'no_channel'
@@ -83,7 +90,7 @@ export async function requestYouTubeGoPublic(click: GoPublicEventData, deps: GoP
     await deps.send({ id: `youtube-go-public:${click.nonce}`, name: YOUTUBE_GO_PUBLIC_REQUESTED_EVENT, data: { ...click } })
     return 'queued'
   } catch (err) {
-    await notSent(deps, click.clientId, click.workOrderId, { status: 'failed', reason: 'queue_failed', channelId: outlet.channelId, ...who, detail: { step: 'queue', error: errText(err) } })
+    await notSent(deps, click.clientId, click.workOrderId, { status: 'failed', reason: 'queue_failed', channelId: outlet.channelId, ...who, detail: { ...who.detail, step: 'queue', error: errText(err) } })
     return 'queue_failed'
   }
 }
@@ -104,6 +111,18 @@ export function goPublicEventFromClick(click: PromoteClick): GoPublicEventData {
   return { clientId: click.clientId, nonce: click.requestId, workOrderId: click.workOrderId, clickedBy: click.by, clickedAt: click.at }
 }
 
+/**
+ * A scheduled run under the week card's nod -> the YouTube request it queues. The run id is the nonce; "clicked by"
+ * is the person who clicked the week card; "clicked at" is the run's claim time (the one-time grant is dated from it,
+ * so it is still fresh when the job runs right after). The job re-checks all of it against the Facebook record.
+ */
+export function goPublicEventFromWeekCardRun(run: ScheduledRun & { weekCard: NonNullable<ScheduledRun['weekCard']> }): GoPublicEventData {
+  return {
+    clientId: run.clientId, nonce: run.requestId, workOrderId: run.workOrderId, clickedBy: run.weekCard.approvedBy, clickedAt: run.at,
+    weekCard: { cardRunId: run.weekCard.weekCardRunId, approvedAt: run.weekCard.approvedAt },
+  }
+}
+
 /** The production `PromoteYouTube` port (wired in promote/deps.ts). Both methods resolve, never reject. */
 export function createPromoteYouTube(deps: GoPublicTriggerDeps = productionDeps): PromoteYouTube {
   return {
@@ -111,7 +130,8 @@ export function createPromoteYouTube(deps: GoPublicTriggerDeps = productionDeps)
       await requestYouTubeGoPublic(goPublicEventFromClick(click), deps)
     },
     scheduledRan: async (run) => {
-      await recordScheduledNoClick(run, deps)
+      if (run.weekCard) await requestYouTubeGoPublic(goPublicEventFromWeekCardRun({ ...run, weekCard: run.weekCard }), deps)
+      else await recordScheduledNoClick(run, deps)
     },
   }
 }

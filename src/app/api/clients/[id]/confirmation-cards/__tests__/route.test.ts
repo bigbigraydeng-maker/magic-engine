@@ -24,7 +24,12 @@ vi.mock('@/lib/confirmation-card', async (importOriginal) => {
 })
 
 import { GO_LIVE_GENERIC_REFUSAL } from '@/lib/ads-go-live/generic-block'
-import { GO_LIVE_WHAT } from '@/lib/ads-strategy/paused-draft-copy'
+import { GO_LIVE_WHAT, PAUSE_AD_SET_WHAT } from '@/lib/ads-strategy/paused-draft-copy'
+import {
+  MONEY_GENERIC_REFUSAL_BUDGET,
+  MONEY_GENERIC_REFUSAL_PAUSE,
+  MONEY_GENERIC_UNREAD,
+} from '@/lib/action-submission/money-card-generic-block'
 import { GET, POST } from '../route'
 import { POST as decidePOST } from '../[runId]/decision/route'
 
@@ -43,9 +48,33 @@ function access(role: 'admin' | 'client-viewer', allowedClientId: string | null)
   }
 }
 
-function kernelWithCard(what: string, subjectKey: string) {
+type DbRead = { data: unknown[] | null; error: { message: string } | null }
+
+/** Answers flywheel_actions reads: money-card holds when asked for them, nothing otherwise. */
+function fakeDb(moneyRows: unknown[] = [], fail = false) {
+  return {
+    from: () => {
+      const filters = new Map<string, unknown>()
+      const read = (): DbRead => {
+        if (fail) return { data: null, error: { message: 'down' } }
+        return { data: filters.get('action_type') === 'ads.money_card' ? moneyRows : [], error: null }
+      }
+      const query = {
+        select: () => query,
+        eq: (column: string, value: unknown) => { filters.set(column, value); return query },
+        order: () => query,
+        limit: () => query,
+        then: (resolve: (value: DbRead) => unknown) => resolve(read()),
+      }
+      return query
+    },
+  }
+}
+
+function kernelWithCard(what: string, subjectKey: string, db = fakeDb()) {
   return {
     name: 'kernel',
+    supabase: db,
     requireRun: async () => ({
       client_id: CLIENT,
       input: {
@@ -196,6 +225,49 @@ describe('confirmation card routes', () => {
       { params: { id: CLIENT, runId: RUN } },
     )
     expect(decline.status).toBe(409)
+    expect(mocks.decideConfirmationCard).not.toHaveBeenCalled()
+  })
+
+  it('refuses to confirm or decline a money card here, so its own route can still write', async () => {
+    mocks.requirePaidClientAccess.mockResolvedValue(access('admin', null))
+    const hold = { payload: { kind: 'money_card', lane: 'budget', cardRunId: RUN, status: 'holding' } }
+    const kernel = kernelWithCard('记下要不要调每周预算', 'budget:set-1', fakeDb([hold]))
+    for (const resolution of ['confirm', 'decline'] as const) {
+      mocks.createKernel.mockReturnValueOnce(kernel)
+      const res = await decidePOST(
+        post(`http://localhost/api/clients/${CLIENT}/confirmation-cards/${RUN}/decision`, {
+          resolution,
+          expectedDecisionId: DECISION,
+          fingerprint: FINGERPRINT,
+        }),
+        { params: { id: CLIENT, runId: RUN } },
+      )
+      expect(res.status).toBe(409)
+      expect(await res.json()).toEqual({ error: MONEY_GENERIC_REFUSAL_BUDGET })
+    }
+    expect(mocks.decideConfirmationCard).not.toHaveBeenCalled()
+  })
+
+  it('refuses budget and pause-ad-set cards by their wording, and when the ledger cannot be read', async () => {
+    mocks.requirePaidClientAccess.mockResolvedValue(access('admin', null))
+    const cases = [
+      { kernel: kernelWithCard('把广告组 组 的日预算从 10.00 调到 8.00（-20%）', 'budget:set-1'), error: MONEY_GENERIC_REFUSAL_BUDGET },
+      { kernel: kernelWithCard(PAUSE_AD_SET_WHAT, 'pause-set:abc'), error: MONEY_GENERIC_REFUSAL_PAUSE },
+      { kernel: kernelWithCard('记下要不要调每周预算', 'weekly-budget', fakeDb([], true)), error: MONEY_GENERIC_UNREAD },
+    ]
+    for (const item of cases) {
+      mocks.createKernel.mockReturnValueOnce(item.kernel)
+      const res = await decidePOST(
+        post(`http://localhost/api/clients/${CLIENT}/confirmation-cards/${RUN}/decision`, {
+          resolution: 'confirm',
+          expectedDecisionId: DECISION,
+          fingerprint: FINGERPRINT,
+        }),
+        { params: { id: CLIENT, runId: RUN } },
+      )
+      expect(res.status).toBe(409)
+      expect(await res.json()).toEqual({ error: item.error })
+    }
     expect(mocks.decideConfirmationCard).not.toHaveBeenCalled()
   })
 

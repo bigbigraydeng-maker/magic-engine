@@ -101,6 +101,32 @@ describe('loadStewardFacts', () => {
     expect(f.youtube).toMatchObject({ card_mode: 'off' })
   })
 
+  it('🔴 过去 24 小时到点自动公开的片：周卡点过头的和没点头的都列出，带片名；更早的、人点公开的、别的客户的不混进来', async () => {
+    const data = db()
+    const run = (request_id: string, client: string, wo: string, status: string, reason: string | null, detail: Record<string, unknown> | null, at: string) =>
+      ({ request_id, client_id: client, work_order_id: wo, stage: 'public_step', status, reason, video_id: null, detail, created_at: at })
+    data.youtube_publish_receipts.push(
+      run('h1', A, 'wo-1', 'published', null, { authorizationBasis: 'week_card', weekCardRunId: 'run-1' }, '2026-12-06T05:05:00Z'),
+      run('h2', A, 'wo-2', 'stopped', 'gates_not_passed', { authorizationBasis: 'week_card', failed: [{ name: '已挂关联长视频' }] }, '2026-12-06T05:05:00Z'),
+      run('h3', A, 'wo-next', 'stopped', 'scheduled_no_click', null, '2026-12-06T05:06:00Z'),
+      run('old', A, 'wo-undated', 'published', null, { authorizationBasis: 'week_card' }, '2026-12-05T05:00:00Z'),
+      run('person', A, 'wo-1', 'published', null, null, '2026-12-06T04:00:00Z'),
+      run('other', OTHER, 'wo-9', 'published', null, { authorizationBasis: 'week_card' }, '2026-12-06T05:05:00Z'),
+    )
+    setup(data)
+    const f = await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)
+    const runs = f.youtube !== 'unread' && f.youtube.state === 'on' ? f.youtube.hour_runs : 'unread'
+    expect(runs).not.toBe('unread')
+    const list = runs === 'unread' ? [] : runs
+    expect(list.map((r) => [r.work_order_id, r.title, r.followed])).toEqual([
+      ['wo-next', 'Following week film', false],
+      ['wo-1', 'Shanghai in 30 seconds', true],
+      ['wo-2', 'Beijing walls', false],
+    ])
+    expect(list.find((r) => r.work_order_id === 'wo-2')?.text).toContain('YouTube 没跟着发')
+    expect(list.find((r) => r.work_order_id === 'wo-next')?.text).toContain('YouTube 不跟着发')
+  })
+
   it('没绑 YouTube 频道 → 记「没开」，不去读 YouTube 回执', async () => {
     const data = db()
     data.clients[0].youtube_channel_id = null

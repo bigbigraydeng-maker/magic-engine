@@ -69,6 +69,12 @@ function sourceOf(obj: Record<string, unknown>, quoteKey = 'sourceQuote'): Pick<
   }
 }
 
+/** A line may carry its own quote (`<key>SourceQuote`, e.g. placeSourceQuote); otherwise the object's sourceQuote. */
+function sourceFor(obj: Record<string, unknown>, key: string): Pick<FactClaim, 'sourceUrl' | 'sourceQuote'> {
+  const own = `${key}SourceQuote`
+  return sourceOf(obj, typeof obj[own] === 'string' ? own : 'sourceQuote')
+}
+
 function addLines(obj: Record<string, unknown>, claims: FactClaim[], seen: Set<string>): void {
   if (!Array.isArray(obj.lines)) return
   for (const line of obj.lines) {
@@ -83,11 +89,20 @@ function addLines(obj: Record<string, unknown>, claims: FactClaim[], seen: Set<s
   }
 }
 
+const PRICE_LINES = ['qualifier', 'dateLine', 'footnote'] as const
+
+/**
+ * One claim per line of the price card, worded as rendered (amount with thousands separators).
+ * Every line shares the price's one sourceUrl, so all of them must sit on the same official page.
+ */
 function addPrice(obj: Record<string, unknown>, claims: FactClaim[], seen: Set<string>): boolean {
   if (typeof obj.amount !== 'number' || typeof obj.fromLabel !== 'string') return false
-  const parts = [obj.fromLabel, obj.currencyPrefix, obj.amount, obj.qualifier, obj.dateLine, obj.footnote]
-  const text = parts.filter((part) => typeof part === 'string' || typeof part === 'number').join(' ')
-  addClaim(claims, seen, { text, ...sourceOf(obj) })
+  const prefix = typeof obj.currencyPrefix === 'string' ? obj.currencyPrefix : ''
+  addClaim(claims, seen, { text: `${obj.fromLabel} ${prefix}${obj.amount.toLocaleString('en-US')}`, ...sourceOf(obj) })
+  for (const key of PRICE_LINES) {
+    const line = obj[key]
+    if (typeof line === 'string') addClaim(claims, seen, { text: line, ...sourceFor(obj, key) })
+  }
   return true
 }
 
@@ -99,7 +114,7 @@ function addObjectFacts(obj: Record<string, unknown>, claims: FactClaim[], seen:
   if (typeof obj.place === 'string') addClaim(claims, seen, { text: obj.place, ...sourceOf(obj, 'placeSourceQuote') })
   if (priced) return
   for (const key of COPY_KEYS) {
-    if (typeof obj[key] === 'string') addClaim(claims, seen, { text: obj[key], ...sourceOf(obj) })
+    if (typeof obj[key] === 'string') addClaim(claims, seen, { text: obj[key], ...sourceFor(obj, key) })
   }
 }
 
@@ -110,7 +125,11 @@ function walkFacts(value: unknown, claims: FactClaim[], seen: Set<string>): void
   }
   if (!isRecord(value)) return
   addObjectFacts(value, claims, seen)
-  for (const child of Object.values(value)) walkFacts(child, claims, seen)
+  for (const [key, child] of Object.entries(value)) {
+    // addLines already took each line with its inherited source; walking in again would re-add it without one.
+    if (key === 'lines' && Array.isArray(child)) continue
+    walkFacts(child, claims, seen)
+  }
 }
 
 /** On-screen facts. A fact with no source is kept so a missing citation cannot pass. */
@@ -128,8 +147,15 @@ export function quoteOnPage(quote: string, page: string): boolean {
   return needle.length > 0 && normalize(page).includes(needle)
 }
 
+/** Thousands separators are joined first, so "4,500" is one number and "4" alone cannot match it. */
 function factTokens(value: string): string[] {
-  return value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(/\s+/).filter(Boolean)
+  return value
+    .replace(/(\d),(?=\d{3}(?!\d))/g, '$1')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
 }
 
 function tokensInOrder(line: string[], quote: string[]): boolean {

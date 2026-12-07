@@ -20,7 +20,7 @@ function film(over: Partial<StewardFilm>): StewardFilm {
 }
 
 function yt(over: Partial<Extract<StewardYouTube, { state: 'on' }>> = {}): StewardYouTube {
-  return { state: 'on', connected: true, card_mode: 'now', films: [], truncated: false, ...over }
+  return { state: 'on', connected: true, card_mode: 'now', films: [], truncated: false, hour_runs: [], ...over }
 }
 
 function facts(over: Partial<StewardClientFacts> = {}): StewardClientFacts {
@@ -99,10 +99,30 @@ describe('社媒总管消息', () => {
     expect(text).toContain('「China Unveiled short 2 — floor 22, just…」')
   })
 
-  it('🔴 周卡是「到点自动公开」时写明：点周卡只放行 Facebook，YouTube 不跟着发', () => {
+  it('🔴 周卡是「到点自动公开」时写明（PM 12-07「跟」）：点同意后到点 Facebook 发出去 YouTube 跟着发；检查没过、纪录片没挂好、撤掉的照样不发', () => {
     const one = [film({ state: 'ready' })]
-    expect(buildStewardMessage([facts({ youtube: yt({ card_mode: 'scheduled', films: one }) })], MON, 'unused')).toContain('YouTube 不跟着发')
-    expect(buildStewardMessage([facts({ youtube: yt({ card_mode: 'now', films: one }) })], MON, 'unused')).not.toContain('⚠️')
+    const scheduled = buildStewardMessage([facts({ youtube: yt({ card_mode: 'scheduled', films: one }) })], MON, 'unused')
+    expect(scheduled).toContain('到点跟着 Facebook 发')
+    expect(scheduled).toContain('检查没过、纪录片没挂好的照样不发')
+    expect(scheduled).toContain('撤掉的 Facebook 那条 YouTube 也不发')
+    expect(scheduled).not.toContain('等点公开')
+    const now = buildStewardMessage([facts({ youtube: yt({ card_mode: 'now', films: one }) })], MON, 'unused')
+    expect(now).toContain('等点公开')
+    expect(now).not.toContain('⚠️')
+  })
+
+  it('🔴 昨天到点自动公开的片：跟上的按条数列，没跟上的逐条写原因；读不到照实说', () => {
+    const runs = [
+      { work_order_id: 'a', title: 'Train film', followed: true, text: '到点跟着 Facebook 公开了', at: '2026-12-06T05:00:00Z' },
+      { work_order_id: 'b', title: 'Floor film', followed: false, text: '到点再核：七项检查有 1 项没过：「已挂关联长视频」，YouTube 没跟着发；Facebook 照常', at: '2026-12-06T05:00:00Z' },
+    ]
+    const text = buildStewardMessage([facts({ youtube: yt({ card_mode: 'scheduled', hour_runs: runs }) })], MON, 'unused')
+    expect(text).toContain('昨天到点自动公开的 2 条，YouTube：')
+    expect(text).toContain('· 跟着公开了：1 条——「Train film」')
+    expect(text).toContain('· 没跟上：「Floor film」——到点再核：七项检查有 1 项没过：「已挂关联长视频」')
+    const unread = buildStewardMessage([facts({ youtube: yt({ hour_runs: 'unread' }) })], MON, 'unused')
+    expect(unread).toContain('今天读不到昨天到点的片 YouTube 跟没跟上，不代表没事')
+    expect(buildStewardMessage([facts()], MON, 'unused')).not.toContain('昨天到点')
   })
 
   it('YouTube 授权不通 → 写明私享上传和公开都会停下', () => {
