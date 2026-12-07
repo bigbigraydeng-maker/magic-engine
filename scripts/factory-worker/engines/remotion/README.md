@@ -47,6 +47,7 @@ node render.mjs --props <props.json> --out <out.mp4> [--public-dir <素材目录
 | `price` | `{ backdropClip, fromLabel, currencyPrefix(直接拼在金额前，如 `A$`), amount(正整数), qualifier, dateLine, footnote }` |
 | `price.dateLine` | 可选；不写＝价格页不显示日期那一行 |
 | `price.footnoteSize` | 可选整数 30–60，脚注字号，缺省 30 |
+| 出处（可选） | 不影响画面，只给「仅素材」工单的苏东坡官网核对用：`hook.sourceUrl`+`hook.sourceQuote`（覆盖开场 3 行和徽章）、每条 `items[i].sourceUrl`+`sourceQuote`、顶层 `sourceUrl`+`itemLabelSourceQuote`/`revealTitleSourceQuote`、`price.sourceUrl`+`sourceQuote`（价格那行）及可选的 `qualifierSourceQuote`/`dateLineSourceQuote`/`footnoteSourceQuote`（不写就用 `sourceQuote`）。链接和片段要么都填要么都不填；出片机只查格式，片段是否真在官网、是否按顺序含这句话由苏东坡核。屏幕上任何一行没有出处 = 未核验，进不了素材池 |
 
 时长随 `beats` 与条目数动态计算：开场 4 拍，每条目 2 拍，价格揭晓 8 拍（`src/timing.ts`），没有写死条目数。
 
