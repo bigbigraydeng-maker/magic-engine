@@ -61,8 +61,10 @@ function gateLoaderDeps(): GateLoaderDeps {
 function deps(over: Partial<TitleDeps> = {}, row: Partial<TitleOrderRow> = {}) {
   const writes: Array<{ brief: Record<string, unknown>; expected: string; nowIso: string }> = []
   const d: TitleDeps = {
-    readOrder: async () => ({ id: WO, status: 'published', brief: BRIEF, updated_at: '2026-12-01T14:08:32.66609+00:00', ...row }),
+    readOrder: async () => ({ id: WO, status: 'published', brief: BRIEF, updated_at: '2026-12-01T14:08:32.66609+00:00', master_brief_id: null, ...row }),
     receiptFacts: async () => [{ workOrderId: WO, stage: 'staging', status: 'blocked', videoId: null, createdAt: '2026-12-07T17:50:14Z' }],
+    stagingBlocked: async () => false,
+    redlineHit: async () => null,
     // The real pre-upload checks, on fixed facts.
     stagingChecks: (clientId, workOrderId, title) => loadStagingChecks(clientId, workOrderId, title, gateLoaderDeps()),
     writeBrief: async (_c, _w, brief, expected, nowIso) => { writes.push({ brief, expected, nowIso }); return true },
@@ -88,7 +90,8 @@ describe('shortsTitle with a film\'s own YouTube title', () => {
 
   it('without one (or with a malformed one) the title is built exactly as before', () => {
     expect(shortsTitle(BRIEF)).toBe('The harbour ferry runs right under the old bridge.')
-    for (const bad of [{ text: '' }, { text: '   ' }, { text: 'two\nlines' }, { text: 'x'.repeat(101) }, { text: 42 }, 'just a string', null]) {
+    const badTexts = ['', '   ', 'two\nlines', 'line\u2028sep', 'a <b> title', 'x'.repeat(101), 'Harbour from NZ$4,999', 'Harbour 2999元', 'Harbour from 2,999pp', 'see www.example.test']
+    for (const bad of [...badTexts.map((text) => ({ text })), { text: 42 }, 'just a string', null]) {
       expect(youtubeTitleOverride({ ...BRIEF, youtube_title: bad })).toBeNull()
       expect(shortsTitle({ ...BRIEF, youtube_title: bad })).toBe('The harbour ferry runs right under the old bridge.')
     }
@@ -114,10 +117,11 @@ describe('parseTitleInput', () => {
     expect(parseTitleInput({ workOrderId: WO, title: NEW_TITLE, note: 'n', dryRun: 'yes' }).ok).toBe(false)
   })
 
-  it('refuses a price or a link in the title', () => {
-    expect(parseTitleInput({ workOrderId: WO, title: 'Harbour Pier from NZ$4,999', note: 'n' })).toEqual({ ok: false, error: 'the title must not contain a price' })
-    expect(parseTitleInput({ workOrderId: WO, title: 'Harbour Pier, 2999 dollars', note: 'n' }).ok).toBe(false)
-    expect(parseTitleInput({ workOrderId: WO, title: 'See https://example.test', note: 'n' }).ok).toBe(false)
+  it('refuses a price, a link or characters YouTube rejects', () => {
+    expect(parseTitleInput({ workOrderId: WO, title: 'Harbour Pier from NZ$4,999', note: 'n' })).toEqual({ ok: false, error: 'the title must not contain a price or a link' })
+    for (const title of ['Harbour Pier, 2999 dollars', 'Harbour Pier 2999元', 'Harbour Pier from 2,999pp', 'See https://example.test', 'Harbour <Pier>']) {
+      expect(parseTitleInput({ workOrderId: WO, title, note: 'n' }).ok).toBe(false)
+    }
   })
 
   it('trims and defaults to a real save', () => {
@@ -171,16 +175,42 @@ describe('recordYouTubeTitle', () => {
     expect(writes).toHaveLength(0)
   })
 
-  it('refuses a film that already has a copy on YouTube or one uploading', async () => {
-    for (const fact of [
-      { status: 'staged', videoId: 'yt_private1' },
-      { status: 'failed', videoId: 'yt_private1' },
-      { status: 'pending', videoId: null },
-    ]) {
-      const { d, writes } = deps({ receiptFacts: async () => [{ workOrderId: WO, stage: 'staging', createdAt: '2026-12-07T00:00:00Z', ...fact }] })
-      expect(await recordYouTubeTitle(CLIENT, input(), 'staff@example.test', d)).toMatchObject({ ok: false, status: 409 })
-      expect(writes).toHaveLength(0)
-    }
+  it('refuses whenever the staging job would refuse another upload, or the film is already public', async () => {
+    const blocked = deps({ stagingBlocked: async () => true })
+    expect(await recordYouTubeTitle(CLIENT, input(), 'staff@example.test', blocked.d)).toMatchObject({ ok: false, status: 409 })
+    expect(blocked.writes).toHaveLength(0)
+    const published = deps({ receiptFacts: async () => [{ workOrderId: WO, stage: 'public_step', status: 'published', videoId: 'yt_public01', createdAt: '2026-12-07T00:00:00Z' }] })
+    expect(await recordYouTubeTitle(CLIENT, input(), 'staff@example.test', published.d)).toMatchObject({ ok: false, status: 409 })
+    expect(published.writes).toHaveLength(0)
+  })
+
+  it('an upload that starts during the checks still stops the write', async () => {
+    let calls = 0
+    const { d, writes } = deps({ stagingBlocked: async () => ++calls > 1 })
+    expect(await recordYouTubeTitle(CLIENT, input(), 'staff@example.test', d)).toMatchObject({ ok: false, status: 409 })
+    expect(writes).toHaveLength(0)
+  })
+
+  it('a title hitting the client red line (or a failed red-line lookup) is not saved', async () => {
+    const seen: Array<string | null> = []
+    const { d, writes } = deps({ redlineHit: async (_c, mb, text) => { seen.push(mb, text); return 'hit: under the bridge' } }, { master_brief_id: 'mb-1' })
+    const r = await recordYouTubeTitle(CLIENT, input(), 'staff@example.test', d)
+    expect(r).toMatchObject({ ok: false, status: 422 })
+    expect(seen).toEqual(['mb-1', NEW_TITLE])
+    expect(writes).toHaveLength(0)
+  })
+
+  it('a caller skipping the input parser still cannot store a priced title', async () => {
+    const { d, writes } = deps()
+    const r = await recordYouTubeTitle(CLIENT, { workOrderId: WO, title: 'Harbour Pier from NZ$4,999', note: 'n', dryRun: false }, 'x', d)
+    expect(r).toMatchObject({ ok: false, status: 422 })
+    expect(writes).toHaveLength(0)
+  })
+
+  it('never writes an updated_at at or before the previous one', async () => {
+    const { d, writes } = deps({ now: () => new Date('2026-12-01T00:00:00.000Z') })
+    await recordYouTubeTitle(CLIENT, input(), 'staff@example.test', d)
+    expect(Date.parse(writes[0].nowIso)).toBeGreaterThan(Date.parse('2026-12-01T14:08:32.66609+00:00'))
   })
 
   it('refuses unknown, unreviewed and material-only work orders', async () => {

@@ -7,6 +7,8 @@
  * Pure; nothing client-specific.
  */
 
+import { hasPriceText } from './gate-evidence'
+
 export const TITLE_MAX = 100
 /** Where a film's own YouTube title and the record of who set it live in the work order's brief. */
 export const YOUTUBE_TITLE_KEY = 'youtube_title'
@@ -57,17 +59,33 @@ function clip(s: string, max: number): string {
   return `${(space > max / 2 ? cut.slice(0, space) : cut).trimEnd()}…`
 }
 
+/** Control characters, line/paragraph separators, and `<` `>` (YouTube refuses titles containing them). */
+function hasForbiddenChar(t: string): boolean {
+  return [...t].some((c) => {
+    const n = c.charCodeAt(0)
+    return n < 32 || n === 127 || n === 0x2028 || n === 0x2029 || c === '<' || c === '>'
+  })
+}
+
 /** A usable single-line title of at most TITLE_MAX characters, trimmed; anything else is null. */
 export function cleanYouTubeTitle(v: unknown): string | null {
   if (typeof v !== 'string') return null
   const t = v.trim()
-  const hasControl = [...t].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)
-  return t && t.length <= TITLE_MAX && !hasControl ? t : null
+  return t && t.length <= TITLE_MAX && !hasForbiddenChar(t) ? t : null
 }
 
-/** The film's own YouTube title, or null when none is set (or the record is malformed). */
+/** Per-person / yuan prices the on-screen pattern does not cover; used only for a film's own title. */
+const TITLE_EXTRA_PRICE = /\d[\d,.]*\s?(?:元|块|pp\b|per\s+person\b)/i
+
+/** A link or price-like text never belongs in a YouTube title. */
+export function titleHasLinkOrPrice(t: string): boolean {
+  return /:\/\/|\bwww\./i.test(t) || hasPriceText(t) || TITLE_EXTRA_PRICE.test(t)
+}
+
+/** The film's own YouTube title, or null when none is set or it is malformed, priced or carries a link. */
 export function youtubeTitleOverride(brief: unknown): string | null {
-  return cleanYouTubeTitle(asRecord(asRecord(brief)[YOUTUBE_TITLE_KEY])['text'])
+  const t = cleanYouTubeTitle(asRecord(asRecord(brief)[YOUTUBE_TITLE_KEY])['text'])
+  return t && !titleHasLinkOrPrice(t) ? t : null
 }
 
 export function shortsTitle(brief: unknown): string | null {

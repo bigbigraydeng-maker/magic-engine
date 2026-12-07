@@ -7,18 +7,20 @@
  * (api/clients/[id]/youtube/title), never straight into the database.
  *
  * Nothing is relaxed: the new title must itself pass the same pre-upload checks the staging job runs (title words
- * seen or heard in the footage, no price, best frame, website evidence) and match a documentary episode, or it is
- * not saved. It is refused once the film has a copy on YouTube (or one is uploading): from then on the title
- * YouTube holds is the one the public step checks. Touches nothing on YouTube; nothing client-specific lives here.
+ * seen or heard in the footage, no price, best frame, website evidence) and match a documentary episode, carry no
+ * price or link, and hit none of the client's red-line phrases (the same scan the Facebook caption gets), or it is
+ * not saved. It is refused once the staging job would refuse another upload (a copy exists, one is uploading, or an
+ * attempt is unresolved) or the film is already public: from then on the title YouTube holds is the one the public
+ * step checks. Touches nothing on YouTube; nothing client-specific lives here.
  */
 
 import { supabaseAdmin } from '@/lib/supabase'
 import { isAssetOnly } from '@/lib/factory/deliverable'
-import { copyStateOf, type ReceiptFact } from './auto-stage'
-import { hasPriceText } from './gate-evidence'
+import { scanPublishCaption } from '@/lib/factory/publish/publish-worker'
+import type { ReceiptFact } from './auto-stage'
 import { loadStagingChecks, type StagingChecks } from './gates-loader'
-import { cleanYouTubeTitle, shortsTitle, YOUTUBE_TITLE_KEY } from './shorts-copy'
-import { receiptFactsFor, REVIEWED_ORDER_STATUSES } from './store'
+import { cleanYouTubeTitle, shortsTitle, titleHasLinkOrPrice, YOUTUBE_TITLE_KEY } from './shorts-copy'
+import { hasStagingAttempt, receiptFactsFor, REVIEWED_ORDER_STATUSES } from './store'
 import { notPassing } from './workflow'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -47,8 +49,7 @@ export function parseTitleInput(body: unknown): { ok: true; input: TitleInput } 
     return { ok: false, error: `Provide workOrderId (uuid), title (one line, 1-100 characters) and note (why, 1-${NOTE_MAX} characters)` }
   }
   if (b['dryRun'] !== undefined && typeof b['dryRun'] !== 'boolean') return { ok: false, error: 'dryRun must be true or false' }
-  if (/:\/\/|\bwww\./i.test(title)) return { ok: false, error: 'the title must not contain a link' }
-  if (hasPriceText(title)) return { ok: false, error: 'the title must not contain a price' }
+  if (titleHasLinkOrPrice(title)) return { ok: false, error: 'the title must not contain a price or a link' }
   return { ok: true, input: { workOrderId, title, note, dryRun: b['dryRun'] === true } }
 }
 
@@ -57,11 +58,16 @@ export interface TitleOrderRow {
   status: string
   brief: unknown
   updated_at: string
+  master_brief_id: string | null
 }
 
 export interface TitleDeps {
   readOrder: (clientId: string, workOrderId: string) => Promise<TitleOrderRow | null>
   receiptFacts: (clientId: string, workOrderIds: string[]) => Promise<ReceiptFact[]>
+  /** The staging job's own "no second upload" rule (store.ts hasStagingAttempt). */
+  stagingBlocked: (clientId: string, workOrderId: string) => Promise<boolean>
+  /** The client's red-line scan the Facebook caption gets; a reason string = blocked (lookup errors block too). */
+  redlineHit: (clientId: string, masterBriefId: string | null, text: string) => Promise<string | null>
   stagingChecks: (clientId: string, workOrderId: string, title: string) => Promise<StagingChecks>
   /** Saves the brief only if the row is unchanged since it was read; false if it changed. */
   writeBrief: (clientId: string, workOrderId: string, brief: Record<string, unknown>, expectedUpdatedAt: string, nowIso: string) => Promise<boolean>
@@ -98,15 +104,18 @@ export async function recordYouTubeTitle(
   recordedBy: string,
   deps: TitleDeps = productionTitleDeps,
 ): Promise<TitleResult> {
+  if (cleanYouTubeTitle(input.title) !== input.title || titleHasLinkOrPrice(input.title)) {
+    return { ok: false, status: 422, error: 'the title must be one clean line of at most 100 characters, with no price or link' }
+  }
   const row = await deps.readOrder(clientId, input.workOrderId)
   if (!row) return { ok: false, status: 404, error: 'no such work order for this client' }
   if (!REVIEWED_ORDER_STATUSES.has(row.status) || isAssetOnly(row.brief)) {
     return { ok: false, status: 409, error: 'only a reviewed film that may leave the factory can get a YouTube title' }
   }
-  const state = copyStateOf(await deps.receiptFacts(clientId, [row.id]))
-  if (state === 'has_copy' || state === 'in_progress') {
-    return { ok: false, status: 409, error: 'this film already has a copy on YouTube (or one is uploading); its title is not changed here' }
-  }
+  const copyBlocked = await youtubeCopyBlocks(clientId, row.id, deps)
+  if (copyBlocked) return { ok: false, status: 409, error: copyBlocked }
+  const redline = await deps.redlineHit(clientId, row.master_brief_id, input.title)
+  if (redline) return { ok: false, status: 422, error: `the title hits the client's red line (${redline}); nothing saved` }
   const checks = await deps.stagingChecks(clientId, row.id, input.title)
   const failing = notPassing(checks.gates)
   if (failing.length > 0 || checks.documentary.kind !== 'match') {
@@ -115,7 +124,10 @@ export async function recordYouTubeTitle(
   }
   const replaced = shortsTitle(row.brief)
   if (input.dryRun) return { ok: true, saved: false, title: input.title, replaced, checks }
-  const nowIso = deps.now().toISOString()
+  // Checked again right before writing: an upload may have started meanwhile.
+  const lateBlock = await youtubeCopyBlocks(clientId, row.id, deps)
+  if (lateBlock) return { ok: false, status: 409, error: lateBlock }
+  const nowIso = laterThan(deps.now(), row.updated_at)
   const record: TitleRecord = {
     text: input.title, set_by: recordedBy, set_at: nowIso, note: input.note, replaced, history: previousRecords(row.brief),
   }
@@ -124,10 +136,26 @@ export async function recordYouTubeTitle(
   return { ok: true, saved: true, title: input.title, replaced, checks, record }
 }
 
+/** Why a title may no longer be set, or null: YouTube already holds (or may hold) this film's title. */
+async function youtubeCopyBlocks(clientId: string, workOrderId: string, deps: TitleDeps): Promise<string | null> {
+  const facts = await deps.receiptFacts(clientId, [workOrderId])
+  if (facts.some((r) => r.status === 'published')) return 'this film is already public on YouTube; its title is not changed here'
+  if (await deps.stagingBlocked(clientId, workOrderId)) {
+    return 'this film already has a copy on YouTube, one is uploading, or an attempt is unresolved; its title is not changed here'
+  }
+  return null
+}
+
+/** `now`, but never at or before the row's previous `updated_at` (other writers compare on it). */
+function laterThan(now: Date, previous: string): string {
+  const prev = Date.parse(previous)
+  return new Date(Number.isFinite(prev) ? Math.max(now.getTime(), prev + 1) : now.getTime()).toISOString()
+}
+
 async function readOrder(clientId: string, workOrderId: string): Promise<TitleOrderRow | null> {
   const { data, error } = await supabaseAdmin
     .from('content_work_orders')
-    .select('id, status, brief, updated_at')
+    .select('id, status, brief, updated_at, master_brief_id')
     .eq('id', workOrderId)
     .eq('client_id', clientId)
     .maybeSingle()
@@ -152,6 +180,8 @@ async function writeBrief(
 export const productionTitleDeps: TitleDeps = {
   readOrder,
   receiptFacts: receiptFactsFor,
+  stagingBlocked: (clientId, workOrderId) => hasStagingAttempt(clientId, { workOrderId }),
+  redlineHit: (clientId, masterBriefId, text) => scanPublishCaption(clientId, masterBriefId, text),
   stagingChecks: (clientId, workOrderId, title) => loadStagingChecks(clientId, workOrderId, title),
   writeBrief,
   now: () => new Date(),

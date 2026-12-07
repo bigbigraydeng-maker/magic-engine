@@ -6,7 +6,7 @@ owner: agent
 decided_on: 2026-12-08
 source: session:2567514d
 verify_by: 2026-12-11
-verify_how: 看四件事。①改动单合并并上线（正式环境 /api/clients/<CTS>/youtube/title 存在，未登录访问回 401）；没合 → 盖章「还没合」，不翻 failed。②content_work_orders 里 29154c26 那条的 brief.youtube_title.text 是统筹核过的新标题（This Train Goes Into the Building 开头、Liziba Station, Chongqing 结尾），带 set_by / set_at / note / replaced，brief.copy.caption 跟 12-01 一字不差；e04ac348 那条没有 youtube_title。③youtube_publish_receipts 里 29154c26 有 stage=staging、status=staged 的行，detail.title 是新标题、detail.privacyStatus=private，documentary.key=chongqing-many-levels；还是 blocked → 翻 failed，check_note 写拦在哪一项。④这行回执的 detail.long_video_link 已记下 chongqing-many-levels（挂好纪录片），且 CTS 周卡那条片显示「YouTube 到点跟着发」。四件都对才 verified。
+verify_how: 看四件事。①改动单合并并上线（正式环境 /api/clients/<CTS>/youtube/title 存在，未登录 POST 回 401，合并前是 404）；没合 → 盖章「还没合」，不翻 failed。②content_work_orders 里 29154c26 那条的 brief.youtube_title.text 是统筹核过的新标题（This Train Goes Into the Building 开头、Liziba Station, Chongqing 结尾），带 set_by / set_at / note / replaced，brief.copy.caption 跟 12-01 一字不差；e04ac348 那条没有 youtube_title。③youtube_publish_receipts 里 29154c26 有 stage=staging、status=staged 的行，detail.title 是新标题、detail.privacyStatus=private，documentary.key=chongqing-many-levels；还是 blocked → 翻 failed，check_note 写拦在哪一项。④这行回执的 detail.long_video_link 已记下 chongqing-many-levels（挂好纪录片），且 CTS 周卡那条片显示「YouTube 到点跟着发」。四件都对才 verified。
 ---
 起因：12-14、12-18 两条片私享上传都被「标题对得上画面」拦下，因为 YouTube 标题直接用了 Facebook 文案第一句。PM 12-07 回「改」、12-08 回「做」（统筹 169 转述，我核过原话）。
 只授权写 29154c26 这一条；12-18 魁星楼（e04ac348）画面里没有地名，这周只发 Facebook，不动。
