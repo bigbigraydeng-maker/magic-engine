@@ -2,10 +2,14 @@
  * Public title and description for a YouTube Short, built only from text the viewer already sees:
  * the on-screen hook lines (template films) or the reviewed public caption (uploaded films).
  * The work order's `angle` is an internal production note and must never reach YouTube.
+ * A film may carry its own YouTube title (`brief.youtube_title`, written only through ME's admin endpoint after
+ * it passed the pre-upload checks; youtube-title.ts): it wins over both and leaves the Facebook caption alone.
  * Pure; nothing client-specific.
  */
 
-const TITLE_MAX = 100
+export const TITLE_MAX = 100
+/** Where a film's own YouTube title and the record of who set it live in the work order's brief. */
+export const YOUTUBE_TITLE_KEY = 'youtube_title'
 const DESCRIPTION_MAX = 5000
 
 type HookLine = string | { text?: unknown; badge?: unknown }
@@ -53,7 +57,22 @@ function clip(s: string, max: number): string {
   return `${(space > max / 2 ? cut.slice(0, space) : cut).trimEnd()}…`
 }
 
+/** A usable single-line title of at most TITLE_MAX characters, trimmed; anything else is null. */
+export function cleanYouTubeTitle(v: unknown): string | null {
+  if (typeof v !== 'string') return null
+  const t = v.trim()
+  const hasControl = [...t].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)
+  return t && t.length <= TITLE_MAX && !hasControl ? t : null
+}
+
+/** The film's own YouTube title, or null when none is set (or the record is malformed). */
+export function youtubeTitleOverride(brief: unknown): string | null {
+  return cleanYouTubeTitle(asRecord(asRecord(brief)[YOUTUBE_TITLE_KEY])['text'])
+}
+
 export function shortsTitle(brief: unknown): string | null {
+  const own = youtubeTitleOverride(brief)
+  if (own) return own
   const props = asRecord(asRecord(asRecord(brief)['remotion'])['props'])
   const lines = asRecord(props['hook'])['lines']
   if (Array.isArray(lines)) {

@@ -83,7 +83,8 @@ export interface StagingDeps {
   fetchImpl?: typeof fetch
 }
 
-const notPassing = (gates: GateWithNote[]) => gates
+/** Gates that do not pass with evidence (a `pass` without evidence counts as not passing). */
+export const notPassing = (gates: GateWithNote[]) => gates
   .filter((g) => g.status !== 'pass' || !g.evidence?.trim())
   .map((g) => ({ id: g.id, reason: g.status === 'pass' ? 'pass without evidence' : g.status }))
 
