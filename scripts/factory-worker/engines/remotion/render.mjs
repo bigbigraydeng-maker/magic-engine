@@ -8,6 +8,7 @@ import { selectComposition, renderMedia, makeCancelSignal } from '@remotion/rend
 import { TEMPLATE_IDS, isTemplateId, loadTemplate } from './src/templates.ts'
 import { ASPECT_IDS, isAspectId, withRenderAspect } from './src/aspect.ts'
 import { encodingCapFor } from './encode-cap.mjs'
+import { OPENER_KEY, parseOpener } from './src/opener.ts'
 
 const USAGE = `用法：node render.mjs --props <props.json> --out <out.mp4> [选项]
 
@@ -16,6 +17,7 @@ const USAGE = `用法：node render.mjs --props <props.json> --out <out.mp4> [�
   --out <file.mp4>            必填，输出 mp4 文件路径（必须以 .mp4 结尾）
   --template <list|montage|datacard|postcard|atmosphere>   模板，默认 list
   --aspect <9:16|4:5|1:1|16:9>  画幅，默认 9:16（不写则与旧工单相同）
+  --opener <opener.json>      可选，片头整屏开场卡 {"image","seconds","lines"}（只支持 9:16）
   --public-dir <dir>          素材目录（默认：render.mjs 同级的 public）
   --concurrency <int>         并发数 1..16（默认 2）
   --timeout-sec <int>         总超时秒数，至少 30（默认 600）
@@ -53,6 +55,7 @@ function parseCliArgs(argv) {
         template: { type: 'string' },
         aspect: { type: 'string' },
         'public-dir': { type: 'string' },
+        opener: { type: 'string' },
         concurrency: { type: 'string' },
         'timeout-sec': { type: 'string' },
         'browser-executable': { type: 'string' },
@@ -91,6 +94,11 @@ function parseCliArgs(argv) {
     throw new CliError(`--aspect 只能是 ${ASPECT_IDS.join(' / ')}，收到：${aspect}`, 2)
   }
 
+  const openerFile = values.opener ? path.resolve(values.opener) : null
+  if (openerFile && aspect !== '9:16') {
+    throw new CliError('--opener 只支持 9:16（开场卡是按竖屏设计的）', 2)
+  }
+
   const defaultPublicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public')
   const publicDir = values['public-dir'] ? path.resolve(values['public-dir']) : defaultPublicDir
 
@@ -111,6 +119,7 @@ function parseCliArgs(argv) {
     template,
     aspect,
     publicDir,
+    openerFile,
     concurrency,
     timeoutSec,
     browserExecutable,
@@ -139,6 +148,16 @@ function loadProps(propsFile, template) {
     return loadTemplate(template, json)
   } catch (err) {
     throw new CliError(err.message, 3)
+  }
+}
+
+/** Read and validate the optional opener card file. */
+function loadOpener(openerFile) {
+  if (!openerFile) return null
+  try {
+    return parseOpener(JSON.parse(fs.readFileSync(openerFile, 'utf8')))
+  } catch (err) {
+    throw new CliError(`开场卡文件不合格：${openerFile}（${err.message}）`, 3)
   }
 }
 
@@ -219,7 +238,8 @@ function makeProgressReporter() {
 /** Run the full render pipeline. */
 async function runRender(opts) {
   const loaded = loadProps(opts.propsFile, opts.template)
-  checkAssets(loaded.assetFiles, opts.publicDir)
+  const opener = loadOpener(opts.openerFile)
+  checkAssets(opener ? [...loaded.assetFiles, opener.image] : loaded.assetFiles, opts.publicDir)
   for (const gap of loaded.recipeGaps ?? []) {
     process.stdout.write(`配方${gap.status}：${gap.column}（${gap.reason}）\n`)
   }
@@ -247,7 +267,8 @@ async function runRender(opts) {
   try {
     bundleDir = await bundle({ entryPoint, publicDir: opts.publicDir })
 
-    const inputProps = withRenderAspect(loaded.props, opts.aspect)
+    const aspectProps = withRenderAspect(loaded.props, opts.aspect)
+    const inputProps = opener ? { ...aspectProps, [OPENER_KEY]: opener } : aspectProps
 
     const composition = await selectComposition({
       serveUrl: bundleDir,
