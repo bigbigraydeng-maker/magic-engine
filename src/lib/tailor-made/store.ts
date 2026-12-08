@@ -59,8 +59,9 @@ export async function getItinerary(
 /**
  * 该客户当年的下一个报价编号。
  *
- * 取当年最大序号 +1。并发下有撞号可能，但 (client_id, quote_ref) 上有唯一约束
- * 会挡住，且实际只有个位数顾问在用 —— 不值得为此上一张序列表。
+ * 取当年最大序号 +1。并发下有撞号可能；编号只是显示用、顾问可在页面上改，
+ * 且同一编号本就允许多张单共用（改版单，见 20261208120000 迁移），
+ * 实际只有个位数顾问在用 —— 不值得为此上一张序列表。
  */
 export async function nextQuoteRef(clientId: string): Promise<string> {
   const year = new Date().getFullYear()
