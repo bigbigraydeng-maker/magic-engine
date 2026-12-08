@@ -25,3 +25,16 @@ describe('Shanghai Disneyland cover', () => {
     expect(matchHeroName('Universal Beijing Resort')).toBe('family-theme-parks')
   })
 })
+
+describe('Zhangjiajie attraction covers', () => {
+  it('Tianmen days get the gate or the glass walkway, Bailong days get the lift', () => {
+    expect(matchHeroName('Tianmen Cave, also known as Heaven\'s Gate')).toBe('tianmen-gate')
+    expect(matchHeroName('Walk the Tianmen Glass Walkway (shoe covers provided)')).toBe('tianmen-glass-walkway')
+    expect(matchHeroName('Ride the Bailong Elevator up the cliff')).toBe('bailong-elevator')
+  })
+
+  it('a glass bridge is not the Tianmen walkway, and a Zhangjiajie trip still opens on the peaks', () => {
+    expect(matchHeroName('Zhangjiajie Grand Canyon Glass Bridge')).toBe('zhangjiajie')
+    expect(pickHeroName({ title: 'Avita Mountains Discovery', route: ['Zhangjiajie'] })).toBe('zhangjiajie')
+  })
+})

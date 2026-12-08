@@ -48,6 +48,11 @@ const RULES: Array<{ hero: string; patterns: RegExp }> = [
   // 三峡里叫得出名字的那几段，比泛泛的「三峡/长江」更具体，排在它前面才拿得到
   { hero: 'yangtze-gorges-detail', patterns: /qutang gorge|wu gorge|xiling gorge|瞿塘峡|巫峡|西陵峡/i },
   { hero: 'yangtze-gorges',     patterns: /three gorges|yangtze|yichang|长江|三峡|宜昌/i },
+  // 张家界的景点（2026-12-08 CTS4270104 客人要更多行程图）。玻璃栈道排在天门洞前面：
+  // 同一天常常两处都写，单选时更少见的那张赢；不匹配 glass bridge（大峡谷玻璃桥是另一处）。
+  { hero: 'tianmen-glass-walkway', patterns: /glass (walkway|skywalk|plank)|玻璃栈道/i },
+  { hero: 'tianmen-gate',       patterns: /tianmen cave|heaven'?s gate|天门洞/i },
+  { hero: 'bailong-elevator',   patterns: /bailong|百龙天梯/i },
   // —— 城市级（兜底）——
   { hero: 'zhangjiajie',    patterns: /zhangjiajie|tianmen|张家界|天门/i },
   { hero: 'guilin',         patterns: /guilin|桂林/i },
@@ -133,6 +138,11 @@ export const HERO_CHOICES: Array<{ name: string; label: string }> = [
   { name: 'li-river',       label: '漓江 · 竹筏夕阳' },
   { name: 'yangshuo',       label: '阳朔 · 喀斯特航拍' },
   { name: 'zhangjiajie',    label: '张家界 · 袁家界峰林' },
+  { name: 'zhangjiajie-peaks', label: '张家界 · 峰林全景' },
+  { name: 'tianmen-gate',   label: '张家界 · 天门山天门洞' },
+  { name: 'tianmen-glass-walkway', label: '张家界 · 天门山玻璃栈道' },
+  { name: 'bailong-elevator', label: '张家界 · 百龙天梯（竖版）' },
+  { name: 'zhangjiajie-winter', label: '张家界 · 雪中峰林（冬季）' },
   { name: 'suzhou',         label: '苏州 · 运河' },
   { name: 'hangzhou',       label: '杭州 · 乌镇水乡' },
   { name: 'yunnan',         label: '云南 · 梯田' },
