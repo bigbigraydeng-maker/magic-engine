@@ -10,7 +10,8 @@
  *   ready        — can go today; at most `dailyMax` minus the catalogues already sent today (the client mailbox's daily
  *                  room, and the guests leave the staff list once sent) — so a refresh after a batch adds nobody
  * Guests whose staff note asks for the catalogue (catalogue-ask.ts) come first, the same day the note is written
- * (no "tomorrow" for them: the note IS today's contact), and stay with staff after the send (`keepWithStaff`).
+ * (no "tomorrow" for them: the note IS today's contact), and stay with staff after the send (`keepWithStaff`) — unless
+ * the client hands them to the AI too (`cfg.catalogueAskToAi`, PM 2026-12-09 for CTS: staff did not mail 56% of them).
  * A guest the pickup rules take whose note asks for it comes next, ahead of the rest of that queue (it keeps the rule).
  * A guest at the weekly mail limit is listed as cannot_send with the date, and does not use a place.
  *   queued       — over today's room, or past the mail-check budget (2 × dailyMax checks per list, so a mailbox that
@@ -76,6 +77,9 @@ const CHECK_TIME_BUDGET_MS = 75_000
 /** How many mail checks run at once. */
 const PARALLEL_CHECKS = 8
 
+const ASK_KEEP_WHY = '员工留言要发目录。发出后客人仍留在员工名单上，不交给 AI。'
+const ASK_TO_AI_WHY = '员工留言要发目录，交给 AI 发目录并接着跟进；客人回信、回电或发消息会自动转回员工。'
+
 const NOTE_SOURCES: ReadonlySet<string> = new Set(['me_manual', 'sheet_followup', 'manual'])
 
 function facts(inputs: PickupInputs, contactId: string, leadAt: string, today: string, zone: string) {
@@ -136,10 +140,11 @@ export async function loadPickupList(
   const today = todayInZone(now, deps.timeZone)
   const room = Math.max(0, opts.dailyMax - (await deps.sentToday(today)))
   const checkBudget = opts.dailyMax * 2
+  const askToAi = cfg.catalogueAskToAi === true
   const askRows: PickupListRow[] = asks.map((a) => {
     const f = facts(inputs, a.contactId, a.leadAt, today, deps.timeZone)
-    return { contactId: a.contactId, name: names.get(a.contactId) ?? '（没名字）', rule: 'catalogue_asked', keepWithStaff: true,
-      why: '员工留言要发目录。发出后客人仍留在员工名单上，不交给 AI。', leadAt: a.leadAt,
+    return { contactId: a.contactId, name: names.get(a.contactId) ?? '（没名字）', rule: 'catalogue_asked', keepWithStaff: !askToAi,
+      why: askToAi ? ASK_TO_AI_WHY : ASK_KEEP_WHY, leadAt: a.leadAt,
       dials: f.dials, lastCallAt: f.lastCallAt, lastNote: a.note, recipient: null, sentLast7Days: null, message: null, status: 'queued',
       triggerAt: a.noteAt }
   })
