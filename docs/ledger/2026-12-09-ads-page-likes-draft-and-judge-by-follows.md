@@ -11,4 +11,5 @@ verify_how: 先查改动单合没合、上没上线；没上线只盖章写原�
 代码：src/lib/ads-strategy/page-likes.ts（草稿规则）、ad-draft.ts、src/lib/meta/ad-publisher.ts（建到脸书）、rules/page-likes-result.ts（数粉丝）、portfolio/diagnostics/d3-spend-no-result.ts（巡察只提醒）、agents/weiqing-head/（早报那一行）。
 只加这一种，别的都不加（统筹 12-09 拍板，PM 12-09「不要搞复杂了」）。上线后什么都不会自己建或自己开：草稿要人起草，开投要 PM 本人在开投确认卡点名。
 已知没修：老客受众的攒播放量组仍被巡察按留资判，不在这次范围。
+第一次真建时多看一眼：回读要求脸书返回的落点是「主页」，脸书若不返回这个字段，草稿会被拦成「不能开」（拦的方向安全，但要知道是这个原因）。
 搬到新版要带走什么见 docs/ledger/notes/2026-12-09-ads-page-likes-draft--carry-to-new-me.md。
