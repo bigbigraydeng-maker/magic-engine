@@ -67,6 +67,7 @@ import { triggeredSendWelcomeDispatch, triggeredSendWelcomeSweep } from './trigg
 import { triggeredSendProviderEvent } from './triggered-send-provider-event'
 import { triggeredSendReconcile } from './triggered-send-reconcile'
 import { crmDncReengageSweep } from './crm-dnc-reengage-sweep'
+import { crmAutoCatalogue } from './crm-auto-catalogue'
 import { socialWeeklyDraft } from './cloud-social-weekly-draft'
 import { reelScheduledGoPublic } from './cloud-reel-scheduled-go-public'
 import { socialAccountAudit } from './cloud-social-account-audit'
@@ -163,6 +164,7 @@ export const cloudFunctions = [
   triggeredSendReconcile,
   // 客人自己回来找我们 → 自动解除「别再联系」（每 15 分钟；默认只演练，名单里的客户才真写）
   crmDncReengageSweep,
+  crmAutoCatalogue,
   // 社媒每周出稿编排（两个开关默认关；关着也每天写一行 disabled 回执）
   socialWeeklyDraft,
   reelScheduledGoPublic,
