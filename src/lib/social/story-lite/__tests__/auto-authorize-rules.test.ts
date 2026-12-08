@@ -5,14 +5,17 @@ import { describe, expect, it } from 'vitest'
 
 import {
   HOLD_MARKER_PREFIX,
+  NOTHING_TO_SEND,
   authorizedText,
+  duplicatesTakenStory,
   holdMarker,
   holdText,
   isAutoAuthorizeKilled,
   planAutoAuthorize,
-  previewPasses,
   readStoryAutoAuthorize,
   shouldReportHold,
+  storyKey,
+  systemVerdict,
 } from '../auto-authorize-rules'
 import type { LitePreviewItem } from '../service'
 
@@ -73,15 +76,6 @@ describe('planAutoAuthorize', () => {
   })
 })
 
-describe('previewPasses', () => {
-  it('needs a draft, can_authorize and nothing blocking', () => {
-    expect(previewPasses({ state: 'DRAFT', can_authorize: true, blocking: [] })).toBe(true)
-    expect(previewPasses({ state: 'DRAFT', can_authorize: false, blocking: ['SLOT_IN_PAST'] })).toBe(false)
-    expect(previewPasses({ state: 'DRAFT', can_authorize: true, blocking: ['PRICE_IN_TEXT'] })).toBe(false)
-    expect(previewPasses({ state: 'AUTHORIZED', can_authorize: true, blocking: [] })).toBe(false)
-  })
-})
-
 describe('hold marker — report the same hold once', () => {
   it('is the sorted, de-duplicated codes', () => {
     expect(holdMarker(['SLOT_IN_PAST', 'PRICE_IN_TEXT', 'SLOT_IN_PAST'])).toBe(`${HOLD_MARKER_PREFIX}PRICE_IN_TEXT,SLOT_IN_PAST`)
@@ -125,10 +119,71 @@ describe('messages', () => {
   })
 
   it('authorized text carries the count, the window and the basis', () => {
-    const text = authorizedText({ itemCount: 16, firstSlot: at(1), lastSlot: at(6), expiresAt: at(7), basis: BASIS }, words)
+    const text = authorizedText({ itemCount: 16, missedCount: 0, firstSlot: at(1), lastSlot: at(6), expiresAt: at(7), basis: BASIS }, words)
     expect(text).toContain('已自动授权')
     expect(text).toContain('16 条')
+    expect(text).not.toContain('错过')
+    expect(authorizedText({ itemCount: 16, missedCount: 7, firstSlot: at(1), lastSlot: at(6), expiresAt: at(7), basis: BASIS }, words))
+      .toContain('另有 7 条授权前已过点，记成「错过」，不补发。')
     expect(text).toContain(`依据：${BASIS}`)
     expect(text).toContain('https://app.example.com/story')
+  })
+})
+
+function item(index: number, status: LitePreviewItem['status'], problems: string[]): LitePreviewItem {
+  return { ...previewItem(index, problems), item_id: `item-${index}`, status }
+}
+
+describe('systemVerdict — a passed slot no longer holds the whole week back', () => {
+  it('a clean week: nothing blocks, every slot is sendable', () => {
+    const verdict = systemVerdict({ items: [item(1, 'PENDING', []), item(2, 'PENDING', [])], blocking: [] })
+    expect(verdict).toEqual({ blocking: [], overdueItemIds: [], sendableSlots: [at(1), at(2)], listedItems: expect.any(Array) })
+  })
+
+  it('passed pending items are left out (to be recorded as missed); the rest goes ahead', () => {
+    const items = [item(-2, 'PENDING', ['SLOT_IN_PAST']), item(-1, 'PENDING', ['SLOT_IN_PAST', 'FILE_UNREACHABLE']), item(1, 'PENDING', [])]
+    const verdict = systemVerdict({ items, blocking: ['SLOT_IN_PAST', 'FILE_UNREACHABLE'] })
+    expect(verdict.blocking).toEqual([])
+    expect(verdict.overdueItemIds).toEqual(['item--2', 'item--1'])
+    expect(verdict.sendableSlots).toEqual([at(1)])
+    expect(verdict.listedItems.map((i) => i.item_id)).toEqual(['item-1'])
+  })
+
+  it('items already missed are ignored, not counted as NOT_PENDING', () => {
+    const verdict = systemVerdict({ items: [item(-1, 'MISSED', ['NOT_PENDING', 'SLOT_IN_PAST']), item(1, 'PENDING', [])], blocking: ['NOT_PENDING', 'SLOT_IN_PAST'] })
+    expect(verdict.blocking).toEqual([])
+    expect(verdict.overdueItemIds).toEqual([])
+  })
+
+  it('every other check still blocks, exactly as for a person', () => {
+    const verdict = systemVerdict({
+      items: [item(-1, 'PENDING', ['SLOT_IN_PAST']), item(1, 'PENDING', ['PRICE_IN_TEXT']), item(2, 'SENT', ['NOT_PENDING'])],
+      blocking: ['SLOT_IN_PAST', 'PRICE_IN_TEXT', 'NOT_PENDING', 'CLIENT_NOT_ACTIVE'],
+    })
+    expect(verdict.blocking).toEqual(['PRICE_IN_TEXT', 'NOT_PENDING', 'CLIENT_NOT_ACTIVE'])
+    expect(verdict.listedItems.map((i) => i.item_id)).toEqual(['item-1', 'item-2'])
+  })
+
+  it('nothing left to send is a hold of its own', () => {
+    const verdict = systemVerdict({ items: [item(-1, 'PENDING', ['SLOT_IN_PAST'])], blocking: ['SLOT_IN_PAST'] })
+    expect(verdict.blocking).toEqual([NOTHING_TO_SEND])
+    expect(holdText({ items: verdict.listedItems, blocking: verdict.blocking }, words)).toContain('整包：没有还能发的条目了')
+  })
+})
+
+describe('the same story in two packs is never authorised twice', () => {
+  const story = { channel: 'facebook_story', slot_at: at(1), media_sha256: 'a'.repeat(64), status: 'PENDING' }
+
+  it('the key ignores how the time is spelled', () => {
+    expect(storyKey({ ...story, slot_at: '2026-12-13T00:00:00+00:00' })).toBe(storyKey({ ...story, slot_at: '2026-12-13T00:00:00.000Z' }))
+    expect(storyKey(story)).not.toBe(storyKey({ ...story, media_sha256: 'b'.repeat(64) }))
+  })
+
+  it('a pending future copy of a taken story is a duplicate; passed or settled copies are not', () => {
+    const taken = new Set([storyKey(story)])
+    expect(duplicatesTakenStory([story], taken, NOW)).toBe(true)
+    expect(duplicatesTakenStory([{ ...story, status: 'MISSED' }], taken, NOW)).toBe(false)
+    expect(duplicatesTakenStory([{ ...story, slot_at: at(-1) }], new Set([storyKey({ ...story, slot_at: at(-1) })]), NOW)).toBe(false)
+    expect(duplicatesTakenStory([story], new Set(), NOW)).toBe(false)
   })
 })

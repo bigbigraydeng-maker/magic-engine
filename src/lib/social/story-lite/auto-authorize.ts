@@ -4,14 +4,17 @@
  * For each client that switched it on: look at its newest draft packs, run the same checks a person's preview runs,
  * authorise when nothing blocks, otherwise report once what is stuck. Rules live in auto-authorize-rules.ts; every
  * dependency is injected. Authorising sends nothing: the sweep after it publishes only due items, as before.
+ * A draft holding a story that a live or newer pack already holds is skipped, so nothing is published twice.
  */
 import {
   authorizedText,
+  duplicatesTakenStory,
   holdMarker,
   holdText,
   planAutoAuthorize,
   readStoryAutoAuthorize,
   shouldReportHold,
+  storyKey,
 } from './auto-authorize-rules'
 import { describeProblem, formatSlot } from './page-text'
 import { authorizeLitePackAsSystem, packState, type LiteServicePorts } from './service'
@@ -84,8 +87,13 @@ async function handleHeld(
   return record(client, pack, 'HELD', marker, status)
 }
 
-async function handlePack(deps: AutoAuthorizeDeps, client: AutoAuthorizeClient, pack: LitePack, basis: string): Promise<AutoAuthorizeRecord> {
-  const items = await deps.ports.store.getItems(pack.id, client.id)
+async function handlePack(
+  deps: AutoAuthorizeDeps,
+  client: AutoAuthorizeClient,
+  pack: LitePack,
+  items: LiteItem[],
+  basis: string,
+): Promise<AutoAuthorizeRecord> {
   if (items.length === 0) return record(client, pack, 'SKIPPED', 'NO_ITEMS')
   const plan = planAutoAuthorize({ packState: packState(pack, deps.now), slots: items.map((item) => item.slot_at), now: deps.now })
   if (plan.kind === 'skip') return record(client, pack, 'SKIPPED', plan.reason)
@@ -96,21 +104,39 @@ async function handlePack(deps: AutoAuthorizeDeps, client: AutoAuthorizeClient, 
   if (!result.ok) return record(client, pack, 'ERROR', result.error)
   if (result.value.mode === 'HELD') return handleHeld(deps, client, pack, items, result.value.preview)
 
-  const slots = items.map((item) => item.slot_at).sort()
+  const { item_count, missed_count, first_slot, last_slot, expires_at } = result.value
   const text = authorizedText(
-    { itemCount: result.value.item_count, firstSlot: slots[0], lastSlot: slots[slots.length - 1], expiresAt: result.value.expires_at, basis },
+    { itemCount: item_count, missedCount: missed_count, firstSlot: first_slot, lastSlot: last_slot, expiresAt: expires_at, basis },
     wordsFor(deps, client, pack),
   )
-  return record(client, pack, 'AUTHORIZED', null, await deps.notify(text))
+  return record(client, pack, 'AUTHORIZED', missed_count > 0 ? `MISSED_BEFORE_AUTHORIZE:${missed_count}` : null, await deps.notify(text))
+}
+
+/** Stories already held by this client's live packs: a draft repeating one of them must not be authorised. */
+async function liveStoryKeys(deps: AutoAuthorizeDeps, clientId: string): Promise<Set<string>> {
+  const live = (await deps.ports.store.listLivePacks(deps.now)).filter((pack) => pack.client_id === clientId)
+  const taken = new Set<string>()
+  for (const pack of live) {
+    for (const item of await deps.ports.store.getItems(pack.id, clientId)) taken.add(storyKey(item))
+  }
+  return taken
 }
 
 async function handleClient(deps: AutoAuthorizeDeps, client: AutoAuthorizeClient, basis: string): Promise<AutoAuthorizeRecord[]> {
+  const taken = await liveStoryKeys(deps, client.id)
   const listed = await deps.ports.store.listPacksForClient(client.id, PACKS_PER_CLIENT)
   const out: AutoAuthorizeRecord[] = []
+  // Newest first: the newest draft holding a story is the one that may send it; older copies are skipped.
   for (const { pack } of listed) {
     if (packState(pack, deps.now) !== 'DRAFT') continue
     try {
-      out.push(await handlePack(deps, client, pack, basis))
+      const items = await deps.ports.store.getItems(pack.id, client.id)
+      if (duplicatesTakenStory(items, taken, deps.now)) {
+        out.push(record(client, pack, 'SKIPPED', 'DUPLICATE_OF_OTHER_PACK'))
+      } else {
+        out.push(await handlePack(deps, client, pack, items, basis))
+      }
+      for (const item of items) taken.add(storyKey(item))
     } catch (error: unknown) {
       out.push(record(client, pack, 'ERROR', error instanceof Error ? error.message.slice(0, 200) : 'UNKNOWN_ERROR'))
     }

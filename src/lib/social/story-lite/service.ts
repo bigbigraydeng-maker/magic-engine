@@ -5,7 +5,12 @@
  * Three operations: build a preview, authorise a pack (record only), revoke a pack.
  * Every function returns a `LiteResult`; nothing throws for expected outcomes.
  */
-import { SYSTEM_AUTHORIZER_EMAIL, SYSTEM_AUTHORIZER_USER_ID, previewPasses } from './auto-authorize-rules'
+import {
+  MISSED_BEFORE_AUTHORIZE_REASON,
+  SYSTEM_AUTHORIZER_EMAIL,
+  SYSTEM_AUTHORIZER_USER_ID,
+  systemVerdict,
+} from './auto-authorize-rules'
 import { computeItemFingerprint, computePackContentHash } from './fingerprint'
 import type { LiteStore } from './store'
 import type { LiteActor, LiteChannel, LiteFileCheck, LiteItem, LiteItemStatus, LiteMediaKind, LitePack } from './types'
@@ -376,6 +381,8 @@ async function writeAuthorization(input: {
   now: Date
   /** Set only by the system authoriser: the instruction it acts on, carried in the event. */
   basis?: string
+  /** Set only by the system authoriser: items it recorded as missed because their time had passed. */
+  missedBeforeAuthorize?: number
 }): Promise<LiteResult<LiteAuthorizeOutcome>> {
   const { ports, packId, clientId, actor, now } = input
   const items = await ports.store.getItems(packId, clientId)
@@ -405,7 +412,13 @@ async function writeAuthorization(input: {
       authorized_by_email: byEmail,
       authorization: 'AUTHORIZED',
       provider_impact: 'NONE',
-      ...(input.basis === undefined ? {} : { authorized_by: 'system', authorization_basis: input.basis }),
+      ...(input.basis === undefined
+        ? {}
+        : {
+            authorized_by: 'system',
+            authorization_basis: input.basis,
+            missed_before_authorize: input.missedBeforeAuthorize ?? 0,
+          }),
     },
   })
   return ok({
@@ -462,14 +475,36 @@ export async function authorizeLitePack(input: {
 }
 
 export type LiteSystemAuthorizeOutcome =
-  | { mode: 'AUTHORIZED'; pack_id: string; expires_at: string; item_count: number }
+  | {
+      mode: 'AUTHORIZED'
+      pack_id: string
+      expires_at: string
+      /** Items authorised to send (the overdue ones are not counted). */
+      item_count: number
+      missed_count: number
+      first_slot: string
+      last_slot: string
+    }
   | { mode: 'HELD'; preview: LitePreview }
+
+/** Record each overdue pending item as missed (the sweep's own claim-then-settle path). Returns how many. */
+async function markOverdueMissed(ports: LiteServicePorts, itemIds: string[], now: Date): Promise<number> {
+  let missed = 0
+  for (const itemId of itemIds) {
+    const claimed = await ports.store.claimItem(itemId, now)
+    if (claimed === null) continue
+    const settled = await ports.store.settleItem({ itemId, to: 'MISSED', reasonCode: MISSED_BEFORE_AUTHORIZE_REASON, now })
+    if (settled) missed += 1
+  }
+  return missed
+}
 
 /**
  * The system authoriser (a client that switched on automatic Story authorisation). Runs the very same preview
- * checks a person sees and authorises only when nothing blocks; otherwise it returns the preview so the caller can
- * say what is stuck. Recorded under the system identity, never a person's. The caller decides whether the client
- * opted in — this function does not read any switch.
+ * checks a person sees. One difference: items whose time already passed are left out — recorded as missed, never
+ * sent late — instead of holding the whole week back. Anything else that blocks a person blocks the system too;
+ * then it returns the preview (overdue items left out) so the caller can say what is stuck. Recorded under the
+ * system identity, never a person's. The caller decides whether the client opted in — no switch is read here.
  */
 export async function authorizeLitePackAsSystem(input: {
   ports: LiteServicePorts
@@ -484,8 +519,14 @@ export async function authorizeLitePackAsSystem(input: {
   const previewResult = await previewCore(input)
   if (!previewResult.ok) return previewResult
   const preview = previewResult.value
-  if (!previewPasses(preview)) return ok({ mode: 'HELD', preview })
+  const verdict = systemVerdict(preview)
+  if (preview.state !== 'DRAFT' || verdict.blocking.length > 0) {
+    const blocking = verdict.blocking.length > 0 ? verdict.blocking : ['PACK_NOT_DRAFT']
+    return ok({ mode: 'HELD', preview: { ...preview, items: verdict.listedItems, blocking, can_authorize: false } })
+  }
 
+  // Status is not part of the content hash, so the preview's hash still holds after this.
+  const missed = await markOverdueMissed(input.ports, verdict.overdueItemIds, input.now)
   const written = await writeAuthorization({
     ports: input.ports,
     packId: input.packId,
@@ -495,11 +536,20 @@ export async function authorizeLitePackAsSystem(input: {
     contentHash: preview.content_hash,
     now: input.now,
     basis,
+    missedBeforeAuthorize: missed,
   })
   if (!written.ok) return written
   if (written.value.mode !== 'AUTHORIZED') return fail(500, 'UNEXPECTED_PREVIEW')
-  const { pack_id, expires_at, item_count } = written.value
-  return ok({ mode: 'AUTHORIZED', pack_id, expires_at, item_count })
+  const slots = verdict.sendableSlots
+  return ok({
+    mode: 'AUTHORIZED',
+    pack_id: written.value.pack_id,
+    expires_at: written.value.expires_at,
+    item_count: slots.length,
+    missed_count: missed,
+    first_slot: slots[0],
+    last_slot: slots[slots.length - 1],
+  })
 }
 
 /** Validate the revoke reason: 1..300 characters after trimming. */

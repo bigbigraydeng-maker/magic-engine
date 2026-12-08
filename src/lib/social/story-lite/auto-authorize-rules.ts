@@ -75,9 +75,69 @@ export function planAutoAuthorize(input: { packState: string; slots: string[]; n
   return { kind: 'check', lifetimeDays: days }
 }
 
-/** The machine checks are the preview's: authorise only a draft with nothing blocking. */
-export function previewPasses(preview: Pick<LitePreview, 'state' | 'can_authorize' | 'blocking'>): boolean {
-  return preview.state === 'DRAFT' && preview.can_authorize && preview.blocking.length === 0
+/** Pack-wide codes of the preview that also stop the system. */
+const PACK_WIDE_CODES = new Set(['CLIENT_NOT_ACTIVE', 'PACK_NOT_DRAFT'])
+/** Raised by the system when no item is left to send (every remaining one already passed or was missed). */
+export const NOTHING_TO_SEND = 'NOTHING_TO_SEND'
+/** Reason recorded on an item the system leaves out because its time passed before the week was authorised. */
+export const MISSED_BEFORE_AUTHORIZE_REASON = 'SLOT_PASSED_BEFORE_AUTHORIZE'
+
+export interface SystemVerdict {
+  /** Codes that stop the authorisation (empty = authorise). */
+  blocking: string[]
+  /** Pending items whose time already passed: recorded as missed, never sent late. */
+  overdueItemIds: string[]
+  /** Slots of the items that will be authorised to send, sorted. */
+  sendableSlots: string[]
+  /** The items a hold message lists: the overdue and already-missed ones are left out (they are not the problem). */
+  listedItems: LitePreviewItem[]
+}
+
+/**
+ * The system's reading of the same preview a person sees. One difference only: an item whose time already passed
+ * does not hold the whole week back — it is left out (recorded as missed, never sent late) and the rest goes ahead.
+ * Every other check is the person's, unchanged.
+ */
+export function systemVerdict(preview: Pick<LitePreview, 'items' | 'blocking'>): SystemVerdict {
+  const overdueItemIds: string[] = []
+  const sendableSlots: string[] = []
+  const listedItems: LitePreviewItem[] = []
+  const codes: string[] = []
+  for (const item of preview.items) {
+    if (item.status === 'MISSED') continue
+    if (item.status === 'PENDING' && item.problems.includes('SLOT_IN_PAST')) {
+      overdueItemIds.push(item.item_id)
+      continue
+    }
+    listedItems.push(item)
+    codes.push(...item.problems)
+    if (item.status === 'PENDING') sendableSlots.push(item.slot_at)
+  }
+  codes.push(...preview.blocking.filter((code) => PACK_WIDE_CODES.has(code)))
+  if (sendableSlots.length === 0) codes.push(NOTHING_TO_SEND)
+  return { blocking: [...new Set(codes)], overdueItemIds, sendableSlots: sendableSlots.sort(), listedItems }
+}
+
+/** Same channel, same moment, same file = the same story, whichever pack it sits in. */
+export function storyKey(item: { channel: string; slot_at: string; media_sha256: string }): string {
+  const ms = Date.parse(item.slot_at)
+  const slot = Number.isNaN(ms) ? `INVALID:${item.slot_at}` : new Date(ms).toISOString()
+  return `${item.channel}|${slot}|${item.media_sha256}`
+}
+
+/**
+ * True when a pending, still-future item of this draft is already in another pack that is live or newer.
+ * Two packs holding the same story must never both be authorised: that would publish it twice.
+ */
+export function duplicatesTakenStory(
+  items: Array<{ channel: string; slot_at: string; media_sha256: string; status: string }>,
+  taken: ReadonlySet<string>,
+  now: Date,
+): boolean {
+  return items.some((item) => {
+    const ms = Date.parse(item.slot_at)
+    return item.status === 'PENDING' && !Number.isNaN(ms) && ms > now.getTime() && taken.has(storyKey(item))
+  })
 }
 
 /** Same blocking codes = same hold: report it once. Codes, not items, so a hold does not re-fire as slots pass. */
@@ -108,8 +168,8 @@ export function holdText(preview: Pick<LitePreview, 'items' | 'blocking'>, words
   const listed = stuck.slice(0, MAX_LISTED_ITEMS).map((item) => itemLine(item, words))
   const more = stuck.length > MAX_LISTED_ITEMS ? [`· 另外还有 ${stuck.length - MAX_LISTED_ITEMS} 条`] : []
   const packWide = preview.blocking
-    .filter((code) => code === 'CLIENT_NOT_ACTIVE' || code === 'PACK_NOT_DRAFT')
-    .map((code) => `· 整包：${words.describeProblem(code)}`)
+    .filter((code) => PACK_WIDE_CODES.has(code) || code === NOTHING_TO_SEND)
+    .map((code) => `· 整包：${code === NOTHING_TO_SEND ? '没有还能发的条目了' : words.describeProblem(code)}`)
   return [
     `${words.clientName} 的 Story 周包没有自动授权，一条都不会发：${words.packTitle}`,
     `机器检查有 ${stuck.length} 条没过：`,
@@ -123,12 +183,14 @@ export function holdText(preview: Pick<LitePreview, 'items' | 'blocking'>, words
 
 /** One Telegram message after an automatic authorisation (once per pack). */
 export function authorizedText(
-  input: { itemCount: number; firstSlot: string; lastSlot: string; expiresAt: string; basis: string },
+  input: { itemCount: number; missedCount: number; firstSlot: string; lastSlot: string; expiresAt: string; basis: string },
   words: Omit<MessageWords, 'describeProblem'>,
 ): string {
+  const missed = input.missedCount > 0 ? [`另有 ${input.missedCount} 条授权前已过点，记成「错过」，不补发。`] : []
   return [
     `${words.clientName} 的 Story 周包已自动授权（机器检查全过）：${words.packTitle}`,
     `${input.itemCount} 条，${words.formatSlot(input.firstSlot)} 到 ${words.formatSlot(input.lastSlot)}，授权到 ${words.formatSlot(input.expiresAt)}。`,
+    ...missed,
     `依据：${input.basis}`,
     `要停：在后台这一周点「停」，还没发的就都不发了。${words.href}`,
   ].join('\n')
