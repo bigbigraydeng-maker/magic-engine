@@ -67,7 +67,7 @@ describe('CrmWorkspaceShell v2 switch', () => {
     expect(screen.getByRole('link', { name: 'AI 写的信' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('heading', { level: 1, name: '第 7 天跟进' })).toBeInTheDocument()
     const tabs = within(screen.getByRole('navigation', { name: '本栏目的页面' }))
-    expect(tabs.getAllByRole('link').map((a) => a.textContent)).toEqual(['发目录', '第 7 天跟进', '聊过没下文', '自动发的信'])
+    expect(tabs.getAllByRole('link').map((a) => a.textContent)).toEqual(['发目录', '第 7 天跟进', '聊过没下文', '自动发的信', '电话后要发的信'])
     expect(tabs.getByRole('link', { name: '第 7 天跟进' })).toHaveAttribute('aria-current', 'page')
     // the big sidebar stays closed and the v2 look is scoped by the marker
     expect(root().getAttribute('data-crm-sidebar')).toBe('closed')
