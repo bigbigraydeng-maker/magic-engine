@@ -4,7 +4,7 @@ title: CTS 员工留言要目录的客人也交给 AI：发目录后挂「AI 跟
 status: decided
 owner: agent
 decided_on: 2026-12-09
-source: pm:2026-12-09 统筹窗口转 PM 原话「我们就把这个工作接管过来，让 AI 来发、来跟进，直到对方回信了，然后 human 再 step in」
+source: pr:4148
 verify_by: 2026-12-16
 verify_how: 查两件事。一、CTS 的 auto_catalogue 设置里 catalogue_asked_to_ai 是 true，「交给 AI 跟进」页上「员工留言要目录」那几行写着「交给 AI」而不是「留在员工名单上」。二、开真发以后，这一类客人发出目录后都挂上了「AI 跟进中」，其中客人回过信、回过电话的都已转回员工；写出数字。没开真发就写「未开真发」，不算失败。
 ---
