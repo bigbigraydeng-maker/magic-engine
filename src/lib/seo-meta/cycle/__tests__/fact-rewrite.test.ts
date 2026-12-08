@@ -131,7 +131,7 @@ describe('rewrite after a fact-check block', () => {
     expect(p.rewriteAttempted).toBe(true)
     expect(p.passedAfterRewrite).toBe(true)
     expect(p.attempts?.map((a) => [a.kind, a.passed, a.blockedBy])).toEqual([['first_draft', false, 'ai_fact_judge'], ['rewrite', true, null]])
-    expect(result.rewrite).toEqual({ attempted: 1, passedAfterRewrite: 1, appliedAfterRewrite: 1, stillBlocked: 0 })
+    expect(result.rewrite).toEqual({ attempted: 1, passedAfterRewrite: 1, appliedAfterRewrite: 1, stillBlocked: 0, passedNotApplied: 0 })
     expect(result.routedManual).toBe(0)
   })
 
@@ -157,7 +157,7 @@ describe('rewrite after a fact-check block', () => {
     expect(p.attempts).toHaveLength(2)
     expect(p.factCheckReason).toContain('0.92')
     expect(p.factCheckReason).toContain('0.71')
-    expect(result.rewrite).toEqual({ attempted: 1, passedAfterRewrite: 0, appliedAfterRewrite: 0, stillBlocked: 1 })
+    expect(result.rewrite).toEqual({ attempted: 1, passedAfterRewrite: 0, appliedAfterRewrite: 0, stillBlocked: 1, passedNotApplied: 0 })
     expect(result.routedManual).toBe(1)
     const text = manualTexts().join('\n')
     expect(text).toContain('首稿卡在AI 事实核对')
@@ -177,6 +177,77 @@ describe('rewrite after a fact-check block', () => {
     expect(realCalls).toHaveLength(0)
     expect(result.proposals[0].attempts?.[1].blockedBy).toBe('unchanged_rewrite')
     expect(result.proposals[0].skipReason).toBe('fact_contradiction_detected')
+  })
+
+  it('a rewrite that only changes case, spacing or punctuation is not re-judged either', async () => {
+    const { runStep4Applied } = await import('../runner')
+    mockJudge.mockResolvedValueOnce({ consistent: false, reason: 'contradiction score 0.92 ≥ 0.5 threshold' }).mockResolvedValue({ consistent: true, reason: 'would have passed' })
+    const realCalls: Array<{ newTitle: string; newDesc: string }> = []
+    const model = scriptedModel(BAD, { title: BAD.title.toUpperCase(), desc: `${BAD.desc.replace('. Book', '.  Book')}!` })
+
+    const result = await runStep4Applied(fakeSupabase([]), fakeAdapter(OLD, realCalls), CONFIG, '2026-W50', [{ candidate: candidate(), evidence: EVIDENCE }], model.fn, false)
+
+    expect(mockJudge).toHaveBeenCalledTimes(1)
+    expect(realCalls).toHaveLength(0)
+    expect(result.proposals[0].attempts?.[1].blockedBy).toBe('unchanged_rewrite')
+  })
+
+  it('a rewrite that drops a hard fact is stopped by the hard rule — the judge is never asked about it', async () => {
+    const { runStep4Applied } = await import('../runner')
+    mockJudge.mockResolvedValue({ consistent: true, reason: 'would have passed' })
+    const old = { title: 'Harbour Walk Guide', desc: 'Harbour walk guide with free cancellation and NZD pricing.' }
+    const dropped = { title: 'Harbour Walk Guide: Plan It', desc: 'Harbour walk guide for an easy day out.' }
+    const droppedAgain = { title: 'Harbour Walk Guide: Plan Yours', desc: 'Harbour walk guide for a relaxed day out.' }
+    const realCalls: Array<{ newTitle: string; newDesc: string }> = []
+    const model = scriptedModel(dropped, dropped, droppedAgain)
+
+    const result = await runStep4Applied(fakeSupabase([]), fakeAdapter(old, realCalls), CONFIG, '2026-W50', [{ candidate: candidate(), evidence: EVIDENCE }], model.fn, false)
+
+    expect(mockJudge).not.toHaveBeenCalled()
+    expect(realCalls).toHaveLength(0)
+    const attempts = result.proposals[0].attempts ?? []
+    expect(attempts.map((a) => [a.kind, a.blockedBy])).toEqual([['first_draft', 'hard_fact_rule'], ['rewrite', 'hard_fact_rule']])
+    expect(attempts[1].droppedFacts).toEqual(expect.arrayContaining(['free cancellation', 'NZD']))
+    expect(result.proposals[0].skipReason).toBe('fact_contradiction_detected')
+  })
+
+  it('an over-long rewrite is cut once: the judge reviews exactly the text that goes live', async () => {
+    const { runStep4Applied } = await import('../runner')
+    mockJudge
+      .mockResolvedValueOnce({ consistent: false, reason: 'contradiction score 0.92 ≥ 0.5 threshold' })
+      .mockResolvedValueOnce({ consistent: true, reason: 'no contradiction detected (score 0.10)' })
+    const long = { title: `${GOOD.title} ${'and more walks '.repeat(6)}`, desc: `${GOOD.desc} ${'More detail here. '.repeat(12)}` }
+    const realCalls: Array<{ newTitle: string; newDesc: string }> = []
+    const model = scriptedModel(BAD, long)
+
+    await runStep4Applied(fakeSupabase([]), fakeAdapter(OLD, realCalls), CONFIG, '2026-W50', [{ candidate: candidate(), evidence: EVIDENCE }], model.fn, false)
+
+    expect(realCalls).toHaveLength(1)
+    expect(realCalls[0].newTitle.length).toBeLessThanOrEqual(60)
+    expect(realCalls[0].newDesc.length).toBeLessThanOrEqual(155)
+    expect(realCalls[0].newTitle).not.toBe(long.title)
+    expect(mockJudge.mock.calls[1]).toEqual([OLD.title, OLD.desc, realCalls[0].newTitle, realCalls[0].newDesc])
+  })
+
+  it('the generator failing during the rewrite leaves the page blocked and routed to a human', async () => {
+    const { runStep4Applied } = await import('../runner')
+    mockJudge.mockResolvedValue({ consistent: false, reason: 'contradiction score 0.92 ≥ 0.5 threshold' })
+    const realCalls: Array<{ newTitle: string; newDesc: string }> = []
+    let n = 0
+    const model = vi.fn(async (_input: MetaGenerationInput) => {
+      n += 1
+      if (n > 1) throw new Error('model unavailable')
+      return BAD
+    })
+
+    const result = await runStep4Applied(fakeSupabase([]), fakeAdapter(OLD, realCalls), CONFIG, '2026-W50', [{ candidate: candidate(), evidence: EVIDENCE }], model, false)
+
+    expect(realCalls).toHaveLength(0)
+    const p = result.proposals[0]
+    expect(p.skipReason).toBe('fact_contradiction_detected')
+    expect(p.newDesc).toBe(BAD.desc)
+    expect(p.attempts?.[1].blockedBy).toBe('generation_failed')
+    expect(result.routedManual).toBe(1)
   })
 
   it('maxFactRewrites: 0 switches the step off; a value above the hard cap is capped at 2 rewrites', async () => {
@@ -254,6 +325,12 @@ describe('hard rule: dropping a concrete fact blocks without the AI judge and fe
     // "No visa required" and "visa-free" are the same fact; "visa required" is the opposite one.
     expect(checkHardFactsPreserved('T', 'No visa required.', 'T', 'Visa-free.').consistent).toBe(true)
     expect(checkHardFactsPreserved('T', 'Visa-free.', 'T', 'Visa required.').consistent).toBe(false)
+    // A negating word in front makes it the opposite fact, in both directions.
+    expect(checkHardFactsPreserved('T', 'No free cancellation.', 'T', 'Free cancellation.').consistent).toBe(false)
+    expect(checkHardFactsPreserved('T', 'Not all-inclusive.', 'T', 'All-inclusive.').consistent).toBe(false)
+    expect(checkHardFactsPreserved('T', 'Visa-free entry.', 'T', 'No longer visa-free.').consistent).toBe(false)
+    expect(checkHardFactsPreserved('T', 'No\u00a0visa  required.', 'T', 'Visa required.').consistent).toBe(false)
+    expect(checkHardFactsPreserved('T', 'Free cancellation.', 'T', 'Free  Cancellations.').consistent).toBe(true)
     // A code attached to an amount is still just that price (pre-existing equivalence).
     expect(checkHardFactsPreserved('Tour — $3,990', 'Book now.', 'Tour — NZD 3990', 'Book now.').consistent).toBe(true)
     expect(listHardFacts('T', 'Visa-free entry, NZD pricing.')).toEqual(expect.arrayContaining(['Visa-free', 'NZD']))
@@ -276,7 +353,7 @@ describe('protected pages never reach generation or rewrite', () => {
     expect(model.fn).not.toHaveBeenCalled()
     expect(mockJudge).not.toHaveBeenCalled()
     expect(step4.proposals).toHaveLength(0)
-    expect(step4.rewrite).toEqual({ attempted: 0, passedAfterRewrite: 0, appliedAfterRewrite: 0, stillBlocked: 0 })
+    expect(step4.rewrite).toEqual({ attempted: 0, passedAfterRewrite: 0, appliedAfterRewrite: 0, stillBlocked: 0, passedNotApplied: 0 })
   })
 })
 
@@ -321,7 +398,7 @@ describe('replay: 2026-W50 blocked proposals (fake model, fake judge, real hard 
     expect(p.attempts?.[1]).toMatchObject({ kind: 'rewrite', passed: true })
     expect(p.newDesc).toBe(rewrite.desc)
     expect(p.applied).toBe(false) // dry run: nothing is ever written
-    expect(result.rewrite).toEqual({ attempted: 1, passedAfterRewrite: 1, appliedAfterRewrite: 0, stillBlocked: 0 })
+    expect(result.rewrite).toEqual({ attempted: 1, passedAfterRewrite: 1, appliedAfterRewrite: 0, stillBlocked: 0, passedNotApplied: 1 })
   })
 
   it('forbidden-city-travel-guide: the hard rule now catches the dropped "visa-free" and "NZD" itself (in W50 only the AI judge did)', async () => {

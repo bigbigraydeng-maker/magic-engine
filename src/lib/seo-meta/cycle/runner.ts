@@ -39,6 +39,7 @@ import {
   buildRewriteFeedback,
   DEFAULT_MAX_FACT_REWRITES,
   describeAttempts,
+  draftFingerprint,
   HARD_MAX_FACT_REWRITES,
   isFactBlock,
   summariseRewrites,
@@ -550,8 +551,10 @@ async function rewriteWhileFactBlocked(
     }
     const title = draft.title.slice(0, AI_META_MAX_TITLE)
     const desc = draft.desc.slice(0, AI_META_MAX_DESC)
-    if (attempts.some((a) => a.title === title && a.desc === desc)) {
-      attempts.push({ ...stub, title, desc, blockedBy: 'unchanged_rewrite', reason: 'the rewrite is word-for-word a draft that was already blocked — not re-judged' })
+    // Compared with case, spacing and punctuation folded away, so a blocked draft cannot be re-asked with a full stop added.
+    const fingerprint = draftFingerprint(title, desc)
+    if (attempts.some((a) => draftFingerprint(a.title, a.desc) === fingerprint)) {
+      attempts.push({ ...stub, title, desc, blockedBy: 'unchanged_rewrite', reason: 'the rewrite is the same wording as a draft that was already blocked — not re-judged' })
       break
     }
     const review = await reviewDraft(ctx, { title, desc }, n + 1, 'rewrite')

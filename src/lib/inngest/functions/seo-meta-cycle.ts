@@ -206,6 +206,7 @@ async function runSixSteps(
     rewrite_attempted: step4.rewrite?.attempted ?? 0,
     rewrite_rescued: step4.rewrite?.appliedAfterRewrite ?? 0,
     rewrite_still_blocked: step4.rewrite?.stillBlocked ?? 0,
+    rewrite_passed_not_applied: step4.rewrite?.passedNotApplied ?? 0,
   }
   await step.run('log-step6-receipt', async () => writeStepReceipt(supabaseAdmin, {
     jobName: STEP6_JOB_NAME, clientId, weekKey, status: 'completed',

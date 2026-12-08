@@ -46,6 +46,8 @@ export interface RewriteSummary {
   appliedAfterRewrite: number
   /** Pages still blocked after the rewrite — routed to a human. */
   stillBlocked: number
+  /** Rewrite passed every check but the page was not changed (dry run, or the site PR failed/did not merge). */
+  passedNotApplied: number
 }
 
 export const DEFAULT_MAX_FACT_REWRITES = 1
@@ -117,6 +119,12 @@ export function describeAttempts(attempts: MetaCycleDraftAttempt[]): string {
     .join('；')
 }
 
+/** Same-wording key for two drafts: case, whitespace and punctuation do not make a draft new. */
+export function draftFingerprint(title: string, desc: string): string {
+  const fold = (t: string): string => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+  return `${fold(title)}\u0000${fold(desc)}`
+}
+
 export function summariseRewrites(
   proposals: Array<{ applied: boolean; rewriteAttempted?: boolean; passedAfterRewrite?: boolean }>,
 ): RewriteSummary {
@@ -126,5 +134,6 @@ export function summariseRewrites(
     passedAfterRewrite: rewritten.filter((p) => p.passedAfterRewrite).length,
     appliedAfterRewrite: rewritten.filter((p) => p.passedAfterRewrite && p.applied).length,
     stillBlocked: rewritten.filter((p) => !p.passedAfterRewrite).length,
+    passedNotApplied: rewritten.filter((p) => p.passedAfterRewrite && !p.applied).length,
   }
 }

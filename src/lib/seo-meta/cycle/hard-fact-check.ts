@@ -112,7 +112,7 @@ const PLACE_ALIASES: Record<string, string> = {
 
 /** Normalize full-width ASCII variants (＄, ０-９, Ａ-Ｚ etc.) to half-width before extraction. */
 function normalizeWidth(text: string): string {
-  return text.replace(/[！-～]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+  return text.replace(/[！-～]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0)).replace(/\u00a0/g, ' ')
 }
 
 // Each extractor returns the fact as it actually reads in the source text
@@ -266,25 +266,34 @@ const normalizeCurrencyMarker = (s: string): string => (s === 'RMB' ? 'CNY' : s)
 // noticed. Industry-neutral on purpose (travel, retail and services all use these); each entry is
 // [canonical name, pattern]. Adding one of these that the original never stated is just as much a
 // changed fact as dropping one, so the list is checked in both directions like every other rule.
-const CONDITION_TERMS: Array<[string, RegExp]> = [
-  ['visa-free', /\b(?:visa[-\s]?free|visa[-\s]?exempt(?:ion)?|no visa|without a visa)\b/gi],
-  ['visa on arrival', /\bvisa[-\s]on[-\s]arrival\b/gi],
-  // "no visa required" is the visa-free entry above, not this one.
-  ['visa required', /(?<!\bno )\bvisa (?:is |are )?(?:required|needed)\b/gi],
-  ['free cancellation', /\bfree cancellations?\b/gi],
-  ['free shipping', /\bfree (?:shipping|delivery|postage)\b/gi],
-  ['no deposit', /\bno deposit\b/gi],
-  ['money-back', /\bmoney[-\s]back\b/gi],
-  ['all-inclusive', /\ball[-\s]inclusive\b/gi],
-  ['price match', /\bprice[-\s]match(?:ing|ed)?\b/gi],
+// A negating word in front flips the fact ("No free cancellation" is not "Free cancellation"), so
+// it is captured with the term and gives a different canonical name.
+const CONDITION_NEGATION = String.raw`(?:no longer|not|non|never|without|no)[\s-]+`
+const CONDITION_TERM_SOURCES: Array<[string, string]> = [
+  ['visa-free', String.raw`(?:visa[-\s]?free|visa[-\s]?exempt(?:ion)?|no\s+visa|without\s+a\s+visa)\b`],
+  ['visa on arrival', String.raw`visa[-\s]on[-\s]arrival\b`],
+  ['visa required', String.raw`visa\s+(?:is\s+|are\s+)?(?:required|needed)\b`],
+  ['free cancellation', String.raw`free\s+cancellations?\b`],
+  ['free shipping', String.raw`free\s+(?:shipping|delivery|postage)\b`],
+  ['no deposit', String.raw`no\s+deposit\b`],
+  ['money-back', String.raw`money[-\s]back\b`],
+  ['all-inclusive', String.raw`all[-\s]inclusive\b`],
+  ['price match', String.raw`price[-\s]match(?:ing|ed)?\b`],
 ]
+const conditionRegex = (source: string): RegExp => new RegExp(String.raw`\b(${CONDITION_NEGATION})?(?:${source})`, 'gi')
 
 function extractConditionTerms(text: string): string[] {
-  return CONDITION_TERMS.flatMap(([, re]) => [...text.matchAll(re)].map((m) => m[0]))
+  return CONDITION_TERM_SOURCES.flatMap(([, source]) => [...text.matchAll(conditionRegex(source))].map((m) => m[0]))
 }
-const normalizeConditionTerm = (s: string): string => {
-  const hit = CONDITION_TERMS.find(([, re]) => new RegExp(`^(?:${re.source})$`, 'i').test(s))
-  return hit ? hit[0] : s.toLowerCase()
+const normalizeConditionTerm = (raw: string): string => {
+  for (const [name, source] of CONDITION_TERM_SOURCES) {
+    const m = conditionRegex(source).exec(raw)
+    if (!m) continue
+    if (!m[1]) return name
+    // "No visa required" is the visa-free fact; every other negated term is its own, opposite fact.
+    return name === 'visa required' ? 'visa-free' : `not ${name}`
+  }
+  return raw.toLowerCase()
 }
 
 /** Facts present in oldText (by `extract`) that are no longer anywhere in newText, compared via `normalize` but reported in their original raw form. */
