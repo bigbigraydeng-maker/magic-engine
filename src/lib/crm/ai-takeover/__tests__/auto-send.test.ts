@@ -136,6 +136,21 @@ describe('runAutoCatalogueForClient', () => {
     expect(b.guests.map((g) => [g.outcome, g.reason])).toEqual([['unknown', 'internal_error'], ['not_tried', null]])
   })
 
+  it('sent but the AI mark did not take: the same request is replayed once (no second mail) and counts as sent', async () => {
+    const half: CatalogueActionResult = { status: 409, body: { ok: false, sent: true, reason: 'takeover_write_failed', message: '' } }
+    const dup: CatalogueActionResult = { status: 200, body: { ok: true, sent: true, duplicate: true, versionLabel: '2027', since: null } }
+    const { d, sent } = deps([row('a')], {}, [half, dup])
+    const r = await runAutoCatalogueForClient(CLIENT, d)
+    expect(r.guests.map((g) => [g.outcome, g.reason])).toEqual([['sent', null]])
+    expect(sent.map((s) => s.requestId)).toEqual([sent[0].requestId, sent[0].requestId])
+  })
+
+  it('still half after the replay: recorded as half, the batch goes on', async () => {
+    const half: CatalogueActionResult = { status: 409, body: { ok: false, sent: true, reason: 'takeover_write_failed', message: '' } }
+    const r = await runAutoCatalogueForClient(CLIENT, deps([row('a'), row('b')], {}, [half, half]).d)
+    expect(r.guests.map((g) => g.outcome)).toEqual(['half', 'sent'])
+  })
+
   it('a replayed request is recorded as duplicate (the send layer did not mail twice)', async () => {
     const dup: CatalogueActionResult = { status: 200, body: { ok: true, sent: true, duplicate: true, versionLabel: '2027', since: null } }
     const r = await runAutoCatalogueForClient(CLIENT, deps([row('a')], {}, [dup]).d)

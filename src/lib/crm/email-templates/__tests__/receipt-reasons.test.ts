@@ -47,3 +47,16 @@ describe('validateReceipt block_reason rules (match the database check)', () => 
     expect(validateReceipt(base({ outcome: 'failed', blockReason: 'x'.repeat(61) }))).not.toBeNull()
   })
 })
+
+describe('validateReceipt actor', () => {
+  it('a person (an address) or the unattended send\'s machine identity is written', async () => {
+    const { AUTO_CATALOGUE_ACTOR } = await import('@/lib/crm/ai-takeover/auto-send')
+    expect(validateReceipt(base())).toBeNull()
+    // Without this receipt the "catalogue once" and daily-count gates would not see the system's sends.
+    expect(validateReceipt(base({ actorEmail: AUTO_CATALOGUE_ACTOR }))).toBeNull()
+  })
+
+  it.each(['system', 'system:', 'ai:conversation-read', 'nobody', 'system:Has Spaces'])('anything else is refused: %s', (actorEmail) => {
+    expect(validateReceipt(base({ actorEmail }))).not.toBeNull()
+  })
+})

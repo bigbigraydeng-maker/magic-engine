@@ -24,7 +24,8 @@ import type { CatalogueActionResult } from './actions'
 import type { AutoCatalogueConfig, AutoRule } from './auto-send-config'
 import type { PickupListRow } from './pickup-list'
 
-/** The sender recorded on every unattended send (machine identity: no `@`). */
+/** The sender recorded on every unattended send. Machine identity: no `@`, so it is never counted as a person
+ *  (human-actor.ts); the send receipt accepts the `system:` form (receipt-store.ts). */
 export const AUTO_CATALOGUE_ACTOR = 'system:auto-catalogue'
 
 /** Refusals about the mailbox or the settings, not the guest: stop this client's batch for this run. */
@@ -126,6 +127,16 @@ export async function runAutoCatalogueForClient(clientId: string, deps: AutoSend
       } catch {
         // Thrown after the send may have started: never "not sent".
         result = { outcome: 'unknown', reason: 'internal_error' }
+      }
+      // Sent, but the "AI 跟进中" mark did not take: replay the same request once. The action lets a replay through,
+      // the send layer answers "duplicate" (no second mail), and the mark is written. Nobody clicks "again" here.
+      if (result.outcome === 'half') {
+        try {
+          const again = outcomeOf(await deps.send({ clientId, row, requestId }))
+          if (again.outcome === 'duplicate' || again.outcome === 'sent') result = { outcome: 'sent', reason: null }
+        } catch {
+          // keep 'half'
+        }
       }
       const { outcome, reason } = result
       receipt.guests.push({ ...base, outcome, reason })
