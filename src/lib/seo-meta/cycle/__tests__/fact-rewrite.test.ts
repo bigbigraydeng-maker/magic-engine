@@ -251,6 +251,9 @@ describe('hard rule: dropping a concrete fact blocks without the AI judge and fe
     expect(checkHardFactsPreserved('T', 'Free cancellation on all tours.', 'T', 'Great tours.').droppedFacts).toContain('Free cancellation')
     // Wording variants of the same condition are the same fact.
     expect(checkHardFactsPreserved('T', 'Visa free entry.', 'T', 'Visa-free entry.').consistent).toBe(true)
+    // "No visa required" and "visa-free" are the same fact; "visa required" is the opposite one.
+    expect(checkHardFactsPreserved('T', 'No visa required.', 'T', 'Visa-free.').consistent).toBe(true)
+    expect(checkHardFactsPreserved('T', 'Visa-free.', 'T', 'Visa required.').consistent).toBe(false)
     // A code attached to an amount is still just that price (pre-existing equivalence).
     expect(checkHardFactsPreserved('Tour — $3,990', 'Book now.', 'Tour — NZD 3990', 'Book now.').consistent).toBe(true)
     expect(listHardFacts('T', 'Visa-free entry, NZD pricing.')).toEqual(expect.arrayContaining(['Visa-free', 'NZD']))

@@ -269,7 +269,8 @@ const normalizeCurrencyMarker = (s: string): string => (s === 'RMB' ? 'CNY' : s)
 const CONDITION_TERMS: Array<[string, RegExp]> = [
   ['visa-free', /\b(?:visa[-\s]?free|visa[-\s]?exempt(?:ion)?|no visa|without a visa)\b/gi],
   ['visa on arrival', /\bvisa[-\s]on[-\s]arrival\b/gi],
-  ['visa required', /\bvisa (?:is |are )?(?:required|needed)\b/gi],
+  // "no visa required" is the visa-free entry above, not this one.
+  ['visa required', /(?<!\bno )\bvisa (?:is |are )?(?:required|needed)\b/gi],
   ['free cancellation', /\bfree cancellations?\b/gi],
   ['free shipping', /\bfree (?:shipping|delivery|postage)\b/gi],
   ['no deposit', /\bno deposit\b/gi],
