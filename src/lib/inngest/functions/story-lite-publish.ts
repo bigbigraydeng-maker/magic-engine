@@ -13,7 +13,7 @@
 import { inngest, CLOUD_FN_PREFIX } from '../client'
 import { cronRunHandle, startCronRunId } from '@/lib/cron/run-logger'
 import { buildAutoAuthorizeDeps, buildSenderDeps } from '@/lib/social/story-lite/ports'
-import { runStoryAutoAuthorize, type AutoAuthorizeSummary } from '@/lib/social/story-lite/auto-authorize'
+import { countAutoAuthorizeErrors, runStoryAutoAuthorize, type AutoAuthorizeSummary } from '@/lib/social/story-lite/auto-authorize'
 import { runStorySweep, type SenderDeps, type SweepSummary } from '@/lib/social/story-lite/sender'
 import { sendInngestEvent } from '@/lib/workflows/inngest-event'
 import {
@@ -83,6 +83,12 @@ export function storySweepLogSummary(
   }
 }
 
+/** Failures the automatic authorisation step adds to the run log: a failed step is one, else one per error record. */
+export function autoAuthorizeFailures(step: AutoAuthorizeStepResult | null | undefined): number {
+  if (!step) return 0
+  return step.ok ? countAutoAuthorizeErrors(step.summary) : 1
+}
+
 /** Runs the automatic authorisation pass; a failure is recorded and never stops the sweep that follows. */
 async function autoAuthorizeStep(run: (now: Date) => Promise<AutoAuthorizeSummary>): Promise<AutoAuthorizeStepResult> {
   try {
@@ -150,15 +156,16 @@ export const storyLitePublish = createStoryLitePublishFunction({
   autoAuthorize: (now) => runStoryAutoAuthorize(buildAutoAuthorizeDeps(now)),
   finishRun: async ({ runId, startedAt, summary, error, reconcileEmit, autoAuthorize }) => {
     const run = cronRunHandle(STORY_LITE_PUBLISH_JOB, runId, startedAt)
+    const authorizeFailed = autoAuthorizeFailures(autoAuthorize)
     if (error) {
-      await run.finish({ failed: 1, error, ...(autoAuthorize ? { summary: { auto_authorize: autoAuthorize } } : {}) })
+      await run.finish({ failed: 1 + authorizeFailed, error, ...(autoAuthorize ? { summary: { auto_authorize: autoAuthorize } } : {}) })
       return
     }
     const counts = summary?.counts ?? {}
     await run.finish({
       processed: summary?.records.length ?? 0,
       completed: (counts.SENT ?? 0) + (counts.DRY_RUN ?? 0),
-      failed: (counts.BLOCKED ?? 0) + (counts.FAILED ?? 0) + (counts.UNKNOWN_OUTCOME ?? 0) + (counts.MISSED ?? 0),
+      failed: (counts.BLOCKED ?? 0) + (counts.FAILED ?? 0) + (counts.UNKNOWN_OUTCOME ?? 0) + (counts.MISSED ?? 0) + authorizeFailed,
       summary: summary ? storySweepLogSummary(summary, reconcileEmit, autoAuthorize) : {},
     })
   },

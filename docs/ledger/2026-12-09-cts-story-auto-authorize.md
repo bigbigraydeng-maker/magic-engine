@@ -9,7 +9,7 @@ verify_by: 2026-12-15
 verify_how: 看四件事。①改动单合并并上线，且 CTS 的 publishing_calendar_config.story_auto_authorize 已写成 enabled=true、basis 是 PM 原话；任一没做 = 盖章「还没开」，不翻 failed。②下一个 CTS Story 周包（12/14–12/20 那周）生成后 20 分钟内，story_packs 那一行 authorized_by_email = system:story-auto-authorize；或者没授权，但 Telegram 收到一条「没有自动授权」并写明卡在哪，story-lite-publish 运行记录 summary.auto_authorize 里是 HELD。③授权后的条目到点 SENT 且有回执，Story 核查员的记录写「正常」。④别的客户没有一个周包被系统授权；Reel、图文、周卡的授权没变。四件都对才 verified。
 ---
 PM 2026-12-08 11:00（UTC）在统筹窗口原话：「这周的 story 必须要开，撤掉人工授权这一步，只需要加派 agent 去 check 结果」。起因：11-30 建好的 Story 包没人点授权，Facebook Story 12-05 后就停了。
-做法：每 20 分钟那次 Story 扫描先跑一步，查开了开关的客户的新周包，用跟人点授权前同一套预览检查（主页对、文字没价格、图没改过、客户在用）；唯一不同：已过点的条目记成「错过」不补发，其余照常授权，不再一条过点整包卡住；同一条 Story 已在别的已授权或更新的包里就跳过这包，防止发两次。全过就以系统身份授权、记下依据、推一句「已自动授权」；不过就不授权，同样的卡点只推一次。总闸 STORY_AUTO_AUTHORIZE_OFF 设成任何非 false 的值就全部回到人工授权。
+做法：每 20 分钟那次 Story 扫描先跑一步，查开了开关的客户的新周包，用跟人点授权前同一套预览检查（主页对、文字没价格、图没改过、客户在用）；唯一不同：已过点的条目记成「错过」不补发，其余照常授权，不再一条过点整包卡住；同一条 Story 已在别的已授权、更新或已停的包里就跳过这包，防止发两次、防止停掉的又被带回来。全过就以系统身份授权（有效期比最后一条多留 45 分钟）、依据写进运行记录、推一句「已自动授权」；不过就不授权，同样的卡点只推一次；出错也推一次并计进运行记录失败数。总闸 STORY_AUTO_AUTHORIZE_OFF 设成任何非 false 的值就全部回到人工授权。
 事后核结果的是另一个角色：本机定时任务「CTS Story 核查员」（卡 2026-12-09-cts-story-result-checker-agent），出问题它点「停」，系统不会再自动授权已停掉的包。
 搬到新版要带走什么：doc:docs/ledger/notes/2026-12-09-cts-story-auto-authorize--carry-to-new-me.md
 按 §11：频率 高（每周、每天三个时点）/ IMPACT 高（卡在「动手」发布这一站）/ 收入 中 → P0。风险 A 级（发布授权、对外可见）。

@@ -4,7 +4,7 @@
  * retries and the run log are on trial.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { createStoryLitePublishFunction, storySweepLogSummary, STORY_LITE_PUBLISH_CRON, STORY_LITE_PUBLISH_FUNCTION_ID, STORY_LITE_PUBLISH_JOB, type AutoAuthorizeStepResult } from '../story-lite-publish'
+import { autoAuthorizeFailures, createStoryLitePublishFunction, storySweepLogSummary, STORY_LITE_PUBLISH_CRON, STORY_LITE_PUBLISH_FUNCTION_ID, STORY_LITE_PUBLISH_JOB, type AutoAuthorizeStepResult } from '../story-lite-publish'
 import { runStoryAutoAuthorize, type AutoAuthorizeSummary } from '@/lib/social/story-lite/auto-authorize'
 import { sendInngestEvent } from '@/lib/workflows/inngest-event'
 import * as storyReconcile from '@/lib/social/story-publish-reconcile'
@@ -188,6 +188,17 @@ describe('story-lite-publish automatic authorisation step', () => {
     expect(step.run.mock.calls.map((c) => c[0])).toEqual(['start-run', 'auto-authorize', 'sweep', 'finish-run'])
     expect(finishRun.mock.calls[0][0].autoAuthorize).toEqual({ ok: false, error: 'clients unreadable' })
     expect(finishRun.mock.calls[0][0].error).toBeUndefined()
+  })
+
+  it('🔴 every authorisation error counts as a failure in the run log (never only buried in the summary)', () => {
+    const rec = (outcome: AutoAuthorizeSummary['records'][number]['outcome']) => ({ client_id: 'c', pack_id: 'p', outcome, reason: null, notify: null })
+    const withRecords = (outcomes: Array<AutoAuthorizeSummary['records'][number]['outcome']>): AutoAuthorizeStepResult => ({
+      ok: true, summary: { killed: false, clients: 1, records: outcomes.map(rec) },
+    })
+    expect(autoAuthorizeFailures(null)).toBe(0)
+    expect(autoAuthorizeFailures(withRecords(['AUTHORIZED', 'HELD', 'SKIPPED', 'HELD_REPORTED_BEFORE']))).toBe(0)
+    expect(autoAuthorizeFailures(withRecords(['ERROR', 'AUTHORIZED', 'ERROR']))).toBe(2)
+    expect(autoAuthorizeFailures({ ok: false, error: 'clients unreadable' })).toBe(1)
   })
 })
 

@@ -10,6 +10,7 @@ import {
   SYSTEM_AUTHORIZER_EMAIL,
   SYSTEM_AUTHORIZER_USER_ID,
   systemVerdict,
+  type StoryAutoAuthorizeSettings,
 } from './auto-authorize-rules'
 import { computeItemFingerprint, computePackContentHash } from './fingerprint'
 import type { LiteStore } from './store'
@@ -482,21 +483,43 @@ export type LiteSystemAuthorizeOutcome =
       /** Items authorised to send (the overdue ones are not counted). */
       item_count: number
       missed_count: number
+      /** The items recorded as missed because their time passed before the week was authorised. */
+      missed_item_ids: string[]
       first_slot: string
       last_slot: string
     }
   | { mode: 'HELD'; preview: LitePreview }
 
-/** Record each overdue pending item as missed (the sweep's own claim-then-settle path). Returns how many. */
-async function markOverdueMissed(ports: LiteServicePorts, itemIds: string[], now: Date): Promise<number> {
-  let missed = 0
+/**
+ * Record each overdue pending item as missed (the sweep's own claim-then-settle path). Returns the ids recorded.
+ * If settling fails the item is put back to pending, so it is never left claimed (a claim left behind would later
+ * read as "not sure whether it was sent").
+ */
+async function markOverdueMissed(ports: LiteServicePorts, itemIds: string[], now: Date): Promise<string[]> {
+  const missed: string[] = []
   for (const itemId of itemIds) {
     const claimed = await ports.store.claimItem(itemId, now)
     if (claimed === null) continue
-    const settled = await ports.store.settleItem({ itemId, to: 'MISSED', reasonCode: MISSED_BEFORE_AUTHORIZE_REASON, now })
-    if (settled) missed += 1
+    try {
+      if (await ports.store.settleItem({ itemId, to: 'MISSED', reasonCode: MISSED_BEFORE_AUTHORIZE_REASON, now })) missed.push(itemId)
+    } catch (error: unknown) {
+      await ports.store.settleItem({ itemId, to: 'PENDING', reasonCode: null, now }).catch(() => false)
+      throw error
+    }
   }
   return missed
+}
+
+/** The switch, passed in so this can never be called with it off: killed or no basis = refused. */
+export interface SystemAuthorizeSwitch {
+  settings: StoryAutoAuthorizeSettings
+  killed: boolean
+}
+
+function switchBasis(input: SystemAuthorizeSwitch): string | null {
+  if (input.killed || !input.settings.enabled) return null
+  const basis = input.settings.basis?.trim() ?? ''
+  return basis.length > 0 ? basis : null
 }
 
 /**
@@ -504,25 +527,26 @@ async function markOverdueMissed(ports: LiteServicePorts, itemIds: string[], now
  * checks a person sees. One difference: items whose time already passed are left out — recorded as missed, never
  * sent late — instead of holding the whole week back. Anything else that blocks a person blocks the system too;
  * then it returns the preview (overdue items left out) so the caller can say what is stuck. Recorded under the
- * system identity, never a person's. The caller decides whether the client opted in — no switch is read here.
+ * system identity, never a person's. The client's switch and the kill switch are required inputs: off = refused.
  */
 export async function authorizeLitePackAsSystem(input: {
   ports: LiteServicePorts
   packId: string
   clientId: string
   lifetimeDays: number
-  basis: string
+  switch: SystemAuthorizeSwitch
   now: Date
 }): Promise<LiteResult<LiteSystemAuthorizeOutcome>> {
-  const basis = input.basis.trim()
-  if (basis.length === 0) return fail(400, 'BASIS_REQUIRED')
+  const basis = switchBasis(input.switch)
+  if (basis === null) return fail(403, 'AUTO_AUTHORIZE_OFF')
   const previewResult = await previewCore(input)
   if (!previewResult.ok) return previewResult
   const preview = previewResult.value
-  const verdict = systemVerdict(preview)
-  if (preview.state !== 'DRAFT' || verdict.blocking.length > 0) {
-    const blocking = verdict.blocking.length > 0 ? verdict.blocking : ['PACK_NOT_DRAFT']
-    return ok({ mode: 'HELD', preview: { ...preview, items: verdict.listedItems, blocking, can_authorize: false } })
+  // Someone else authorised or stopped it in the meantime: nothing to do, nothing to report.
+  if (preview.state !== 'DRAFT') return fail(409, 'PACK_NOT_DRAFT')
+  const verdict = systemVerdict(preview, input.now)
+  if (verdict.blocking.length > 0) {
+    return ok({ mode: 'HELD', preview: { ...preview, items: verdict.listedItems, blocking: verdict.blocking, can_authorize: false } })
   }
 
   // Status is not part of the content hash, so the preview's hash still holds after this.
@@ -536,7 +560,7 @@ export async function authorizeLitePackAsSystem(input: {
     contentHash: preview.content_hash,
     now: input.now,
     basis,
-    missedBeforeAuthorize: missed,
+    missedBeforeAuthorize: missed.length,
   })
   if (!written.ok) return written
   if (written.value.mode !== 'AUTHORIZED') return fail(500, 'UNEXPECTED_PREVIEW')
@@ -546,7 +570,8 @@ export async function authorizeLitePackAsSystem(input: {
     pack_id: written.value.pack_id,
     expires_at: written.value.expires_at,
     item_count: slots.length,
-    missed_count: missed,
+    missed_count: missed.length,
+    missed_item_ids: missed,
     first_slot: slots[0],
     last_slot: slots[slots.length - 1],
   })

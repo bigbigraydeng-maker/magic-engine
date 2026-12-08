@@ -19,6 +19,22 @@ export const SYSTEM_AUTHORIZER_EMAIL = 'system:story-auto-authorize'
 export const SYSTEM_AUTHORIZER_USER_ID = '00000000-0000-4000-8000-00000000a0a0'
 /** Written on a pack's first item when a hold was reported, so the same hold is reported once. */
 export const HOLD_MARKER_PREFIX = 'AUTO_AUTHORIZE_HELD:'
+/** Written on a pack's first item when an error was reported, so the same error is reported once. */
+export const ERROR_MARKER_PREFIX = 'AUTO_AUTHORIZE_ERROR:'
+/**
+ * The authorisation runs this long past the last slot. The sweep runs every 20 minutes and may send an item up to
+ * 20 minutes late; an authorisation ending exactly on the last slot would let that item expire unseen.
+ */
+export const EXPIRY_MARGIN_MINUTES = 45
+/**
+ * An item whose time passed less than this long ago is still sent by the sweep that follows (it sends up to 20
+ * minutes late), so it is authorised with the rest instead of being recorded as missed.
+ */
+export const LATE_GRACE_MINUTES = 10
+/** Errors that cannot be tied to one pack are pushed at most once a day: on the sweep that starts in this NZ hour. */
+export const DAILY_REPORT_HOUR_NZ = 9
+const SWEEP_INTERVAL_MINUTES = 20
+const MINUTE_MS = 60 * 1000
 
 const MAX_BASIS_LENGTH = 300
 const MAX_LIFETIME_DAYS = 14
@@ -62,17 +78,22 @@ export type AutoAuthorizePlan =
 
 /**
  * Which drafts to look at, and for how long to authorise them.
- * A draft with no slot left in the future is stale: skipped quietly. The lifetime is the fewest whole days that
- * still cover the last slot; a last slot more than 14 days away waits for a later sweep.
+ * A draft with no slot left to send is stale: skipped quietly. The lifetime is the fewest whole days that still
+ * cover the last slot plus EXPIRY_MARGIN_MINUTES; one needing more than 14 days waits for a later sweep.
  */
 export function planAutoAuthorize(input: { packState: string; slots: string[]; now: Date }): AutoAuthorizePlan {
   if (input.packState !== 'DRAFT') return { kind: 'skip', reason: 'NOT_DRAFT' }
   const nowMs = input.now.getTime()
-  const future = input.slots.map((slot) => Date.parse(slot)).filter((ms) => !Number.isNaN(ms) && ms > nowMs)
+  const future = input.slots.map((slot) => Date.parse(slot)).filter((ms) => isStillSendable(ms, nowMs))
   if (future.length === 0) return { kind: 'skip', reason: 'NO_FUTURE_SLOT' }
-  const days = Math.max(1, Math.ceil((Math.max(...future) - nowMs) / DAY_MS))
+  const days = Math.max(1, Math.ceil((Math.max(...future) + EXPIRY_MARGIN_MINUTES * MINUTE_MS - nowMs) / DAY_MS))
   if (days > MAX_LIFETIME_DAYS) return { kind: 'skip', reason: 'TOO_FAR_AHEAD' }
   return { kind: 'check', lifetimeDays: days }
+}
+
+/** A slot still to come, or passed less than LATE_GRACE_MINUTES ago (the sweep that follows still sends it). */
+function isStillSendable(slotMs: number, nowMs: number): boolean {
+  return !Number.isNaN(slotMs) && slotMs > nowMs - LATE_GRACE_MINUTES * MINUTE_MS
 }
 
 /** Pack-wide codes of the preview that also stop the system. */
@@ -98,13 +119,14 @@ export interface SystemVerdict {
  * does not hold the whole week back — it is left out (recorded as missed, never sent late) and the rest goes ahead.
  * Every other check is the person's, unchanged.
  */
-export function systemVerdict(preview: Pick<LitePreview, 'items' | 'blocking'>): SystemVerdict {
+export function systemVerdict(preview: Pick<LitePreview, 'items' | 'blocking'>, now: Date): SystemVerdict {
   const overdueItemIds: string[] = []
   const sendableSlots: string[] = []
   const listedItems: LitePreviewItem[] = []
   const codes: string[] = []
-  for (const item of preview.items) {
-    if (item.status === 'MISSED') continue
+  for (const original of preview.items) {
+    if (original.status === 'MISSED') continue
+    const item = withinGrace(original, now) ? { ...original, problems: original.problems.filter((code) => code !== 'SLOT_IN_PAST') } : original
     if (item.status === 'PENDING' && item.problems.includes('SLOT_IN_PAST')) {
       overdueItemIds.push(item.item_id)
       continue
@@ -118,6 +140,11 @@ export function systemVerdict(preview: Pick<LitePreview, 'items' | 'blocking'>):
   return { blocking: [...new Set(codes)], overdueItemIds, sendableSlots: sendableSlots.sort(), listedItems }
 }
 
+/** A pending item that passed its time less than LATE_GRACE_MINUTES ago: the sweep that follows still sends it. */
+function withinGrace(item: LitePreviewItem, now: Date): boolean {
+  return item.status === 'PENDING' && item.problems.includes('SLOT_IN_PAST') && isStillSendable(Date.parse(item.slot_at), now.getTime())
+}
+
 /** Same channel, same moment, same file = the same story, whichever pack it sits in. */
 export function storyKey(item: { channel: string; slot_at: string; media_sha256: string }): string {
   const ms = Date.parse(item.slot_at)
@@ -126,8 +153,9 @@ export function storyKey(item: { channel: string; slot_at: string; media_sha256:
 }
 
 /**
- * True when a pending, still-future item of this draft is already in another pack that is live or newer.
- * Two packs holding the same story must never both be authorised: that would publish it twice.
+ * True when a pending, still-sendable item of this draft is already in another pack that is live, newer, or was
+ * stopped. Two packs holding the same story must never both be authorised: that would publish it twice, and a
+ * stopped copy must not come back through an older one.
  */
 export function duplicatesTakenStory(
   items: Array<{ channel: string; slot_at: string; media_sha256: string; status: string }>,
@@ -135,8 +163,7 @@ export function duplicatesTakenStory(
   now: Date,
 ): boolean {
   return items.some((item) => {
-    const ms = Date.parse(item.slot_at)
-    return item.status === 'PENDING' && !Number.isNaN(ms) && ms > now.getTime() && taken.has(storyKey(item))
+    return item.status === 'PENDING' && isStillSendable(Date.parse(item.slot_at), now.getTime()) && taken.has(storyKey(item))
   })
 }
 
@@ -147,6 +174,21 @@ export function holdMarker(blocking: string[]): string {
 
 export function shouldReportHold(previousCheck: string | null, marker: string): boolean {
   return previousCheck !== marker
+}
+
+/** Same error code = same error: report it once (the message text may vary, the code does not). */
+export function errorMarker(code: string): string {
+  return `${ERROR_MARKER_PREFIX}${code}`
+}
+
+/** The one sweep a day (it starts in DAILY_REPORT_HOUR_NZ) that may push an error not tied to one pack. */
+export function isDailyReportSweep(now: Date): boolean {
+  const parts = new Intl.DateTimeFormat('en-NZ', {
+    timeZone: 'Pacific/Auckland', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(now)
+  const hour = Number(parts.find((part) => part.type === 'hour')?.value)
+  const minute = Number(parts.find((part) => part.type === 'minute')?.value)
+  return hour === DAILY_REPORT_HOUR_NZ && minute < SWEEP_INTERVAL_MINUTES
 }
 
 export interface MessageWords {
@@ -193,5 +235,26 @@ export function authorizedText(
     ...missed,
     `依据：${input.basis}`,
     `要停：在后台这一周点「停」，还没发的就都不发了。${words.href}`,
+  ].join('\n')
+}
+
+/** One Telegram message when authorising one pack failed with an error (once per error code). */
+export function errorText(input: { reason: string }, words: Omit<MessageWords, 'describeProblem' | 'formatSlot'>): string {
+  return [
+    `${words.clientName} 的 Story 周包自动授权出错了，这一周还没授权，到点一条都不会发：${words.packTitle}`,
+    `技术原因：${input.reason}`,
+    '系统每 20 分钟会再试；一直不好，可以在后台手动授权。',
+    `看这一周：${words.href}`,
+  ].join('\n')
+}
+
+/** One Telegram message (at most once a day) when the pass failed before reaching any pack. */
+export function passErrorText(input: { clientName: string | null; reason: string; href: string | null }): string {
+  const who = input.clientName === null ? '开了自动授权的客户' : input.clientName
+  return [
+    `Story 自动授权没跑成，${who}这一轮没有周包被授权；还没授权的周包，到点一条都不会发。`,
+    `技术原因：${input.reason}`,
+    '系统每 20 分钟会再试；这条提醒一天最多发一次。',
+    ...(input.href === null ? [] : [`看后台：${input.href}`]),
   ].join('\n')
 }

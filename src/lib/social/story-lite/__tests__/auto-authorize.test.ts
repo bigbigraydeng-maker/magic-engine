@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { runStoryAutoAuthorize, type AutoAuthorizeClient, type AutoAuthorizeDeps } from '../auto-authorize'
 import {
+  ERROR_MARKER_PREFIX,
+  EXPIRY_MARGIN_MINUTES,
   HOLD_MARKER_PREFIX,
   MISSED_BEFORE_AUTHORIZE_REASON,
   SYSTEM_AUTHORIZER_EMAIL,
@@ -12,7 +14,7 @@ import {
 } from '../auto-authorize-rules'
 import { computeItemFingerprint } from '../fingerprint'
 import { InMemoryLiteStore } from '../in-memory-store'
-import { buildLitePreview, type LiteServicePorts } from '../service'
+import { authorizeLitePackAsSystem, buildLitePreview, type LiteServicePorts } from '../service'
 import type { NewLiteItem } from '../types'
 
 const NOW = new Date('2026-12-12T00:00:00.000Z')
@@ -35,6 +37,7 @@ interface Setup {
   killed?: boolean
   notifyStatus?: string
   checkFile?: LiteServicePorts['checkFile']
+  now?: Date
 }
 
 function harness(store: InMemoryLiteStore, setup: Setup = {}) {
@@ -48,7 +51,7 @@ function harness(store: InMemoryLiteStore, setup: Setup = {}) {
     sendEvent,
   }
   const deps: AutoAuthorizeDeps = {
-    now: NOW, killed: setup.killed ?? false, listClients, ports, notify,
+    now: setup.now ?? NOW, killed: setup.killed ?? false, listClients, ports, notify,
     storyPageHref: (id) => `https://app.example.com/clients/${id}/story`,
   }
   return { deps, sendEvent, notify, listClients }
@@ -74,7 +77,9 @@ describe('runStoryAutoAuthorize — authorises a clean week', () => {
 
     const summary = await runStoryAutoAuthorize(deps)
 
-    expect(summary.records).toEqual([{ client_id: 'client-a', pack_id: 'p1', outcome: 'AUTHORIZED', reason: null, notify: 'sent' }])
+    expect(summary.records).toEqual([
+      { client_id: 'client-a', pack_id: 'p1', outcome: 'AUTHORIZED', reason: null, notify: 'sent', basis: BASIS, missed_item_ids: [] },
+    ])
     const pack = store.allPacks()[0]
     expect(pack.authorized_by_email).toBe(SYSTEM_AUTHORIZER_EMAIL)
     expect(pack.authorized_by_user_id).toBe(SYSTEM_AUTHORIZER_USER_ID)
@@ -144,9 +149,10 @@ describe('runStoryAutoAuthorize — passed slots', () => {
     const { deps, notify, sendEvent } = harness(store)
 
     const summary = await runStoryAutoAuthorize(deps)
-    expect(summary.records).toEqual([
-      { client_id: 'client-a', pack_id: 'p1', outcome: 'AUTHORIZED', reason: 'MISSED_BEFORE_AUTHORIZE:2', notify: 'sent' },
-    ])
+    expect(summary.records).toEqual([{
+      client_id: 'client-a', pack_id: 'p1', outcome: 'AUTHORIZED', reason: 'MISSED_BEFORE_AUTHORIZE:2', notify: 'sent',
+      basis: BASIS, missed_item_ids: expect.arrayContaining(['past1', 'past2']),
+    }])
     expect(store.allPacks()[0].authorized_by_email).toBe(SYSTEM_AUTHORIZER_EMAIL)
     const byId = new Map(store.allItems().map((item) => [item.item_id, item]))
     for (const id of ['past1', 'past2']) {
@@ -189,6 +195,26 @@ describe('runStoryAutoAuthorize — the same story is never authorised twice', (
     expect(notify).toHaveBeenCalledTimes(1)
   })
 
+  it('🔴 stopping the replacement pack does not let the older draft authorise (and send) the same stories', async () => {
+    const store = await storeWith([{ id: 'old', items: replaced(), createdDaysAgo: 3 }, { id: 'new', items: copies() }])
+    const { deps, notify } = harness(store)
+    await runStoryAutoAuthorize(deps)
+    await store.revokePack({ packId: 'new', clientId: 'client-a', byEmail: 'checker@example.com', reason: 'wrong picture', now: NOW })
+    expect((await runStoryAutoAuthorize(deps)).records).toEqual([
+      { client_id: 'client-a', pack_id: 'old', outcome: 'SKIPPED', reason: 'DUPLICATE_OF_OTHER_PACK', notify: null },
+    ])
+    expect(store.allPacks().find((pack) => pack.id === 'old')?.authorized_at).toBeNull()
+    expect(store.allItems().filter((item) => item.pack_id === 'old').map((item) => item.status)).toEqual(['PENDING', 'PENDING', 'PENDING'])
+    expect(notify).toHaveBeenCalledTimes(1) // only the first authorisation
+  })
+
+  it('a newer corrected draft still goes ahead after an older pack was stopped', async () => {
+    const store = await storeWith([{ id: 'stopped', items: replaced(), createdDaysAgo: 3 }, { id: 'fixed', items: copies() }])
+    await store.revokePack({ packId: 'stopped', clientId: 'client-a', byEmail: 'pm@example.com', reason: 'wrong', now: NOW })
+    const { deps } = harness(store)
+    expect((await runStoryAutoAuthorize(deps)).records.map((r) => [r.pack_id, r.outcome])).toEqual([['fixed', 'AUTHORIZED']])
+  })
+
   it('a draft repeating a story of a live pack (authorised by a person) is skipped', async () => {
     const store = await storeWith([{ id: 'old', items: replaced(), createdDaysAgo: 3 }, { id: 'new', items: copies() }])
     await store.authorizePack({
@@ -201,6 +227,110 @@ describe('runStoryAutoAuthorize — the same story is never authorised twice', (
       { client_id: 'client-a', pack_id: 'old', outcome: 'SKIPPED', reason: 'DUPLICATE_OF_OTHER_PACK', notify: null },
     ])
     expect(notify).not.toHaveBeenCalled()
+  })
+})
+
+describe('runStoryAutoAuthorize — the last slot and a slot just passed are still sent', () => {
+  it('🔴 a last slot at the same time of day as the authorisation is still inside it when the sweep comes', async () => {
+    const store = await storeWith([{ id: 'p1', items: [makeItem('i1', 1), makeItem('last', 7)] }])
+    const { deps } = harness(store)
+    expect((await runStoryAutoAuthorize(deps)).records[0].outcome).toBe('AUTHORIZED')
+    const expires = Date.parse(store.allPacks()[0].expires_at ?? '')
+    expect(expires).toBeGreaterThanOrEqual(Date.parse(at(7)) + EXPIRY_MARGIN_MINUTES * 60 * 1000)
+    // The sweep sends up to 20 minutes late: the pack must still be live then.
+    const sweepAt = new Date(Date.parse(at(7)) + 19 * 60 * 1000)
+    expect((await store.listLivePacks(sweepAt)).map((pack) => pack.id)).toEqual(['p1'])
+  })
+
+  it('🔴 an item whose time passed minutes ago is authorised with the rest (the sweep right after sends it), not missed', async () => {
+    const justPassed = new Date(NOW.getTime() - 4 * 60 * 1000).toISOString()
+    const store = await storeWith([{ id: 'p1', items: [makeItem('now', 0, { slot_at: justPassed }), makeItem('i2', 1)] }])
+    const { deps } = harness(store)
+    expect((await runStoryAutoAuthorize(deps)).records[0]).toMatchObject({ outcome: 'AUTHORIZED', reason: null, missed_item_ids: [] })
+    expect(store.allItems().map((item) => item.status)).toEqual(['PENDING', 'PENDING'])
+    expect(store.allItems().every((item) => item.authorized_fingerprint !== null)).toBe(true)
+  })
+})
+
+describe('runStoryAutoAuthorize — errors are reported, once', () => {
+  it('🔴 an error on one pack is pushed once and recorded; the next sweep does not push it again', async () => {
+    const store = await storeWith([{ id: 'p1', items: [makeItem('i1', 1), makeItem('i2', 2)] }])
+    vi.spyOn(store, 'authorizePack').mockRejectedValue(new Error('write failed'))
+    const { deps, notify } = harness(store)
+    expect((await runStoryAutoAuthorize(deps)).records).toEqual([
+      { client_id: 'client-a', pack_id: 'p1', outcome: 'ERROR', reason: 'write failed', notify: 'sent' },
+    ])
+    expect(notify.mock.calls[0][0]).toContain('自动授权出错了，这一周还没授权，到点一条都不会发')
+    expect(store.allItems()[0].last_check_result).toBe(`${ERROR_MARKER_PREFIX}UNEXPECTED`)
+    expect((await runStoryAutoAuthorize(deps)).records[0]).toMatchObject({ outcome: 'ERROR', notify: null })
+    expect(notify).toHaveBeenCalledTimes(1)
+  })
+
+  it('🔴 a failure while recording a passed item puts it back to pending (never left claimed) and is reported', async () => {
+    const store = await storeWith([{ id: 'p1', items: [makeItem('past', -1), makeItem('i2', 1)] }])
+    vi.spyOn(store, 'settleItem').mockRejectedValueOnce(new Error('settle failed'))
+    const { deps, notify } = harness(store)
+    expect((await runStoryAutoAuthorize(deps)).records[0]).toMatchObject({ outcome: 'ERROR', reason: 'settle failed', notify: 'sent' })
+    expect(store.allItems().map((item) => item.status)).toEqual(['PENDING', 'PENDING'])
+    expect(store.allPacks()[0].authorized_at).toBeNull()
+    expect(notify).toHaveBeenCalledTimes(1)
+  })
+
+  it('a pack a person authorised in the meantime is skipped without a message', async () => {
+    const store = await storeWith([{ id: 'p1', items: [makeItem('i1', 1)] }])
+    const original = store.getItems.bind(store)
+    let first = true
+    vi.spyOn(store, 'getItems').mockImplementation(async (packId, clientId) => {
+      const items = await original(packId, clientId)
+      if (first) {
+        first = false
+        await store.authorizePack({
+          packId, clientId, byEmail: 'pm@example.com', byUserId: '00000000-0000-4000-8000-000000000001', now: NOW,
+          expiresAt: new Date(NOW.getTime() + 7 * DAY), contentHash: 'c'.repeat(64),
+          fingerprints: Object.fromEntries(items.map((item) => [item.item_id, computeItemFingerprint(item)])),
+        })
+      }
+      return items
+    })
+    const { deps, notify } = harness(store)
+    expect((await runStoryAutoAuthorize(deps)).records).toEqual([
+      { client_id: 'client-a', pack_id: 'p1', outcome: 'SKIPPED', reason: 'PACK_NOT_DRAFT', notify: null },
+    ])
+    expect(notify).not.toHaveBeenCalled()
+    expect(store.allPacks()[0].authorized_by_email).toBe('pm@example.com')
+  })
+
+  it('a push that throws after authorising keeps the authorisation and records the failed push', async () => {
+    const store = await storeWith([{ id: 'p1', items: [makeItem('i1', 1)] }])
+    const { deps } = harness(store)
+    deps.notify = async () => { throw new Error('telegram down') }
+    expect((await runStoryAutoAuthorize(deps)).records[0]).toMatchObject({ outcome: 'AUTHORIZED', notify: 'notify_failed' })
+    expect(store.allPacks()[0].authorized_by_email).toBe(SYSTEM_AUTHORIZER_EMAIL)
+  })
+
+  it('🔴 a pass that cannot read the clients is recorded; pushed only on the daily report sweep', async () => {
+    const store = await storeWith([])
+    for (const [now, pushed] of [[NOW, false], [new Date('2026-12-11T20:00:05Z'), true]] as const) {
+      const { deps, notify } = harness(store, { now })
+      deps.listClients = async () => { throw new Error('clients unreadable') }
+      expect(await runStoryAutoAuthorize(deps)).toEqual({
+        killed: false, clients: 0,
+        records: [{ client_id: '', pack_id: '', outcome: 'ERROR', reason: 'clients unreadable', notify: pushed ? 'sent' : null }],
+      })
+      expect(notify).toHaveBeenCalledTimes(pushed ? 1 : 0)
+      if (pushed) expect(notify.mock.calls[0][0]).toContain('这条提醒一天最多发一次')
+    }
+  })
+
+  it('the system path refuses to run with the switch off, whoever calls it', async () => {
+    const store = await storeWith([{ id: 'p1', items: [makeItem('i1', 1)] }])
+    const { deps } = harness(store)
+    const on = { enabled: true, basis: BASIS }
+    for (const sw of [{ settings: on, killed: true }, { settings: { enabled: false, basis: null }, killed: false }, { settings: { enabled: true, basis: '  ' }, killed: false }]) {
+      expect(await authorizeLitePackAsSystem({ ports: deps.ports, packId: 'p1', clientId: 'client-a', lifetimeDays: 7, switch: sw, now: NOW }))
+        .toMatchObject({ ok: false, status: 403, error: 'AUTO_AUTHORIZE_OFF' })
+    }
+    expect(store.allPacks()[0].authorized_at).toBeNull()
   })
 })
 
@@ -222,10 +352,10 @@ describe('runStoryAutoAuthorize — holds', () => {
     expect(notify).toHaveBeenCalledTimes(1)
   })
 
-  it('a failed Telegram send is not recorded, so the next sweep tries again', async () => {
+  it.each(['send_failed', 'telegram_unconfigured', 'no_chat_ids'])('🔴 an undelivered push (%s) is not recorded, so the next sweep tries again', async (status) => {
     const store = await storeWith([{ id: 'p1', items: [makeItem('i1', 1, { text_line: 'From $99' }), makeItem('i2', 2)] }])
-    const failing = harness(store, { notifyStatus: 'send_failed' })
-    expect((await runStoryAutoAuthorize(failing.deps)).records[0]).toMatchObject({ outcome: 'HELD', notify: 'send_failed' })
+    const failing = harness(store, { notifyStatus: status })
+    expect((await runStoryAutoAuthorize(failing.deps)).records[0]).toMatchObject({ outcome: 'HELD', notify: status })
     const working = harness(store)
     expect((await runStoryAutoAuthorize(working.deps)).records[0]).toMatchObject({ outcome: 'HELD', notify: 'sent' })
     expect((await runStoryAutoAuthorize(working.deps)).records[0].outcome).toBe('HELD_REPORTED_BEFORE')

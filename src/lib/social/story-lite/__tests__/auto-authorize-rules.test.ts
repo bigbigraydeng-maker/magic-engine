@@ -4,24 +4,34 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  ERROR_MARKER_PREFIX,
+  EXPIRY_MARGIN_MINUTES,
   HOLD_MARKER_PREFIX,
+  LATE_GRACE_MINUTES,
   NOTHING_TO_SEND,
   authorizedText,
   duplicatesTakenStory,
+  errorMarker,
+  errorText,
   holdMarker,
   holdText,
   isAutoAuthorizeKilled,
+  isDailyReportSweep,
+  passErrorText,
   planAutoAuthorize,
   readStoryAutoAuthorize,
   shouldReportHold,
   storyKey,
   systemVerdict,
 } from '../auto-authorize-rules'
+import { DEFAULT_SWEEP_CONFIG } from '../sender'
 import type { LitePreviewItem } from '../service'
 
 const NOW = new Date('2026-12-12T00:00:00.000Z')
 const DAY = 24 * 60 * 60 * 1000
 const at = (days: number) => new Date(NOW.getTime() + days * DAY).toISOString()
+const MINUTE = 60 * 1000
+const minutesAgo = (minutes: number) => new Date(NOW.getTime() - minutes * MINUTE).toISOString()
 const BASIS = 'PM 2026-12-08: Story 不再等人工授权'
 
 describe('readStoryAutoAuthorize — default off, basis required', () => {
@@ -65,14 +75,50 @@ describe('planAutoAuthorize', () => {
     expect(planAutoAuthorize({ packState: 'DRAFT', slots: [at(-2), at(-1), 'not a date'], now: NOW })).toEqual({ kind: 'skip', reason: 'NO_FUTURE_SLOT' })
   })
 
-  it('lifetime = fewest whole days covering the last slot (past slots ignored for the length)', () => {
+  it('lifetime = fewest whole days covering the last slot plus the margin (past slots ignored for the length)', () => {
     expect(planAutoAuthorize({ packState: 'DRAFT', slots: [at(-1), at(0.5), at(6.2)], now: NOW })).toEqual({ kind: 'check', lifetimeDays: 7 })
     expect(planAutoAuthorize({ packState: 'DRAFT', slots: [at(0.01)], now: NOW })).toEqual({ kind: 'check', lifetimeDays: 1 })
-    expect(planAutoAuthorize({ packState: 'DRAFT', slots: [at(14)], now: NOW })).toEqual({ kind: 'check', lifetimeDays: 14 })
+    expect(planAutoAuthorize({ packState: 'DRAFT', slots: [at(13.9)], now: NOW })).toEqual({ kind: 'check', lifetimeDays: 14 })
   })
 
-  it('a last slot more than 14 days away waits for a later sweep', () => {
+  it('🔴 a last slot at the same time of day as the authorisation still gets the margin (it would otherwise expire unseen)', () => {
+    const plan = planAutoAuthorize({ packState: 'DRAFT', slots: [at(1), at(7)], now: NOW })
+    expect(plan).toEqual({ kind: 'check', lifetimeDays: 8 })
+    const lifetimeMs = plan.kind === 'check' ? plan.lifetimeDays * DAY : 0
+    expect(NOW.getTime() + lifetimeMs).toBeGreaterThanOrEqual(Date.parse(at(7)) + EXPIRY_MARGIN_MINUTES * MINUTE)
+  })
+
+  it('🔴 the margin outlasts the sweep\'s late window plus one sweep; the grace stays inside the late window', () => {
+    expect(EXPIRY_MARGIN_MINUTES).toBeGreaterThanOrEqual(DEFAULT_SWEEP_CONFIG.maxLateMinutes + 20)
+    expect(LATE_GRACE_MINUTES).toBeLessThan(DEFAULT_SWEEP_CONFIG.maxLateMinutes)
+  })
+
+  it('a slot that passed within the grace still counts as one to send', () => {
+    expect(planAutoAuthorize({ packState: 'DRAFT', slots: [minutesAgo(5)], now: NOW })).toEqual({ kind: 'check', lifetimeDays: 1 })
+    expect(planAutoAuthorize({ packState: 'DRAFT', slots: [minutesAgo(LATE_GRACE_MINUTES + 1)], now: NOW })).toEqual({ kind: 'skip', reason: 'NO_FUTURE_SLOT' })
+  })
+
+  it('a last slot needing more than 14 days waits for a later sweep', () => {
     expect(planAutoAuthorize({ packState: 'DRAFT', slots: [at(1), at(14.01)], now: NOW })).toEqual({ kind: 'skip', reason: 'TOO_FAR_AHEAD' })
+    expect(planAutoAuthorize({ packState: 'DRAFT', slots: [at(14)], now: NOW })).toEqual({ kind: 'skip', reason: 'TOO_FAR_AHEAD' })
+  })
+})
+
+describe('error marker and the daily report sweep', () => {
+  it('the error marker is the code alone, apart from hold markers', () => {
+    expect(errorMarker('PACK_CHANGED_SINCE_PREVIEW')).toBe(`${ERROR_MARKER_PREFIX}PACK_CHANGED_SINCE_PREVIEW`)
+    expect(errorMarker('X')).not.toBe(holdMarker(['X']))
+  })
+
+  it.each([
+    ['NZ summer 09:05', '2026-12-11T20:05:00Z', true],
+    ['NZ summer 09:19', '2026-12-11T20:19:59Z', true],
+    ['NZ summer 09:20', '2026-12-11T20:20:00Z', false],
+    ['NZ summer 08:59', '2026-12-11T19:59:00Z', false],
+    ['NZ summer 13:00', '2026-12-12T00:00:00Z', false],
+    ['NZ winter 09:00', '2026-06-30T21:00:00Z', true],
+  ])('%s → %s', (_label, iso, expected) => {
+    expect(isDailyReportSweep(new Date(iso))).toBe(expected)
   })
 })
 
@@ -128,6 +174,18 @@ describe('messages', () => {
     expect(text).toContain(`依据：${BASIS}`)
     expect(text).toContain('https://app.example.com/story')
   })
+
+  it('error texts say nothing will be sent, give the reason and where to look', () => {
+    const pack = errorText({ reason: 'database down' }, words)
+    expect(pack).toContain('Test Client 的 Story 周包自动授权出错了，这一周还没授权，到点一条都不会发：Week pack 12/14')
+    expect(pack).toContain('技术原因：database down')
+    expect(pack).toContain('https://app.example.com/story')
+    const pass = passErrorText({ clientName: null, reason: 'clients unreadable', href: null })
+    expect(pass).toContain('开了自动授权的客户这一轮没有周包被授权')
+    expect(pass).toContain('一天最多发一次')
+    expect(pass).not.toContain('看后台')
+    expect(passErrorText({ clientName: 'Test Client', reason: 'x', href: 'https://app.example.com/story' })).toContain('看后台：https://app.example.com/story')
+  })
 })
 
 function item(index: number, status: LitePreviewItem['status'], problems: string[]): LitePreviewItem {
@@ -136,13 +194,13 @@ function item(index: number, status: LitePreviewItem['status'], problems: string
 
 describe('systemVerdict — a passed slot no longer holds the whole week back', () => {
   it('a clean week: nothing blocks, every slot is sendable', () => {
-    const verdict = systemVerdict({ items: [item(1, 'PENDING', []), item(2, 'PENDING', [])], blocking: [] })
+    const verdict = systemVerdict({ items: [item(1, 'PENDING', []), item(2, 'PENDING', [])], blocking: [] }, NOW)
     expect(verdict).toEqual({ blocking: [], overdueItemIds: [], sendableSlots: [at(1), at(2)], listedItems: expect.any(Array) })
   })
 
   it('passed pending items are left out (to be recorded as missed); the rest goes ahead', () => {
     const items = [item(-2, 'PENDING', ['SLOT_IN_PAST']), item(-1, 'PENDING', ['SLOT_IN_PAST', 'FILE_UNREACHABLE']), item(1, 'PENDING', [])]
-    const verdict = systemVerdict({ items, blocking: ['SLOT_IN_PAST', 'FILE_UNREACHABLE'] })
+    const verdict = systemVerdict({ items, blocking: ['SLOT_IN_PAST', 'FILE_UNREACHABLE'] }, NOW)
     expect(verdict.blocking).toEqual([])
     expect(verdict.overdueItemIds).toEqual(['item--2', 'item--1'])
     expect(verdict.sendableSlots).toEqual([at(1)])
@@ -150,7 +208,7 @@ describe('systemVerdict — a passed slot no longer holds the whole week back', 
   })
 
   it('items already missed are ignored, not counted as NOT_PENDING', () => {
-    const verdict = systemVerdict({ items: [item(-1, 'MISSED', ['NOT_PENDING', 'SLOT_IN_PAST']), item(1, 'PENDING', [])], blocking: ['NOT_PENDING', 'SLOT_IN_PAST'] })
+    const verdict = systemVerdict({ items: [item(-1, 'MISSED', ['NOT_PENDING', 'SLOT_IN_PAST']), item(1, 'PENDING', [])], blocking: ['NOT_PENDING', 'SLOT_IN_PAST'] }, NOW)
     expect(verdict.blocking).toEqual([])
     expect(verdict.overdueItemIds).toEqual([])
   })
@@ -159,15 +217,30 @@ describe('systemVerdict — a passed slot no longer holds the whole week back', 
     const verdict = systemVerdict({
       items: [item(-1, 'PENDING', ['SLOT_IN_PAST']), item(1, 'PENDING', ['PRICE_IN_TEXT']), item(2, 'SENT', ['NOT_PENDING'])],
       blocking: ['SLOT_IN_PAST', 'PRICE_IN_TEXT', 'NOT_PENDING', 'CLIENT_NOT_ACTIVE'],
-    })
+    }, NOW)
     expect(verdict.blocking).toEqual(['PRICE_IN_TEXT', 'NOT_PENDING', 'CLIENT_NOT_ACTIVE'])
     expect(verdict.listedItems.map((i) => i.item_id)).toEqual(['item-1', 'item-2'])
   })
 
   it('nothing left to send is a hold of its own', () => {
-    const verdict = systemVerdict({ items: [item(-1, 'PENDING', ['SLOT_IN_PAST'])], blocking: ['SLOT_IN_PAST'] })
+    const verdict = systemVerdict({ items: [item(-1, 'PENDING', ['SLOT_IN_PAST'])], blocking: ['SLOT_IN_PAST'] }, NOW)
     expect(verdict.blocking).toEqual([NOTHING_TO_SEND])
     expect(holdText({ items: verdict.listedItems, blocking: verdict.blocking }, words)).toContain('整包：没有还能发的条目了')
+  })
+
+  it('🔴 an item that passed within the grace is still sent (the sweep right after sends it), not recorded as missed', () => {
+    const justPassed = { ...item(0, 'PENDING', ['SLOT_IN_PAST']), item_id: 'just', slot_at: minutesAgo(5) }
+    const verdict = systemVerdict({ items: [justPassed, item(1, 'PENDING', [])], blocking: ['SLOT_IN_PAST'] }, NOW)
+    expect(verdict.blocking).toEqual([])
+    expect(verdict.overdueItemIds).toEqual([])
+    expect(verdict.sendableSlots).toEqual([minutesAgo(5), at(1)])
+  })
+
+  it('within the grace, the item\'s other problems still hold the week, listed without "time passed"', () => {
+    const justPassed = { ...item(0, 'PENDING', ['SLOT_IN_PAST', 'PRICE_IN_TEXT']), item_id: 'just', slot_at: minutesAgo(5) }
+    const verdict = systemVerdict({ items: [justPassed], blocking: ['SLOT_IN_PAST', 'PRICE_IN_TEXT'] }, NOW)
+    expect(verdict.blocking).toEqual(['PRICE_IN_TEXT'])
+    expect(verdict.listedItems[0].problems).toEqual(['PRICE_IN_TEXT'])
   })
 })
 
@@ -185,5 +258,10 @@ describe('the same story in two packs is never authorised twice', () => {
     expect(duplicatesTakenStory([{ ...story, status: 'MISSED' }], taken, NOW)).toBe(false)
     expect(duplicatesTakenStory([{ ...story, slot_at: at(-1) }], new Set([storyKey({ ...story, slot_at: at(-1) })]), NOW)).toBe(false)
     expect(duplicatesTakenStory([story], new Set(), NOW)).toBe(false)
+  })
+
+  it('a copy that passed within the grace is still a duplicate (the sweep would still send it)', () => {
+    const justPassed = { ...story, slot_at: minutesAgo(5) }
+    expect(duplicatesTakenStory([justPassed], new Set([storyKey(justPassed)]), NOW)).toBe(true)
   })
 })
