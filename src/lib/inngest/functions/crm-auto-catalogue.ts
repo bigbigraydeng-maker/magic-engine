@@ -30,8 +30,12 @@ import { createTakeoverStore } from '@/lib/crm/ai-takeover/prod'
 import { pickupConfigFor } from '@/lib/crm/ai-takeover/auto-send-config'
 import {
   AUTO_CATALOGUE_ACTOR,
-  runAutoCatalogueForClient,
+  notTried,
+  planAutoCatalogue,
+  sendOneAuto,
+  stopReason,
   type AutoClientReceipt,
+  type AutoPlan,
   type AutoSendDeps,
 } from '@/lib/crm/ai-takeover/auto-send'
 import { loadAutoCatalogueConfig, loadCatalogue, loadPickupListProd } from '@/lib/crm/ai-takeover/pickup-list-prod'
@@ -71,13 +75,36 @@ function outsideHours(clientId: string): AutoClientReceipt {
   return { clientId, mode: 'off', listed: {}, chosen: 0, guests: [], stoppedBy: 'outside_sending_hours', error: null }
 }
 
-export async function runOneClient(clientId: string, deps: AutoCatalogueRunDeps): Promise<AutoClientReceipt> {
+/** Plan one client: outside sending hours or an unreadable time zone sends nothing. */
+export async function planOneClient(clientId: string, deps: AutoCatalogueRunDeps): Promise<AutoPlan> {
   try {
-    if (!withinSendingHours(deps.now(), await deps.timeZone(clientId))) return outsideHours(clientId)
+    if (!withinSendingHours(deps.now(), await deps.timeZone(clientId))) return { receipt: outsideHours(clientId), toSend: [] }
   } catch (err) {
-    return { ...outsideHours(clientId), stoppedBy: null, error: err instanceof Error ? err.message.slice(0, 300) : 'UNKNOWN_ERROR' }
+    return { receipt: { ...outsideHours(clientId), stoppedBy: null, error: err instanceof Error ? err.message.slice(0, 300) : 'UNKNOWN_ERROR' }, toSend: [] }
   }
-  return runAutoCatalogueForClient(clientId, deps.client)
+  return planAutoCatalogue(clientId, deps.client)
+}
+
+/**
+ * One client: plan in one step, then each send in its own step. One send takes ~20 s; thirty in a single step ran
+ * past the 100 s the web front allows a step request (HTTP 524 on 2026-12-09, 18 sends in), so they are split.
+ * A step's result is kept by the runner, so a send is never repeated by a later step of the same run.
+ */
+export async function runOneClient(step: StepTools, clientId: string, deps: AutoCatalogueRunDeps): Promise<AutoClientReceipt> {
+  const plan = await step.run(`plan-${clientId}`, () => planOneClient(clientId, deps))
+  const receipt = plan.receipt
+  for (let i = 0; i < plan.toSend.length; i++) {
+    const row = plan.toSend[i]
+    const g = await step.run(`send-${clientId}-${row.contactId}`, () => sendOneAuto(clientId, row, deps.client))
+    receipt.guests.push(g)
+    const stop = stopReason(g)
+    if (stop !== null) {
+      receipt.stoppedBy = stop
+      receipt.guests.push(...notTried(clientId, plan.toSend.slice(i + 1)))
+      break
+    }
+  }
+  return receipt
 }
 
 export function finishOpts(results: readonly AutoClientReceipt[]): CronRunFinishOpts {
@@ -112,7 +139,7 @@ export async function runAutoCatalogue(step: StepTools, deps: AutoCatalogueRunDe
   })
   const clientIds = await step.run('list-clients', () => deps.listClients())
   const results: AutoClientReceipt[] = []
-  for (const clientId of clientIds) results.push(await step.run(`client-${clientId}`, () => runOneClient(clientId, deps)))
+  for (const clientId of clientIds) results.push(await runOneClient(step, clientId, deps))
   await step.run('log-finish', async () => {
     await deps.finishRun(started.runLogId, started.startedAtMs, finishOpts(results))
     return null

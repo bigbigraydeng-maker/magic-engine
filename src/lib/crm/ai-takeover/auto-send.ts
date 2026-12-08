@@ -95,55 +95,88 @@ function stopsBatch(outcome: AutoOutcome, reason: string | null): boolean {
   return outcome === 'unknown' || (outcome === 'refused' && reason !== null && STOP_REASONS.has(reason))
 }
 
-export async function runAutoCatalogueForClient(clientId: string, deps: AutoSendDeps): Promise<AutoClientReceipt> {
+/** What one client sends this run: the receipt so far (mode, list counts) and the rows to send, in order. */
+export interface AutoPlan {
+  receipt: AutoClientReceipt
+  /** Empty when nothing is sent (off, dry run, since not set, error). In a dry run the receipt already lists "would". */
+  toSend: PickupListRow[]
+}
+
+/** Read the switch and the list, and decide who goes. No send. Kept separate so each send can be its own short step. */
+export async function planAutoCatalogue(clientId: string, deps: AutoSendDeps): Promise<AutoPlan> {
   const receipt: AutoClientReceipt = { clientId, mode: 'off', listed: {}, chosen: 0, guests: [], stoppedBy: null, error: null }
   try {
     const cfg = await deps.loadConfig(clientId)
     receipt.mode = cfg.mode
-    if (cfg.mode === 'off' || cfg.rules.size === 0 || cfg.dailyMax === 0) return receipt
+    if (cfg.mode === 'off' || cfg.rules.size === 0 || cfg.dailyMax === 0) return { receipt, toSend: [] }
     if (cfg.since === null) {
       receipt.stoppedBy = 'since_not_set'
-      return receipt
+      return { receipt, toSend: [] }
     }
     const rows = await deps.loadList(clientId, cfg)
     receipt.listed = countBy(rows)
     const chosen = chooseAutoSends(rows, cfg.rules)
     receipt.chosen = chosen.length
-    for (const row of chosen) {
-      const rule = row.rule
-      const requestId = autoRequestId(clientId, row.contactId, rule, row.leadAt)
-      const base = { contactId: row.contactId, rule, leadAt: row.leadAt, requestId }
-      if (receipt.stoppedBy !== null) {
-        receipt.guests.push({ ...base, outcome: 'not_tried', reason: null })
-        continue
-      }
-      if (cfg.mode === 'dry_run') {
-        receipt.guests.push({ ...base, outcome: 'would', reason: null })
-        continue
-      }
-      let result: { outcome: AutoOutcome; reason: string | null }
-      try {
-        result = outcomeOf(await deps.send({ clientId, row, requestId }))
-      } catch {
-        // Thrown after the send may have started: never "not sent".
-        result = { outcome: 'unknown', reason: 'internal_error' }
-      }
-      // Sent, but the "AI 跟进中" mark did not take: replay the same request once. The action lets a replay through,
-      // the send layer answers "duplicate" (no second mail), and the mark is written. Nobody clicks "again" here.
-      if (result.outcome === 'half') {
-        try {
-          const again = outcomeOf(await deps.send({ clientId, row, requestId }))
-          if (again.outcome === 'duplicate' || again.outcome === 'sent') result = { outcome: 'sent', reason: null }
-        } catch {
-          // keep 'half'
-        }
-      }
-      const { outcome, reason } = result
-      receipt.guests.push({ ...base, outcome, reason })
-      if (stopsBatch(outcome, reason)) receipt.stoppedBy = reason ?? outcome
+    if (cfg.mode === 'dry_run') {
+      for (const row of chosen) receipt.guests.push({ ...guestBase(clientId, row), outcome: 'would', reason: null })
+      return { receipt, toSend: [] }
     }
+    return { receipt, toSend: chosen }
   } catch (err) {
     receipt.error = err instanceof Error ? err.message.slice(0, 300) : 'UNKNOWN_ERROR'
+    return { receipt, toSend: [] }
+  }
+}
+
+function guestBase(clientId: string, row: PickupListRow): Omit<AutoGuestReceipt, 'outcome' | 'reason'> {
+  return { contactId: row.contactId, rule: row.rule, leadAt: row.leadAt, requestId: autoRequestId(clientId, row.contactId, row.rule, row.leadAt) }
+}
+
+/** Send one guest's catalogue (live). A half send is replayed once with the same request id. Never throws. */
+export async function sendOneAuto(clientId: string, row: PickupListRow, deps: Pick<AutoSendDeps, 'send'>): Promise<AutoGuestReceipt> {
+  const base = guestBase(clientId, row)
+  let result: { outcome: AutoOutcome; reason: string | null }
+  try {
+    result = outcomeOf(await deps.send({ clientId, row, requestId: base.requestId }))
+  } catch {
+    // Thrown after the send may have started: never "not sent".
+    result = { outcome: 'unknown', reason: 'internal_error' }
+  }
+  // Sent, but the "AI 跟进中" mark did not take: replay the same request once. The action lets a replay through,
+  // the send layer answers "duplicate" (no second mail), and the mark is written. Nobody clicks "again" here.
+  if (result.outcome === 'half') {
+    try {
+      const again = outcomeOf(await deps.send({ clientId, row, requestId: base.requestId }))
+      if (again.outcome === 'duplicate' || again.outcome === 'sent') result = { outcome: 'sent', reason: null }
+    } catch {
+      // keep 'half'
+    }
+  }
+  return { ...base, ...result }
+}
+
+/** Whether this guest's result stops the rest of the batch (outcome unknown, or a mailbox / setup refusal). */
+export function stopReason(g: AutoGuestReceipt): string | null {
+  return stopsBatch(g.outcome, g.reason) ? g.reason ?? g.outcome : null
+}
+
+/** The rows the batch never reached, recorded as not tried. */
+export function notTried(clientId: string, rows: readonly PickupListRow[]): AutoGuestReceipt[] {
+  return rows.map((row) => ({ ...guestBase(clientId, row), outcome: 'not_tried' as const, reason: null }))
+}
+
+/** Plan and send for one client in one go (used by tests and scripts; the scheduled run uses one step per send). */
+export async function runAutoCatalogueForClient(clientId: string, deps: AutoSendDeps): Promise<AutoClientReceipt> {
+  const { receipt, toSend } = await planAutoCatalogue(clientId, deps)
+  for (let i = 0; i < toSend.length; i++) {
+    const g = await sendOneAuto(clientId, toSend[i], deps)
+    receipt.guests.push(g)
+    const stop = stopReason(g)
+    if (stop !== null) {
+      receipt.stoppedBy = stop
+      receipt.guests.push(...notTried(clientId, toSend.slice(i + 1)))
+      break
+    }
   }
   return receipt
 }
