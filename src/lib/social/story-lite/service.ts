@@ -5,6 +5,7 @@
  * Three operations: build a preview, authorise a pack (record only), revoke a pack.
  * Every function returns a `LiteResult`; nothing throws for expected outcomes.
  */
+import { SYSTEM_AUTHORIZER_EMAIL, SYSTEM_AUTHORIZER_USER_ID, previewPasses } from './auto-authorize-rules'
 import { computeItemFingerprint, computePackContentHash } from './fingerprint'
 import type { LiteStore } from './store'
 import type { LiteActor, LiteChannel, LiteFileCheck, LiteItem, LiteItemStatus, LiteMediaKind, LitePack } from './types'
@@ -237,7 +238,17 @@ export async function buildLitePreview(input: {
 }): Promise<LiteResult<LitePreview>> {
   const admin = requireGlobalAdmin(input.ports, input.actor)
   if (!admin.ok) return admin
+  return previewCore(input)
+}
 
+/** The preview itself, every machine check included. Callers decide who may see it. */
+async function previewCore(input: {
+  ports: LiteServicePorts
+  packId: string
+  clientId: string
+  now: Date
+  lifetimeDays?: number
+}): Promise<LiteResult<LitePreview>> {
   const lifetime = resolveLifetimeDays(input.lifetimeDays)
   if (!lifetime.ok) return lifetime
 
@@ -363,6 +374,8 @@ async function writeAuthorization(input: {
   lifetimeDays: number
   contentHash: string
   now: Date
+  /** Set only by the system authoriser: the instruction it acts on, carried in the event. */
+  basis?: string
 }): Promise<LiteResult<LiteAuthorizeOutcome>> {
   const { ports, packId, clientId, actor, now } = input
   const items = await ports.store.getItems(packId, clientId)
@@ -392,6 +405,7 @@ async function writeAuthorization(input: {
       authorized_by_email: byEmail,
       authorization: 'AUTHORIZED',
       provider_impact: 'NONE',
+      ...(input.basis === undefined ? {} : { authorized_by: 'system', authorization_basis: input.basis }),
     },
   })
   return ok({
@@ -445,6 +459,47 @@ export async function authorizeLitePack(input: {
     contentHash: preview.content_hash,
     now: input.now,
   })
+}
+
+export type LiteSystemAuthorizeOutcome =
+  | { mode: 'AUTHORIZED'; pack_id: string; expires_at: string; item_count: number }
+  | { mode: 'HELD'; preview: LitePreview }
+
+/**
+ * The system authoriser (a client that switched on automatic Story authorisation). Runs the very same preview
+ * checks a person sees and authorises only when nothing blocks; otherwise it returns the preview so the caller can
+ * say what is stuck. Recorded under the system identity, never a person's. The caller decides whether the client
+ * opted in — this function does not read any switch.
+ */
+export async function authorizeLitePackAsSystem(input: {
+  ports: LiteServicePorts
+  packId: string
+  clientId: string
+  lifetimeDays: number
+  basis: string
+  now: Date
+}): Promise<LiteResult<LiteSystemAuthorizeOutcome>> {
+  const basis = input.basis.trim()
+  if (basis.length === 0) return fail(400, 'BASIS_REQUIRED')
+  const previewResult = await previewCore(input)
+  if (!previewResult.ok) return previewResult
+  const preview = previewResult.value
+  if (!previewPasses(preview)) return ok({ mode: 'HELD', preview })
+
+  const written = await writeAuthorization({
+    ports: input.ports,
+    packId: input.packId,
+    clientId: input.clientId,
+    actor: { id: SYSTEM_AUTHORIZER_USER_ID, email: SYSTEM_AUTHORIZER_EMAIL, allowedClientId: null },
+    lifetimeDays: preview.lifetime_days,
+    contentHash: preview.content_hash,
+    now: input.now,
+    basis,
+  })
+  if (!written.ok) return written
+  if (written.value.mode !== 'AUTHORIZED') return fail(500, 'UNEXPECTED_PREVIEW')
+  const { pack_id, expires_at, item_count } = written.value
+  return ok({ mode: 'AUTHORIZED', pack_id, expires_at, item_count })
 }
 
 /** Validate the revoke reason: 1..300 characters after trimming. */
