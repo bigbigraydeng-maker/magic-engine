@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import ConfirmationDocument from './ConfirmationDocument'
 import { emptyConfirmation, sampleConfirmation } from '@/lib/confirmation/defaults'
 import { HERO_CHOICES } from '@/lib/tailor-made/hero-rules'
+import HeroPicker from '@/components/tailor-made/HeroPicker'
 import { MAX_COVER_TITLE, heroLabel, resolveHeroName } from '@/lib/confirmation/cover'
 import { parseConfirmation, validateConfirmation } from '@/lib/confirmation/validate'
 import { EMPTY_DAY, EMPTY_HOTEL, type ConfirmationData } from '@/lib/confirmation/types'
@@ -228,14 +229,15 @@ export default function ConfirmationGenerator({ clientId }: { clientId: string }
             </select>
           </Field>
           {photo && (
-            <Field label={d.cover.hero === 'auto' ? `封面图片：自动，系统按行程选了「${heroLabel(heroName)}」` : '封面图片'}>
-              <select className={input} value={d.cover.hero} onChange={(e) => set('cover', { ...d.cover, hero: e.target.value })}>
-                <option value="auto">自动（按行程选）</option>
-                {HERO_CHOICES.map((c) => (
-                  <option key={c.name} value={c.name}>{c.label}</option>
-                ))}
-              </select>
-            </Field>
+            <HeroPicker
+              clientId={clientId}
+              choices={HERO_CHOICES}
+              current={heroName}
+              allowAuto
+              isAuto={d.cover.hero === 'auto'}
+              status={d.cover.hero === 'auto' ? `自动，系统按行程选了「${heroLabel(heroName)}」` : `「${heroLabel(heroName)}」`}
+              onPick={(name) => set('cover', { ...d.cover, hero: name })}
+            />
           )}
           <Field label="封面大标题（最多 40 个字，一行放下；留空 = Welcome to China! 欢迎到中国！）">
             <input className={input} maxLength={MAX_COVER_TITLE} value={d.cover.title} onChange={(e) => set('cover', { ...d.cover, title: e.target.value.slice(0, MAX_COVER_TITLE) })} placeholder="Beijing Highlights" />
