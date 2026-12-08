@@ -15,6 +15,11 @@ import { checkMediaFile } from '@/lib/social/story-publish/file-check'
 import { supabaseAdmin } from '@/lib/supabase'
 import { sendInngestEvent } from '@/lib/workflows/inngest-event'
 
+import { OPS_CHAT_IDS_ENV, readOpsChatIds } from '@/lib/ads-line-selftest/line'
+import { deliverEarlyWarningTelegram } from '@/lib/ads-strategy/monitoring/predictive-early-warning/notify-telegram'
+
+import type { AutoAuthorizeClient, AutoAuthorizeDeps } from './auto-authorize'
+import { STORY_AUTO_AUTHORIZE_KILL_ENV, isAutoAuthorizeKilled } from './auto-authorize-rules'
 import { DEFAULT_SWEEP_CONFIG, readLiteSwitches, type SenderDeps } from './sender'
 import type { LiteServicePorts } from './service'
 import { SupabaseLiteStore } from './supabase-store'
@@ -83,6 +88,32 @@ export function buildSenderDeps(now: Date, env: NodeJS.ProcessEnv = process.env)
     emit: async (event) => {
       await sendInngestEvent(event)
     },
+  }
+}
+
+/** Clients whose calendar config could switch automatic Story authorisation on (the rule file decides). */
+async function listAutoAuthorizeClients(): Promise<AutoAuthorizeClient[]> {
+  const { data, error } = await supabaseAdmin
+    .from('clients')
+    .select('id, name, publishing_calendar_config')
+    .not('publishing_calendar_config', 'is', null)
+  if (error) throw new Error(`clients unreadable: ${error.message}`)
+  return (data ?? []).flatMap((row) => {
+    const rec = row as { id?: unknown; name?: unknown; publishing_calendar_config?: unknown }
+    if (typeof rec.id !== 'string') return []
+    return [{ id: rec.id, name: typeof rec.name === 'string' ? rec.name : null, calendarConfig: rec.publishing_calendar_config }]
+  })
+}
+
+/** Dependencies of the automatic authorisation pass that opens every sweep. */
+export function buildAutoAuthorizeDeps(now: Date, env: NodeJS.ProcessEnv = process.env): AutoAuthorizeDeps {
+  return {
+    now,
+    killed: isAutoAuthorizeKilled(env[STORY_AUTO_AUTHORIZE_KILL_ENV]),
+    listClients: listAutoAuthorizeClients,
+    ports: createLiteServicePorts(),
+    notify: (text) => deliverEarlyWarningTelegram(readOpsChatIds(env[OPS_CHAT_IDS_ENV]), text),
+    storyPageHref: (clientId) => `https://app.magicengine.com.au/dashboard/clients/${encodeURIComponent(clientId)}/story`,
   }
 }
 
