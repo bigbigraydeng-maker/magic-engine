@@ -152,4 +152,14 @@ describe('早报', () => {
     expect(over).toContain('，已超上限 NZ$400')
     expect(over).not.toContain('读不到')
   })
+
+  it('涨粉组那一行：按涨了几个粉判，不提留资；没涨粉写明；读不到写没测成；没有涨粉组就不写', () => {
+    const days = (likes: number | null) => Object.fromEntries(Object.entries(dailySpend('2026-11-05', YESTERDAY, 30)).map(([d, spend]) => [d, { spend, likes }]))
+    const likes = (n: number | null) => ok({ from: '2026-11-05', to: YESTERDAY, byAdset: { pl: days(n) } })
+    const line = (over: Partial<ProgressInput>) => buildMessage({ label: 'X', progress: progress(over), candidates: [], rank: none, patrolUnusable: false })
+    expect(line({ pageLikes: likes(5) })).toContain('\n· 涨粉广告（12-08~12-14，按涨了几个粉判，不按留资判）：花了 NZ$210，主页新增粉丝 35 个，每个约 NZ$6.0\n')
+    expect(line({ pageLikes: likes(0) })).toContain('：花了 NZ$210，主页新增粉丝 0 个，花了钱一个粉都没涨')
+    expect(line({ pageLikes: likes(null) })).toContain('· 涨粉广告：没测成（12-08 那天涨粉组的粉丝数读不到）')
+    expect(line({})).not.toContain('涨粉广告')
+  })
 })

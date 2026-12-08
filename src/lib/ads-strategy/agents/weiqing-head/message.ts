@@ -106,6 +106,26 @@ function costLine(p: HeadProgress): string {
   return `· 每个合格客人花了：${costNow(c.value)}；${targetText(p)}${verdictText(p, c.value)}${leftOut(c.value)}`
 }
 
+/** 每个粉多少钱：一般是几块钱，取整会把 6.3 写成 6，所以保留一位小数。 */
+function perLike(amount: number, currency: string): string {
+  const code = currency.trim().toUpperCase()
+  const prefix = CURRENCY_PREFIX[code]
+  const n = amount.toFixed(1)
+  if (prefix) return `${prefix}${n}`
+  return code ? `${code} ${n}` : n
+}
+
+/** 涨粉组那一行：按涨了几个粉判，不按留资判。没有涨粉组花过钱就不写。 */
+function pageLikesLine(p: HeadProgress): string[] {
+  const pl = p.pageLikes
+  if (!pl) return []
+  if (!pl.ok) return [`· 涨粉广告：没测成（${pl.reason}）`]
+  const v = pl.value
+  const head = `· 涨粉广告（${mmdd(v.windowStart)}~${mmdd(v.windowEnd)}，按涨了几个粉判，不按留资判）`
+  const each = v.costPerLike === null ? '，花了钱一个粉都没涨' : `，每个约 ${perLike(v.costPerLike, v.currency)}`
+  return [`${head}：花了 ${money(v.spend, v.currency)}，主页新增粉丝 ${v.likes} 个${each}`]
+}
+
 const channelNames = (cs: readonly FrameChannel[]) => cs.map(ch => FRAME_CHANNEL_LABEL[ch]).join('、')
 
 /** 本月框里那几样花了多少、离上限还剩多少。框没定每月上限就不写这一行。 */
@@ -166,6 +186,7 @@ export function buildMessage(input: MessageInput): string {
     ...goalSection(p),
     ...monthLine(p),
     ...qualifiedLines(p),
+    ...pageLikesLine(p),
     ...(p.patrolNote && !input.patrolUnusable ? [`（${p.patrolNote}）`] : []),
     ...picksSection(input.candidates, input.rank, p.patrolNote, input.patrolUnusable),
   ].join('\n')

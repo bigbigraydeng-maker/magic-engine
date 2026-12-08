@@ -2,7 +2,7 @@
  * 卫青 · 主脑：目标进度那一段全由程序算。读不到的写原因，不拿 0 顶。
  */
 import { describe, expect, it } from 'vitest'
-import { buildProgress, type ProgressInput } from '../progress'
+import { buildProgress, type PageLikesFacts, type ProgressInput } from '../progress'
 import { TODAY, YESTERDAY, adsetSpendFacts, adsetTypes, dailySpend, frame, goal, no, ok, qualifiedBlock } from './fixtures'
 
 function input(over: Partial<ProgressInput> = {}): ProgressInput {
@@ -196,5 +196,56 @@ describe('本月框里那几样花了多少', () => {
   it('读得到的已经超过上限 → remaining 是负数', () => {
     const p = buildProgress(input({ frame: ok(frame({ monthlyCap: { amount: 1000, channels: ['meta'] } })) }))
     expect(p.month?.ok && [p.month.value.remaining, p.month.value.unreadable]).toEqual([-400, []])
+  })
+})
+
+/** 涨粉组每天的花费和新增粉丝（数是假的）。likes 写 null = 那天读不到。 */
+function likesFacts(perDay: { spend: number; likes: number | null }, from = '2026-11-05', to = YESTERDAY, skipLikes: string[] = []): PageLikesFacts {
+  const days: Record<string, { spend: number; likes: number | null }> = {}
+  for (const [day, spend] of Object.entries(dailySpend(from, to, perDay.spend))) {
+    days[day] = { spend, likes: skipLikes.includes(day) ? null : perDay.likes }
+  }
+  return { from, to, byAdset: { pl: days } }
+}
+
+describe('涨粉组（按涨了几个粉判，不按留资判）', () => {
+  it('没有涨粉组 → 不出这一行', () => {
+    expect(buildProgress(input()).pageLikes).toBeUndefined()
+    expect(buildProgress(input({ pageLikes: null })).pageLikes).toBeUndefined()
+  })
+
+  it('只看最近 7 天：花了多少、新增几个粉、每个多少钱', () => {
+    const p = buildProgress(input({ pageLikes: ok(likesFacts({ spend: 30, likes: 5 })) }))
+    expect(p.pageLikes).toEqual({ ok: true, value: {
+      windowStart: '2026-12-08', windowEnd: YESTERDAY, groups: 1, spend: 210, likes: 35, costPerLike: 6, currency: 'NZD',
+    } })
+  })
+
+  it('🔴 花了钱、一个粉都没涨 → 新增 0 个是量到的数，每个多少钱算不出（null），不写无穷大', () => {
+    const p = buildProgress(input({ pageLikes: ok(likesFacts({ spend: 30, likes: 0 })) }))
+    expect(p.pageLikes?.ok && [p.pageLikes.value.spend, p.pageLikes.value.likes, p.pageLikes.value.costPerLike]).toEqual([210, 0, null])
+  })
+
+  it('🔴 有花费的某一天粉丝数读不到 → 没测成，不拿 0 顶', () => {
+    const p = buildProgress(input({ pageLikes: ok(likesFacts({ spend: 30, likes: 5 }, '2026-11-05', YESTERDAY, ['2026-12-10'])) }))
+    expect(p.pageLikes).toEqual({ ok: false, reason: '12-10 那天涨粉组的粉丝数读不到' })
+  })
+
+  it('读不到的那天在 7 天以外 → 不影响', () => {
+    const p = buildProgress(input({ pageLikes: ok(likesFacts({ spend: 30, likes: 5 }, '2026-11-05', YESTERDAY, ['2026-12-01'])) }))
+    expect(p.pageLikes?.ok && p.pageLikes.value.likes).toBe(35)
+  })
+
+  it('涨粉组最近 7 天没花钱 → 不出这一行', () => {
+    expect(buildProgress(input({ pageLikes: ok(likesFacts({ spend: 0, likes: 0 })) })).pageLikes).toBeUndefined()
+  })
+
+  it('🔴 读到的数没盖满最近 7 天 / 整块读不到 / 币种读不到 → 没测成，写原因', () => {
+    expect(buildProgress(input({ pageLikes: ok(likesFacts({ spend: 30, likes: 5 }, '2026-12-10')) })).pageLikes)
+      .toEqual({ ok: false, reason: '涨粉组最近 7 天的数没读全' })
+    expect(buildProgress(input({ pageLikes: no('涨粉组的每日数据读不到（boom）') })).pageLikes)
+      .toEqual({ ok: false, reason: '涨粉组的每日数据读不到（boom）' })
+    expect(buildProgress(input({ pageLikes: ok(likesFacts({ spend: 30, likes: 5 })), currency: no('币种读不到') })).pageLikes)
+      .toEqual({ ok: false, reason: '币种读不到' })
   })
 })

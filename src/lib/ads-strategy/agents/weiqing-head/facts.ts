@@ -20,7 +20,8 @@ import type { QualifiedBlock } from '../../portfolio/qualified-leads'
 import type { ScorecardUnit } from '../../portfolio/scorecard'
 import { resolveCoreMetric } from '../../rules/core-metric'
 import type { PatrolCostVerdict } from '../patrol-cost'
-import { addDays, beforeGoalStartReason, type AdsetSpendFacts, type AdsetType, type SpendFacts } from './progress'
+import { isPageLikesGoal, pageLikesOf } from '../../rules/page-likes-result'
+import { addDays, beforeGoalStartReason, type AdsetSpendFacts, type AdsetType, type PageLikesFacts, type SpendFacts } from './progress'
 import type { GoalCard, Measured } from './types'
 
 const PAGE = 1000
@@ -53,6 +54,8 @@ export interface HeadFacts {
   adsetSpend: Measured<AdsetSpendFacts>
   /** 花过钱的组、合格客人那块里的组，各是哪种广告 */
   adsetTypes: Measured<Record<string, AdsetType>>
+  /** 涨粉组的每天花费和新增粉丝；没有涨粉组（或考试不读）= null / 不写 */
+  pageLikes?: Measured<PageLikesFacts> | null
   /** 这家客户的框；没配 = null */
   frame: Measured<ClientAdsFrame | null>
   currency: Measured<string>
@@ -278,9 +281,44 @@ export function adsetTypesFrom(rows: readonly AdsetSnapshotRow[], clientPrimary:
     out[r.entity_id] = {
       campaignId: r.campaign_id,
       resultType: resolveCoreMetric({ destinationType: r.destination_type, optimizationGoal: r.optimization_goal, clientPrimary }),
+      ...(isPageLikesGoal(r.optimization_goal) ? { pageLikes: true as const } : {}),
     }
   }
   return out
+}
+
+/** 判种类时认出来的涨粉组。纯函数。 */
+export function pageLikesAdsetIds(types: Measured<Record<string, AdsetType>>): string[] {
+  if (!types.ok) return []
+  return Object.entries(types.value).filter(([, t]) => t.pageLikes === true).map(([id]) => id).sort()
+}
+
+/** 涨粉组每天的花费和 Meta 报的主页新增粉丝（动作里的 like）。没有涨粉组 = null，不查库。 */
+async function loadPageLikes(supabase: SupabaseClient, clientId: string, adsetIds: readonly string[], from: string, to: string): Promise<Measured<PageLikesFacts> | null> {
+  if (adsetIds.length === 0) return null
+  const byAdset: PageLikesFacts['byAdset'] = {}
+  for (let a = 0; ; a += PAGE) {
+    const { data, error } = await supabase
+      .from('ad_daily_insights')
+      .select('entity_id, insight_date, spend, actions')
+      .eq('client_id', clientId)
+      .eq('level', 'adset')
+      .in('entity_id', [...adsetIds])
+      .gte('insight_date', from)
+      .lte('insight_date', to)
+      .order('insight_date', { ascending: true })
+      .order('entity_id', { ascending: true })
+      .range(a, a + PAGE - 1)
+    if (error) return fail(`涨粉组的每日数据读不到（${error.message.slice(0, 80)}）`)
+    const page = (data ?? []) as Array<{ entity_id: string; insight_date: string; spend: number | string | null; actions: unknown }>
+    for (const r of page) {
+      const actions = Array.isArray(r.actions) ? (r.actions as Array<{ action_type: string; value: string }>) : null
+      const days = (byAdset[r.entity_id] ??= {})
+      days[r.insight_date] = { spend: Math.round(Number(r.spend ?? 0) * 100) / 100, likes: pageLikesOf(actions) }
+    }
+    if (page.length < PAGE) break
+  }
+  return { ok: true, value: { from, to, byAdset } }
 }
 
 /** 客户配的主结果：只在「私信里的表单」这种两可的组上用来消歧（同成绩单）。读不到就不消歧。 */
@@ -405,8 +443,9 @@ export async function loadHeadFacts(supabase: SupabaseClient, clientId: string, 
     loadCurrency(supabase, clientId, today, spendRead.ok ? spendRead.value.accounts : []),
     loadAdsetTypes(supabase, clientId, adsetIdsToType(adsetSpend, patrol), from),
   ])
+  const pageLikes = await loadPageLikes(supabase, clientId, pageLikesAdsetIds(adsetTypes), from, yesterday)
   return {
-    today, dataThrough, goal, resultsActual, spend, adsetSpend, adsetTypes, frame, currency, patrol,
+    today, dataThrough, goal, resultsActual, spend, adsetSpend, adsetTypes, ...(pageLikes ? { pageLikes } : {}), frame, currency, patrol,
     zeroSpendDay: zeroSpendDayOf(goal, patrol, spend, yesterday), followup,
   }
 }
