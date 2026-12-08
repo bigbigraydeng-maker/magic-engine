@@ -5,6 +5,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { judgePostCallDraft, POST_CALL_SKIP_TEXT, type PostCallSkip } from './eligibility'
+import { loadBookedPeople } from '@/lib/crm/followup-progress/letter-list-prod'
 import { loadPostCallFacts } from './facts'
 import { POST_CALL_SURFACE } from './run'
 
@@ -48,7 +49,9 @@ async function sentRequestIds(db: SupabaseClient, clientId: string, ids: readonl
   return new Set(((data ?? []) as Array<{ request_id: string }>).map((r) => r.request_id))
 }
 
-export type ReleaseJudgement = { ok: true; contactId: string; recipient: string } | { ok: false; reason: PostCallSkip | 'not_found' | 'discarded' | 'expired' | 'sent'; message: string }
+export type ReleaseJudgement = { ok: true; contactId: string; recipient: string } | { ok: false; reason: PostCallSkip | 'not_found' | 'discarded' | 'expired' | 'sent' | 'call_moved' | 'recipient_changed'; message: string }
+
+const CALL_MOVED_TEXT = '这通电话后来被改到另一位客人名下了，这封信不能发。请点「不发了」。'
 
 const refuse = (reason: Exclude<ReleaseJudgement, { ok: true }>['reason'], message: string): ReleaseJudgement => ({ ok: false, reason, message })
 
@@ -56,7 +59,7 @@ const refuse = (reason: Exclude<ReleaseJudgement, { ok: true }>['reason'], messa
  * Judge one stored draft again, now. The page's list was a snapshot: since then the guest may have booked, rung
  * again, written to us or been written to — any of those takes the letter off the table.
  */
-export async function judgePostCallRelease(db: SupabaseClient, clientId: string, letterId: string, now: Date): Promise<ReleaseJudgement> {
+export async function judgePostCallRelease(db: SupabaseClient, clientId: string, letterId: string, now: Date, shownRecipient: string): Promise<ReleaseJudgement> {
   const { data, error } = await db.from('crm_ai_letters').select(COLS).eq('client_id', clientId).eq('id', letterId).eq('surface', POST_CALL_SURFACE).maybeSingle()
   if (error) throw new Error(`post-call letter: ${error.message}`)
   const row = data as LetterDbRow | null
@@ -66,9 +69,14 @@ export async function judgePostCallRelease(db: SupabaseClient, clientId: string,
   const facts = await loadPostCallFacts(db, clientId, row.source_call_id, now)
   if (facts === null) return refuse('not_found', '找不到这封信对应的那通电话。')
   if (now.getTime() - Date.parse(row.drafted_at) > facts.config.maxAgeDays * DAY_MS) return refuse('expired', '这封信起草太久了，不再发。需要的话请重新写一封。')
+  // The call was re-attached to another guest since the draft: every check below would describe the wrong person.
+  if (facts.call.contactId !== row.contact_id) return refuse('call_moved', CALL_MOVED_TEXT)
   const verdict = judgePostCallDraft({ ...facts.input, mode: 'release' })
   if (!verdict.draft) return refuse(verdict.reason, `这封没有发：${POST_CALL_SKIP_TEXT[verdict.reason]}`)
-  return { ok: true, contactId: row.contact_id, recipient: (facts.input.contact.email ?? '').trim() }
+  const recipient = (facts.input.contact.email ?? '').trim()
+  // The person agreed to the address the page showed; a different address now is a different send.
+  if (recipient.toLowerCase() !== shownRecipient.trim().toLowerCase()) return refuse('recipient_changed', '这位客人的邮箱在你打开页面之后变了，这封没有发。刷新页面，看清新地址再放行。')
+  return { ok: true, contactId: row.contact_id, recipient }
 }
 
 /** The drafts that still wait for a person, newest call first. Throws on a read error (no half list). */
@@ -87,17 +95,20 @@ export async function listPostCallLetters(db: SupabaseClient, clientId: string, 
   if (contactError) throw new Error(`post-call contacts: ${contactError.message}`)
   for (const c of (contacts ?? []) as Array<{ id: string; display_name: string | null }>) names.set(c.id, c.display_name)
 
-  const out: PostCallLetterRow[] = []
-  for (const r of waiting) {
-    const facts = await loadPostCallFacts(db, clientId, r.source_call_id as string, now)
-    if (facts === null) continue
+  // One read of the booked guests for the whole page; the letters are judged side by side.
+  const booked = await loadBookedPeople(db, clientId)
+  const built = await Promise.all(waiting.map(async (r): Promise<PostCallLetterRow | null> => {
+    const facts = await loadPostCallFacts(db, clientId, r.source_call_id as string, now, { booked })
+    if (facts === null) return null
+    const moved = facts.call.contactId !== r.contact_id
     const verdict = judgePostCallDraft({ ...facts.input, mode: 'release' })
-    out.push({
-      id: r.id, contactId: r.contact_id, contactName: names.get(r.contact_id) ?? null, recipient: facts.input.contact.email,
+    return {
+      id: r.id, contactId: r.contact_id, contactName: names.get(r.contact_id) ?? null, recipient: moved ? null : facts.input.contact.email,
       callStartedAt: facts.call.startedAt, draftedAt: r.drafted_at, subject: r.ai_subject, body: r.ai_body, checks: checksOf(r.ai_checks),
-      points: facts.points, blocked: verdict.draft ? null : POST_CALL_SKIP_TEXT[verdict.reason],
-    })
-  }
+      points: facts.points, blocked: moved ? CALL_MOVED_TEXT : verdict.draft ? null : POST_CALL_SKIP_TEXT[verdict.reason],
+    }
+  }))
+  const out = built.filter((l): l is PostCallLetterRow => l !== null)
   return out.sort((a, b) => Date.parse(b.callStartedAt) - Date.parse(a.callStartedAt))
 }
 

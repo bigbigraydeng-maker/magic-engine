@@ -17,5 +17,10 @@ create unique index crm_ai_letters_source_call_idx
   on public.crm_ai_letters (client_id, source_call_id)
   where source_call_id is not null;
 
+-- 外键单独的索引：删通话记录（on delete set null）时不用整表扫。
+create index crm_ai_letters_source_call_fk_idx
+  on public.crm_ai_letters (source_call_id)
+  where source_call_id is not null;
+
 comment on column public.crm_ai_letters.source_call_id is '电话后起草的信：对应 telephony_calls.id；同一通电话最多一封。';
 comment on column public.crm_ai_letters.discarded_at is '员工点「不发了」的时间；有值的草稿不再显示、不能放行。';

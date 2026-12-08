@@ -57,16 +57,16 @@ export const crmPostCallDraft = inngest.createFunction(
     })
     if (callId === null) return { status: 'skipped' as const, clientId, reason: 'call_not_found' as const }
 
-    const result: PostCallRunResult = await step.run('judge-and-draft', () =>
-      runPostCallDraft(
+    // The writer or the guest's facts could not be read: throw inside the step so Inngest runs the step again
+    // (nothing was stored). A result returned from a step is memoised and would never be retried.
+    const result: PostCallRunResult = await step.run('judge-and-draft', async () => {
+      const r = await runPostCallDraft(
         { loadFacts: (c, id, now) => loadPostCallFacts(supabaseAdmin, c, id, now), draft: generateFollowUpDraft, store: createPostCallStore(supabaseAdmin) },
         { clientId, callId },
-      ),
-    )
-    // The writer or the client's facts could not be read: retry (the step above stored nothing).
-    if (result.status === 'draft_failed' && (result.reason === 'no_ai' || result.reason === 'facts_unreadable')) {
-      throw new Error(`post-call draft failed: ${result.reason}`)
-    }
+      )
+      if (r.status === 'draft_failed' && (r.reason === 'no_ai' || r.reason === 'facts_unreadable')) throw new Error(`post-call draft failed: ${r.reason}`)
+      return r
+    })
     return result
   },
 )

@@ -31,7 +31,7 @@ function initial(l: PostCallLetter): CardState {
 
 /** A letter can be released only when its checks describe the text as it stands and none of them failed. */
 function canRelease(l: PostCallLetter, s: CardState): boolean {
-  return l.blocked === null && !s.done && s.working === null && !s.stale && !s.checks.some((c) => c.status === 'fail')
+  return l.blocked === null && l.recipient !== null && !s.done && s.working === null && !s.stale && !s.checks.some((c) => c.status === 'fail')
 }
 
 async function post(url: string, body: unknown): Promise<{ status: number; json: Record<string, unknown> }> {
@@ -100,7 +100,7 @@ export function PostCallLetterBoard({ clientId }: { clientId: string }) {
     if (!window.confirm(`把这封信从销售邮箱发给 ${l.contactName ?? '这位客人'}（${l.recipient ?? ''}）。确定吗？`)) return
     patch(l.id, { working: 'sending', message: null })
     try {
-      const out = await post(`${api}/release`, { letterId: l.id, subject: s.subject, body: s.body })
+      const out = await post(`${api}/release`, { letterId: l.id, subject: s.subject, body: s.body, expectedRecipient: l.recipient })
       if (out.status === 200) return patch(l.id, { working: null, done: true, message: { tone: 'ok', text: out.json.duplicate === true ? '这封之前已经发出过，没有再发第二遍。' : '已发出。' } })
       // 502 / 503 or an unfinished identical send: the outcome is not known, so never invite a resend.
       const unsure = out.status === 502 || out.status === 503 || out.json.reason === 'duplicate_unfinished' || out.json.reason === 'send_unknown'

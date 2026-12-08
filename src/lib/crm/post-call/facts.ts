@@ -100,7 +100,7 @@ async function loadAfterCall(db: SupabaseClient, call: PostCallCall, ownTouchpoi
 }
 
 /** null = no such call for this client. */
-export async function loadPostCallFacts(db: SupabaseClient, clientId: string, callId: string, now: Date): Promise<PostCallFacts | null> {
+export async function loadPostCallFacts(db: SupabaseClient, clientId: string, callId: string, now: Date, shared: { booked?: Awaited<ReturnType<typeof loadBookedPeople>> } = {}): Promise<PostCallFacts | null> {
   const row = must(
     await db.from('telephony_calls').select('id, client_id, contact_id, match_status, started_at, direction, touchpoint_id')
       .eq('client_id', clientId).eq('id', callId).maybeSingle(),
@@ -142,7 +142,7 @@ export async function loadPostCallFacts(db: SupabaseClient, clientId: string, ca
 
   const eligibility = judgeEligibility({ doNotContact: contact.do_not_contact === true, stage: contact.stage, snoozeUntil: contact.snooze_until }, stages, now)
   const stage: PostCallInput['stage'] = eligibility.ok || eligibility.reason === 'do_not_contact' ? 'open' : eligibility.reason === 'snoozed' ? 'snoozed' : 'closed'
-  const booked = await loadBookedPeople(db, clientId)
+  const booked = shared.booked ?? (await loadBookedPeople(db, clientId))
   const after = await loadAfterCall(db, call, row.touchpoint_id)
   const points = latest === null ? [] : factsOf(latest.facts)
   const facts: PostCallFact[] = points.map((p) => ({ key: p.key, value: p.value }))

@@ -43,7 +43,7 @@ describe('PostCallLetterBoard', () => {
     expect(screen.getByText(/can you send me the itinerary/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '放行这封' }))
     expect(await screen.findByText('已发出。')).toBeTruthy()
-    expect(posts).toEqual([{ url: `/api/clients/${CLIENT}/crm/post-call-letters/release`, body: { letterId: 'l1', subject: 'The itinerary we talked about', body: letter().body } }])
+    expect(posts).toEqual([{ url: `/api/clients/${CLIENT}/crm/post-call-letters/release`, body: { letterId: 'l1', subject: 'The itinerary we talked about', body: letter().body, expectedRecipient: 'guest@example.com' } }])
     expect(screen.queryByRole('button', { name: '放行这封' })).toBeNull()
   })
 

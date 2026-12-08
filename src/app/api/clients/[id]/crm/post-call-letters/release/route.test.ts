@@ -29,7 +29,7 @@ const link = linkAiLetterForSend as ReturnType<typeof vi.fn>
 const CLIENT = 'c0000000-0000-4000-8000-000000000001'
 const GUEST = 'a0000000-0000-4000-8000-000000000002'
 const LETTER = 'b0000000-0000-4000-8000-000000000003'
-const good = { letterId: LETTER, subject: 'Hello', body: 'Kia ora' }
+const good = { letterId: LETTER, subject: 'Hello', body: 'Kia ora', expectedRecipient: 'g@example.com' }
 
 function post(body: unknown) {
   return POST(new NextRequest('https://x.test/api', { method: 'POST', body: typeof body === 'string' ? body : JSON.stringify(body) }), { params: { id: CLIENT } })
@@ -50,8 +50,9 @@ describe('POST post-call-letters/release', () => {
     const res = await post(good)
     expect(res.status).toBe(200)
     expect(still.mock.calls[0].slice(1, 3)).toEqual([CLIENT, LETTER])
+    expect(still.mock.calls[0][4]).toBe('g@example.com')
     expect(checks).toHaveBeenCalledWith(CLIENT, GUEST, { subject: 'Hello', body: 'Kia ora' })
-    expect(link.mock.calls[0][1]).toMatchObject({ clientId: CLIENT, contactId: GUEST, aiLetterId: LETTER, requestId: LETTER, actorEmail: 'staff@example.com' })
+    expect(link.mock.calls[0][1]).toMatchObject({ clientId: CLIENT, contactId: GUEST, aiLetterId: LETTER, requestId: LETTER, actorEmail: 'staff@example.com', postCall: true })
     expect(send).toHaveBeenCalledWith({ clientId: CLIENT, contactId: GUEST, actorEmail: 'staff@example.com', requestId: LETTER, subject: 'Hello', body: 'Kia ora', expectedRecipient: 'g@example.com', template: null, aiDrafted: true })
     const order = [still, checks, link, discarded, send].map((f) => f.mock.invocationCallOrder[0])
     expect([...order].sort((a, b) => a - b)).toEqual(order)
@@ -101,6 +102,7 @@ describe('POST post-call-letters/release', () => {
     expect((await post('not json')).status).toBe(400)
     expect((await post({ ...good, letterId: 'nope' })).status).toBe(400)
     expect((await post({ ...good, body: '  ' })).status).toBe(400)
+    expect((await post({ ...good, expectedRecipient: undefined })).status).toBe(400)
     access.mockResolvedValueOnce({ ok: false, status: 401, error: 'no' })
     expect((await post(good)).status).toBe(401)
     access.mockResolvedValueOnce({ ok: true, user: { email: null } })

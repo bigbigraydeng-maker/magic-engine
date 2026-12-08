@@ -1,7 +1,8 @@
 /**
  * POST /api/clients/[id]/crm/post-call-letters/release — a person releases one after-call letter.
  *
- * Body: { letterId, subject, body } (the text as the person leaves it; the AI's own text stays on record).
+ * Body: { letterId, subject, body, expectedRecipient } (the text as the person leaves it, and the address the page
+ * showed them; the AI's own text stays on record).
  *
  * Before anything is sent, now and in this order:
  *   1. the stored draft and its call are judged again (`judgePostCallRelease`): not discarded, not too old, the guest
@@ -43,7 +44,8 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   const letterId = text(payload?.letterId)
   const subject = text(payload?.subject)
   const body = text(payload?.body)
-  if (!letterId || !subject || !body || !UUID_RE.test(letterId)) {
+  const shown = text(payload?.expectedRecipient)
+  if (!letterId || !subject || !body || !shown || !UUID_RE.test(letterId)) {
     return NextResponse.json({ error: '请求格式不对。', reason: 'invalid_input' }, { status: 400 })
   }
 
@@ -51,7 +53,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   let recipient: string
   try {
     const now = new Date()
-    const still = await judgePostCallRelease(supabaseAdmin, params.id, letterId, now)
+    const still = await judgePostCallRelease(supabaseAdmin, params.id, letterId, now, shown)
     // `final`: the problem is the guest or the letter's state, not the text.
     if (!still.ok) return NextResponse.json({ error: still.message, reason: still.reason, final: true }, { status: 409 })
     contactId = still.contactId
@@ -67,7 +69,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     return NextResponse.json({ error: '放行前的复核没跑成，这封没有发。稍后再试。', reason: 'recheck_failed' }, { status: 409 })
   }
 
-  const linked = await linkAiLetterForSend(supabaseAdmin, { clientId: params.id, contactId, aiLetterId: letterId, requestId: letterId, actorEmail, subject, body, now: new Date() })
+  const linked = await linkAiLetterForSend(supabaseAdmin, { clientId: params.id, contactId, aiLetterId: letterId, requestId: letterId, actorEmail, subject, body, now: new Date(), postCall: true })
   if (!linked.ok) {
     const refusal = LINK_REFUSAL[linked.reason]
     return NextResponse.json({ error: refusal.message, reason: `ai_letter_${linked.reason}`, final: linked.reason !== 'write_failed' }, { status: refusal.status })
