@@ -83,6 +83,11 @@ type Verdict = { status: GateStatus; evidence?: string; note?: string }
 const PRICE_ON_SCREEN =
   /(?:NZ\$|AU\$|US\$|NZD|AUD|USD|RMB|CNY|[$¥€£])\s?\d|\d[\d,.]*\s?(?:NZD|AUD|USD|RMB|CNY|dollars?)\b/i
 
+/** Price-like text (the same pattern the on-screen price gate uses). */
+export function hasPriceText(text: string): boolean {
+  return PRICE_ON_SCREEN.test(text)
+}
+
 const TITLE_STOPWORDS = new Set([
   'with', 'from', 'that', 'this', 'your', 'into', 'over', 'what', 'when', 'where', 'here', 'there',
   'they', 'them', 'have', 'just', 'than', 'then', 'about', 'more', 'most', 'only', 'also', 'shorts',

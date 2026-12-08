@@ -76,7 +76,7 @@ export async function claimClientChannelTarget(clientId: string, channelId: stri
 }
 
 /** Work orders past review: approved, or already handed to the Facebook publisher (draft or public). */
-const REVIEWED_ORDER_STATUSES = new Set(['approved', 'published'])
+export const REVIEWED_ORDER_STATUSES: ReadonlySet<string> = new Set(['approved', 'published'])
 
 /**
  * Factory output only: a reviewed work order of this client whose video sits in the factory's own
