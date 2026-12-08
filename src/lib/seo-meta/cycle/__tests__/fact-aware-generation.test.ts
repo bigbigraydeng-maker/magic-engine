@@ -201,6 +201,8 @@ describe('runStep4Applied — fact-aware generation', () => {
     expect(generateMeta).toHaveBeenCalledTimes(1)
   })
 
+  // 2026-12-08: the rewrite-on-block step (fact-rewrite.ts) is switched off here (maxFactRewrites: 0)
+  // so this still pins what it always pinned — the in-generation retry itself never loops.
   it('never retries more than once even if the retry still drops a fact', async () => {
     const { runStep4Applied } = await import('../runner')
     mockCheckFactPreservation.mockResolvedValue({ consistent: true, reason: 'ok' })
@@ -210,13 +212,28 @@ describe('runStep4Applied — fact-aware generation', () => {
       { applied: true },
       { title: 'Liziba Station Chongqing', desc: 'Trains pass the 6th floor of a 19-storey building in Chongqing, New Zealand travellers' },
     )
-    const generateMeta = vi.fn()
-      .mockResolvedValueOnce({ title: 'Liziba Station guide', desc: 'Visit this unique station today.' })
-      .mockResolvedValueOnce({ title: 'Liziba Station guide', desc: 'Visit this unique station today.' })
+    const generateMeta = vi.fn().mockResolvedValue({ title: 'Liziba Station guide', desc: 'Visit this unique station today.' })
+
+    const result = await runStep4Applied(supabase, adapter, { ...CONFIG, maxFactRewrites: 0 }, '2026-W44', [{ candidate: candidate(), evidence: EVIDENCE }], generateMeta, true)
+
+    expect(generateMeta).toHaveBeenCalledTimes(2)
+    expect(result.proposals[0].skipReason).toBe('fact_contradiction_detected')
+  })
+
+  it('with the default single rewrite, a generator that keeps dropping the fact is called 3 times in total and never more', async () => {
+    const { runStep4Applied } = await import('../runner')
+    mockCheckFactPreservation.mockResolvedValue({ consistent: true, reason: 'ok' })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const supabase = fakeSupabase(() => undefined) as any
+    const adapter = fakeAdapter(
+      { applied: true },
+      { title: 'Liziba Station Chongqing', desc: 'Trains pass the 6th floor of a 19-storey building in Chongqing, New Zealand travellers' },
+    )
+    const generateMeta = vi.fn().mockResolvedValue({ title: 'Liziba Station guide', desc: 'Visit this unique station today.' })
 
     const result = await runStep4Applied(supabase, adapter, CONFIG, '2026-W44', [{ candidate: candidate(), evidence: EVIDENCE }], generateMeta, true)
 
-    expect(generateMeta).toHaveBeenCalledTimes(2)
+    expect(generateMeta).toHaveBeenCalledTimes(3)
     expect(result.proposals[0].skipReason).toBe('fact_contradiction_detected')
   })
 

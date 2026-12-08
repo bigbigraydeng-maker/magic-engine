@@ -36,6 +36,9 @@ export interface MetaGenerationInput {
   factsToKeep?: string[]
   /** Reason the previous attempt was rejected, for the single fact-aware retry. */
   retryFeedback?: string
+  /** The blocked draft itself, shown next to retryFeedback so the rewrite fixes that text instead of starting over (2026-12-08). */
+  rejectedTitle?: string
+  rejectedDesc?: string
 }
 
 /** Prompt assembly kept out of generateMetaCycleTitle to stay under the 50-line budget. */
@@ -62,6 +65,8 @@ export function buildPrompt(input: MetaGenerationInput): string {
     input.factsToKeep && input.factsToKeep.length > 0
       ? `These facts from the current text MUST appear unchanged in your new title or description (keep the exact numbers/names): ${input.factsToKeep.join('; ')}`
       : null,
+    input.retryFeedback && input.rejectedTitle !== undefined ? `Your rejected title: ${input.rejectedTitle}` : null,
+    input.retryFeedback && input.rejectedDesc !== undefined ? `Your rejected description: ${input.rejectedDesc}` : null,
     input.retryFeedback ? `Your previous attempt was rejected: ${input.retryFeedback}. Fix exactly that.` : null,
   ].filter((l): l is string => l !== null).join('\n')
 
@@ -74,6 +79,7 @@ Rules:
 - Description: max ${MAX_DESC_CHARS} chars, include the keyword + a clear call to action
 - Rewrite the CURRENT text to improve it for the target keyword; keep it specific to this page — do not replace concrete details with generic marketing phrases
 - Do NOT add any number, price, date, place name or acronym that is not in the current text
+- Never make a claim stronger than the current text: keep its softening words (possibly, one of, up to, about) and its stated conditions (e.g. visa-free, free cancellation, the currency prices are in)
 - Factual tone — do NOT invent prices, dates or itinerary/product details
 - No quotes inside the text
 

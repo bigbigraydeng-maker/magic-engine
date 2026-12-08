@@ -112,7 +112,7 @@ const PLACE_ALIASES: Record<string, string> = {
 
 /** Normalize full-width ASCII variants (＄, ０-９, Ａ-Ｚ etc.) to half-width before extraction. */
 function normalizeWidth(text: string): string {
-  return text.replace(/[！-～]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+  return text.replace(/[！-～]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0)).replace(/\u00a0/g, ' ')
 }
 
 // Each extractor returns the fact as it actually reads in the source text
@@ -246,6 +246,56 @@ function extractDeparturePoints(text: string): string[] {
   return [...new Set(points)]
 }
 
+// ── Standalone currency codes (2026-12-08, W50 follow-up) ────────────────
+// A bare currency code ("NZD pricing", "prices in AUD") tells the reader which money the page
+// quotes in. ACRONYM_ALLOWLIST deliberately skips the codes, so nothing noticed when
+// forbidden-city-travel-guide's rewrite dropped "NZD pricing" (2026-W50). Only STANDALONE codes
+// count: one attached to an amount ("NZD 3990", "3990 NZD") is part of that price, which the price
+// rules already compare by amount — "$3,990" and "NZD 3990" stay equivalent, as before.
+const CURRENCY_CODE_RE = /\b(?:NZD|AUD|USD|EUR|GBP|CNY|RMB)\b/g
+const CURRENCY_WITH_AMOUNT_RE = /\b(?:NZD|AUD|USD|EUR|GBP|CNY|RMB)\s?\$?\s?\d[\d,]*(?:\.\d+)?|\d[\d,]*(?:\.\d+)?\s?(?:NZD|AUD|USD|EUR|GBP|CNY|RMB)\b/g
+
+function extractCurrencyMarkers(text: string): string[] {
+  return [...text.replace(CURRENCY_WITH_AMOUNT_RE, ' ').matchAll(CURRENCY_CODE_RE)].map((m) => m[0])
+}
+const normalizeCurrencyMarker = (s: string): string => (s === 'RMB' ? 'CNY' : s)
+
+// ── Condition terms (2026-12-08, W50 follow-up) ──────────────────────────
+// Short commercial/entry conditions that are facts but carry no number or capital letter, so no
+// other rule sees them: the same W50 rewrite dropped "visa-free entry" and only the AI judge
+// noticed. Industry-neutral on purpose (travel, retail and services all use these); each entry is
+// [canonical name, pattern]. Adding one of these that the original never stated is just as much a
+// changed fact as dropping one, so the list is checked in both directions like every other rule.
+// A negating word in front flips the fact ("No free cancellation" is not "Free cancellation"), so
+// it is captured with the term and gives a different canonical name.
+const CONDITION_NEGATION = String.raw`(?:no longer|not|non|never|without|no)[\s-]+`
+const CONDITION_TERM_SOURCES: Array<[string, string]> = [
+  ['visa-free', String.raw`(?:visa[-\s]?free|visa[-\s]?exempt(?:ion)?|no\s+visa|without\s+a\s+visa)\b`],
+  ['visa on arrival', String.raw`visa[-\s]on[-\s]arrival\b`],
+  ['visa required', String.raw`visa\s+(?:is\s+|are\s+)?(?:required|needed)\b`],
+  ['free cancellation', String.raw`free\s+cancellations?\b`],
+  ['free shipping', String.raw`free\s+(?:shipping|delivery|postage)\b`],
+  ['no deposit', String.raw`no\s+deposit\b`],
+  ['money-back', String.raw`money[-\s]back\b`],
+  ['all-inclusive', String.raw`all[-\s]inclusive\b`],
+  ['price match', String.raw`price[-\s]match(?:ing|ed)?\b`],
+]
+const conditionRegex = (source: string): RegExp => new RegExp(String.raw`\b(${CONDITION_NEGATION})?(?:${source})`, 'gi')
+
+function extractConditionTerms(text: string): string[] {
+  return CONDITION_TERM_SOURCES.flatMap(([, source]) => [...text.matchAll(conditionRegex(source))].map((m) => m[0]))
+}
+const normalizeConditionTerm = (raw: string): string => {
+  for (const [name, source] of CONDITION_TERM_SOURCES) {
+    const m = conditionRegex(source).exec(raw)
+    if (!m) continue
+    if (!m[1]) return name
+    // "No visa required" is the visa-free fact; every other negated term is its own, opposite fact.
+    return name === 'visa required' ? 'visa-free' : `not ${name}`
+  }
+  return raw.toLowerCase()
+}
+
 /** Facts present in oldText (by `extract`) that are no longer anywhere in newText, compared via `normalize` but reported in their original raw form. */
 function findDropped(oldText: string, newText: string, extract: (t: string) => string[], normalize: (s: string) => string = NO_OP_NORMALIZE): string[] {
   const oldRaw = [...new Set(extract(oldText))]
@@ -271,6 +321,8 @@ export function listHardFacts(title: string, desc: string, options?: HardFactOpt
     ...extractPromos(text),
     ...extractQuantities(text),
     ...extractNumericDetails(text),
+    ...extractCurrencyMarkers(text),
+    ...extractConditionTerms(text),
   ])]
 }
 
@@ -301,6 +353,8 @@ export function checkHardFactsPreserved(
     ...findDropped(oldText, newText, extractPromos, normalizePromo),
     ...findDropped(oldText, newText, extractQuantities, normalizeQuantity),
     ...findDropped(oldText, newText, extractNumericDetails, normalizeNumericDetail),
+    ...findDropped(oldText, newText, extractCurrencyMarkers, normalizeCurrencyMarker),
+    ...findDropped(oldText, newText, extractConditionTerms, normalizeConditionTerm),
   ])]
 
   const addedFacts = [...new Set([
@@ -312,10 +366,12 @@ export function checkHardFactsPreserved(
     ...findDropped(newText, oldText, extractPromos, normalizePromo),
     ...findDropped(newText, oldText, extractQuantities, normalizeQuantity),
     ...findDropped(newText, oldText, extractNumericDetails, normalizeNumericDetail),
+    ...findDropped(newText, oldText, extractCurrencyMarkers, normalizeCurrencyMarker),
+    ...findDropped(newText, oldText, extractConditionTerms, normalizeConditionTerm),
   ])]
 
   if (droppedFacts.length === 0 && addedFacts.length === 0) {
-    return { consistent: true, reason: 'no price/date/accreditation/AU-NZ place name dropped or added', droppedFacts: [], addedFacts: [] }
+    return { consistent: true, reason: 'no price/date/accreditation/AU-NZ place name/currency/condition term dropped or added', droppedFacts: [], addedFacts: [] }
   }
   const parts: string[] = []
   if (droppedFacts.length > 0) parts.push(`drops fact(s) from the original — ${droppedFacts.join(', ')}`)
