@@ -272,6 +272,13 @@ export interface PublishedRef {
  * 发布适配器契约(子牙 B8):publish-worker 主体只认 adapter + 状态机 + 三落库,平台差异全塞进 adapter。
  * 加新平台 = 多写个 adapter,worker 一行不改。
  */
+/** Outcome of PublishAdapter.recoverStarted. `lookup_failed` = the read failed, which is never "it is not there". */
+export type StartedVideoCheck =
+  | { kind: 'confirmed'; ref: PublishedRef }
+  | { kind: 'mismatch'; reason: string }
+  | { kind: 'unconfirmed'; reason: string }
+  | { kind: 'lookup_failed'; reason: string }
+
 export interface PublishAdapter {
   readonly platform: 'facebook' | 'instagram'
   /**
@@ -288,8 +295,14 @@ export interface PublishAdapter {
     draft: boolean
     onStarted?: (videoId: string) => Promise<void>
   }): Promise<PublishedRef>
-  /** 幂等对账(魏征 B9 防双发):查平台侧该 wo(靠 idempotencyTag)是否已发。已发→回执,未发→null。 */
+  /** 幂等对账(魏征 B9 防双发):查平台侧该 wo(靠 idempotencyTag)是否已发。已发→回执,未发→null。查询出错→抛错。 */
   findExisting(args: { target: PublishTarget; idempotencyTag: string }): Promise<PublishedRef | null>
+  /**
+   * Recovery of an interrupted publish: read the video this order already started, by its own id (never a list),
+   * and confirm it belongs to the page and carries the order's tag. Never uploads. Without it, the worker hands
+   * interrupted orders to a person.
+   */
+  recoverStarted?(args: { target: PublishTarget; videoId: string; idempotencyTag: string }): Promise<StartedVideoCheck>
   /**
    * 可选:平台侧「处理中」的临时回执(如 Instagram 容器)需要事后对账时由 adapter 提供;
    * worker 暂不调用,Facebook 无此钩子。返回 null = 仍在处理或查不到,不得据此判定失败。

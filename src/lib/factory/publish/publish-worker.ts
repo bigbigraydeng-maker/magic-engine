@@ -7,10 +7,11 @@
 import { randomUUID } from 'node:crypto'
 import { ZodError } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase'
-import type { PublishAdapter, PublishTarget, PublishedRef } from '../types'
+import type { PublishAdapter, PublishTarget, PublishedRef, StartedVideoCheck } from '../types'
 import { scanRedlineHits } from '../worker-guard'
 import { sanitizeFailReason } from './publish-display'
 import { facebookReelAdapter } from './facebook-reel-adapter'
+import { RECOVERY_PREFIX, decideRecovery } from './reel-readback'
 import { buildReelPublishedEvent, toUtcPublishedAt } from './reel-published-event'
 import {
   missingReelSignalFields,
@@ -44,17 +45,47 @@ interface PublishOutcome {
   detail?: string
 }
 
+/**
+ * The reason the recovery step wrote before 2026-12-08, when it looked for drafts in a list that only holds
+ * published Reels and gave up for good. Orders left with it are looked up once more by their own video id
+ * (recovery only, never an upload); the new recovery never writes this text, so each is picked up once.
+ */
+export const LEGACY_INTERRUPTED_REASON = '上次发布中途中断,平台侧未确认是否已发出,请人工核对 Facebook 主页'
+
+interface Claim {
+  row: Record<string, unknown>
+  /** Picked up only to recover an interrupted publish: must never reach an upload. */
+  recoveryOnly: boolean
+}
+
+async function legacyInterruptedCandidate(): Promise<{ id: string; status: string } | null> {
+  const { data } = await supabaseAdmin
+    .from('content_work_orders')
+    .select('id, status')
+    .eq('status', 'publish_failed')
+    .is('next_retry_at', null)
+    .eq('reject_reason', LEGACY_INTERRUPTED_REASON)
+    .eq('published_ref->>provisional', 'true')
+    .order('created_at', { ascending: true })
+    .limit(1)
+    .maybeSingle()
+  return (data as { id: string; status: string } | null) ?? null
+}
+
 // ── 原子领取(防双发):status 守卫式条件 UPDATE,只有第一个能把 approved→publishing ──
-async function claimOne(workerId: string): Promise<Record<string, unknown> | null> {
+async function claimOne(workerId: string): Promise<Claim | null> {
   const nowIso = new Date().toISOString()
-  const { data: cand } = await supabaseAdmin
+  const { data: due } = await supabaseAdmin
     .from('content_work_orders')
     .select('id, status')
     .or(`status.eq.approved,and(status.eq.publish_failed,next_retry_at.lte.${nowIso})`)
     .order('created_at', { ascending: true })
     .limit(1)
     .maybeSingle()
+  // Nothing due: give one order the old recovery gave up on its one more look (recovery only).
+  const cand = due ?? (await legacyInterruptedCandidate())
   if (!cand) return null
+  const recoveryOnly = !due
 
   // 条件 UPDATE:WHERE status=<领取时看到的原状态> —— 并发下只有一个 UPDATE 命中(原子状态翻转)
   const { data: claimed } = await supabaseAdmin
@@ -69,7 +100,7 @@ async function claimOne(workerId: string): Promise<Record<string, unknown> | nul
     .eq('status', cand.status) // 守卫:被别的实例抢走(status 已变)→ 0 行 → 本次落空
     .select('*')
     .maybeSingle()
-  return claimed ?? null // null = 被抢/竞态,下轮再来
+  return claimed ? { row: claimed as Record<string, unknown>, recoveryOnly } : null // null = 被抢/竞态,下轮再来
 }
 
 // ── 防误发三断言 + 视频 URL 校验 ──────────────────────────────────────────────
@@ -205,7 +236,44 @@ async function firstCommentStillTrue(id: string, order: FactOrder): Promise<bool
   return facts.ok
 }
 
-async function processOne(wo: Record<string, unknown>, opts: PublishOptions): Promise<PublishOutcome> {
+/** The platform video id this order already started, if any. Its presence alone forbids another upload. */
+export function anchoredVideoId(publishedRef: unknown): string | null {
+  if (!publishedRef || typeof publishedRef !== 'object' || Array.isArray(publishedRef)) return null
+  const v = (publishedRef as Record<string, unknown>)['video_id']
+  if (typeof v === 'string' && v.trim()) return v.trim()
+  if (typeof v === 'number' && Number.isFinite(v)) return String(v)
+  return null
+}
+
+/**
+ * Recover an order whose upload already started: read that video by its id and settle, look again later, or hand
+ * it to a person. Never uploads. A failed lookup is retried (with Meta's error kept), never read as "not there".
+ */
+async function recoverStartedOrder(a: {
+  id: string; clientId: string; label: string; attempts: number; opts: PublishOptions
+  adapter: PublishAdapter; target: PublishTarget; videoId: string; firstCommentText: string; factOrder: FactOrder
+}): Promise<PublishOutcome> {
+  const { id, adapter, target, videoId } = a
+  const check: StartedVideoCheck = adapter.recoverStarted
+    ? await adapter.recoverStarted({ target, videoId, idempotencyTag: id })
+      .catch((e): StartedVideoCheck => ({ kind: 'lookup_failed', reason: e instanceof Error ? e.message : String(e) }))
+    : { kind: 'mismatch', reason: `平台 ${target.platform} 不能按视频号核对` }
+  const decision = decideRecovery(check, a.attempts, MAX_PUBLISH_ATTEMPTS)
+  if (decision.kind === 'settle' && check.kind === 'confirmed') {
+    const ref = check.ref
+    if (ref.video_state === 'PUBLISHED' && !a.opts.draft && adapter.ensureFirstComment && !ref.first_comment_id && await firstCommentStillTrue(id, a.factOrder)) {
+      ref.first_comment_id = await adapter.ensureFirstComment({ target, videoId, idempotencyTag: id, message: a.firstCommentText })
+    }
+    return settleConfirmed(id, ref, a.clientId, a.label, a.attempts)
+  }
+  const reason = decision.kind === 'settle' ? `${RECOVERY_PREFIX}结果不一致,不重传,请人工核对` : decision.reason
+  const terminal = decision.kind !== 'look_again'
+  await markFailed(id, a.attempts, reason, terminal)
+  console.error(`[publish-worker] ${id} 中断恢复(video_id=${videoId}): ${terminal ? '交人工' : '稍后再查'},不重传`)
+  return { order_id: id, result: 'failed', detail: terminal ? 'interrupted_verify_manual' : 'recovery_look_again' }
+}
+
+async function processOne(wo: Record<string, unknown>, opts: PublishOptions, recoveryOnly = false): Promise<PublishOutcome> {
   const id = String(wo['id'])
   const clientId = String(wo['client_id'])
   const attempts = Number(wo['publish_attempts'] ?? 0)
@@ -251,8 +319,9 @@ async function processOne(wo: Record<string, unknown>, opts: PublishOptions): Pr
     return { order_id: id, result: 'failed', detail: 'no_adapter' }
   }
 
-  // 本地幂等锚(魏征 B9 防双发):本工单之前已 start 过(published_ref.provisional + video_id)→ 说明上次
-  // 发到一半崩了。**绝不盲目重发**:先对账,确认已发→补记;确认不了→ terminal 标失败推人工核对,宁可不发不双发。
+  // 本地幂等锚(魏征 B9 防双发):本工单之前已 start 过(published_ref 里有 video_id)→ 说明上次发到一半崩了。
+  // **绝不盲目重发**:按这个视频号直接问 Meta(recoverStarted),确认属于本页且带本工单标记 → 按读回记草稿/公开;
+  // 查询出错 → 留 Meta 原话稍后再查;对不上 → 交人工。宁可不发,不双发。
   const priorRef = (wo['published_ref'] ?? null) as Record<string, unknown> | null
   const angleOf = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
   const label = angleOf(brief['angle']) || angleOf(wo['angle']) || target.expect_brand || 'Reel'
@@ -272,21 +341,15 @@ async function processOne(wo: Record<string, unknown>, opts: PublishOptions): Pr
     return { order_id: id, result: 'failed', detail: 'redline_hit' }
   }
 
-  if (priorRef && priorRef['provisional'] === true && priorRef['video_id']) {
-    const recovered = await adapter.findExisting({ target, idempotencyTag: id }).catch(() => null)
-    if (recovered) {
-      if (recovered.video_state === 'PUBLISHED' && !opts.draft && adapter.ensureFirstComment && !recovered.first_comment_id && await firstCommentStillTrue(id, factOrder)) {
-        recovered.first_comment_id = await adapter.ensureFirstComment({
-          target, videoId: String(recovered.video_id ?? priorRef['video_id']), idempotencyTag: id, message: firstComment.text,
-        })
-      }
-      return settleConfirmed(id, recovered, clientId, label, attempts)
-    }
-    await supabaseAdmin
-      .from('content_work_orders')
-      .update({ status: 'publish_failed', reject_reason: '上次发布中途中断,平台侧未确认是否已发出,请人工核对 Facebook 主页', next_retry_at: null, publishing_started_at: null, updated_at: new Date().toISOString() })
-      .eq('id', id)
-    console.error(`[publish-worker] ${id} 上次 start(video_id=${priorRef['video_id']})后中断且平台侧未确认→不重发,待人工核对`)
+  // 同一条工单任何情况下都不许第二次上传:只要本地留着视频号(不论 provisional 与否),一律走恢复,绝不往下走到上传。
+  const anchoredId = anchoredVideoId(priorRef)
+  if (anchoredId) {
+    return recoverStartedOrder({
+      id, clientId, label, attempts, opts, adapter, target, videoId: anchoredId, firstCommentText: firstComment.text, factOrder,
+    })
+  }
+  if (recoveryOnly) {
+    await markFailed(id, attempts, `${RECOVERY_PREFIX}本地没有视频号,不上传,请人工核对 Facebook 主页`, true)
     return { order_id: id, result: 'failed', detail: 'interrupted_verify_manual' }
   }
 
@@ -590,10 +653,11 @@ export async function reconcileMissingReelEvents(limit = 25): Promise<void> {
  *  补发对账(reconcileMissingReelEvents)由 cron 路由单独调,不塞这里 —— 领单查询与
  *  对账查询共用一张表,混在同一函数里会互相干扰(且脆的集成测试也难分辨)。 */
 export async function runPublishWorker(opts: PublishOptions): Promise<PublishOutcome> {
-  const wo = await claimOne(opts.workerId)
-  if (!wo) return { order_id: '', result: 'no_candidate' }
+  const claim = await claimOne(opts.workerId)
+  if (!claim) return { order_id: '', result: 'no_candidate' }
+  const wo = claim.row
   try {
-    return await processOne(wo, opts)
+    return await processOne(wo, opts, claim.recoveryOnly)
   } catch (e) {
     // 兜底:processOne 内部已按分支 markFailed;这里防漏网异常把工单卡死在 publishing
     const id = String(wo['id'])
