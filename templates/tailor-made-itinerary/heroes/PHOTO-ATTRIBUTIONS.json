@@ -120,5 +120,47 @@
     "licenseUrl": "https://unsplash.com/license",
     "source": "https://unsplash.com/photos/27kOkjtO7tg",
     "note": "snow on the Zhangjiajie pillars, 1200px wide; attribution not required. Generic winter scene: do not caption it as a specific viewpoint"
+  },
+  "tokyo": {
+    "author": "Syced",
+    "license": "CC0",
+    "licenseUrl": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+    "source": "https://commons.wikimedia.org/wiki/File:Shibuya_and_Mount_Fuji_seen_from_Roppongi_Hills.jpg",
+    "note": "Wikimedia Commons, downloaded 2026-12-08; resized to 1400px wide"
+  },
+  "osaka": {
+    "author": "Martin Falbisoner",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "source": "https://commons.wikimedia.org/wiki/File:Osaka_Castle_Outer_Moat_and_Osaka_Business_Park,_November_2016.jpg",
+    "note": "Wikimedia Commons, downloaded 2026-12-08; resized to 1400px wide; attribution required when used"
+  },
+  "kyoto": {
+    "author": "Martin Falbisoner",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0",
+    "source": "https://commons.wikimedia.org/wiki/File:Kiyomizu-dera,_Kyoto,_November_2016_-02.jpg",
+    "note": "Wikimedia Commons, downloaded 2026-12-08; resized to 1400px wide; attribution required when used"
+  },
+  "kanazawa": {
+    "author": "663highland",
+    "license": "CC BY 2.5",
+    "licenseUrl": "https://creativecommons.org/licenses/by/2.5",
+    "source": "https://commons.wikimedia.org/wiki/File:131109_Kenrokuen_Kanazawa_Ishikawa_pref_Japan05s3.jpg",
+    "note": "Wikimedia Commons, downloaded 2026-12-08; resized to 1400px wide; attribution required when used"
+  },
+  "shirakawa-go": {
+    "author": "663highland",
+    "license": "CC BY 2.5",
+    "licenseUrl": "https://creativecommons.org/licenses/by/2.5",
+    "source": "https://commons.wikimedia.org/wiki/File:Ogi_Shirakawa-g%C5%8D,_Gifu,_Japan.jpg",
+    "note": "Wikimedia Commons, downloaded 2026-12-08; resized to 1400px wide; attribution required when used"
+  },
+  "takayama": {
+    "author": "Raita Futo from Tokyo, Japan",
+    "license": "CC BY 2.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by/2.0",
+    "source": "https://commons.wikimedia.org/wiki/File:Hida_Takayama_old_town_streets_(48519369602).jpg",
+    "note": "Wikimedia Commons, downloaded 2026-12-08; resized to 1400px wide; attribution required when used"
   }
 }
