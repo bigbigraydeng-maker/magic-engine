@@ -16,7 +16,7 @@ export interface CallAnalysisData {
   facts: { key: string; value: string; quote: string; speaker?: 'customer' | 'employee' }[]
 }
 
-const FACT_LABEL: Record<string, string> = {
+export const FACT_LABEL: Record<string, string> = {
   destination_or_tour: '想去的团',
   travel_window: '出行时间',
   party_size: '人数',

@@ -1,4 +1,4 @@
--- 电话后 AI 自动起草的信（设计稿 docs/specs/2026-12-08-crm-post-call-auto-draft-v1.md）。
+-- 电话后 AI 自动起草的信（设计稿 docs/specs/2026-12-08-crm-post-call-auto-draft.md）。
 -- 1) surface 允许值加 post_call：系统在一通电话分析完后自己起草的信，放在「电话后要发的信」页等人放行。
 -- 2) source_call_id：这封信是哪通电话之后写的。同一通电话只起草一次（唯一约束兜底）。
 -- 3) discarded_at / discarded_by：员工点了「不发了」。作废不删行，原稿留着做跟踪。

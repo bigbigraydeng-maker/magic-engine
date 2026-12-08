@@ -6,7 +6,7 @@
  * 开关：clients.leads_config.post_call_draft.enabled，默认关。没开的客户除了开关本身什么都不读。
  * 不发信、不改联系人、不改阶段。回执：本函数返回值 + crm_ai_letters 那一行（surface=post_call、source_call_id）。
  * 起草失败（AI 不可用 / 资料读不到）= 不出草稿并抛错让 Inngest 重试；重试用完就没有草稿，员工照常自己写。
- * 设计：docs/specs/2026-12-08-crm-post-call-auto-draft-v1.md
+ * 设计：docs/specs/2026-12-08-crm-post-call-auto-draft.md
  */
 
 import { inngest, CLOUD_FN_PREFIX } from '../client'

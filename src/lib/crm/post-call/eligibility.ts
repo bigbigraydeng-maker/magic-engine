@@ -1,5 +1,5 @@
 /**
- * Should the AI draft a letter after this phone call? Pure. Design: docs/specs/2026-12-08-crm-post-call-auto-draft-v1.md.
+ * Should the AI draft a letter after this phone call? Pure. Design: docs/specs/2026-12-08-crm-post-call-auto-draft.md.
  *
  * A draft is written only when the call really was a conversation in which a next step was agreed, and the guest may
  * be mailed. Everything that cannot be read, or is unclear, is a "no": a letter that says "thank you for the call"
