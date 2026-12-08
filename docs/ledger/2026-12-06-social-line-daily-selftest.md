@@ -14,3 +14,4 @@ done_ref: pr:4098
 只读 ME 自己的库：不发布、不调平台接口、不读授权内容、不给客户发东西；唯一的写是自己那一行运行记录。
 四平台结论只按系统记录判，没去平台那头实测。推送名单跟广告线自测共用 ADS_ALERT_OPS_CHAT_IDS，没有新设置项。
 后续事项（两条线自测抽共用骨架、Story 没有读回、YouTube 公开只演练、平台实测第二刀等）写在考卷文末。
+搬到新版要带走什么：doc:docs/ledger/notes/2026-12-06-social-line-daily-selftest--carry-to-new-me.md
