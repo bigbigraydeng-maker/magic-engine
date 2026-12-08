@@ -17,6 +17,7 @@ import type {
   HeadProgress,
   Measured,
   MonthSpend,
+  PageLikesProgress,
   QualifiedProgress,
   ResultsProgress,
   SpendProgress,
@@ -51,7 +52,19 @@ export interface AdsetSpendFacts {
 export interface AdsetType {
   campaignId: string | null
   resultType: CoreMetric | null
+  /** 优化目标是主页涨粉（PAGE_LIKES）：按涨了几个粉判，不按留资判。不是 = 不写 */
+  pageLikes?: true
 }
+
+/** 涨粉组的每天花费和新增粉丝。byAdset[组编号][日期]；likes 读不到 = null（不是 0）。 */
+export interface PageLikesFacts {
+  from: string
+  to: string
+  byAdset: Record<string, Record<string, { spend: number; likes: number | null }>>
+}
+
+/** 早报里涨粉那一行看最近几天（跟巡察「花钱没结果」同一个窗口长度）。 */
+export const PAGE_LIKES_WINDOW_DAYS = 7
 
 /** 收表单的组：带来的客人身上有组的记号，能数进合格客人。 */
 const FORM_RESULT: CoreMetric = 'lead'
@@ -74,6 +87,8 @@ export interface ProgressInput {
   patrolDate: string | null
   patrolNote: string | null
   frame: Measured<ClientAdsFrame | null>
+  /** 涨粉组的花费和新增粉丝；没有涨粉组 = null 或不写（早报不出这一行） */
+  pageLikes?: Measured<PageLikesFacts> | null
 }
 
 const fail = <T>(reason: string): Measured<T> => ({ ok: false, reason })
@@ -259,8 +274,43 @@ export function monthSpend(input: ProgressInput): Measured<MonthSpend> | null {
   }
 }
 
+/**
+ * 涨粉组最近 7 天：花了多少、主页新增几个粉、每个粉多少钱。没有涨粉组 = null（早报不写这一行）。
+ * 有花费的那几天里有一天读不到粉丝数 → 没测成，不拿 0 顶。
+ */
+export function pageLikesProgress(input: ProgressInput): Measured<PageLikesProgress> | null {
+  const facts = input.pageLikes
+  if (facts === undefined || facts === null) return null
+  if (!facts.ok) return fail(facts.reason)
+  if (!input.currency.ok) return fail(input.currency.reason)
+  const windowEnd = input.dataThrough
+  const windowStart = addDays(windowEnd, -(PAGE_LIKES_WINDOW_DAYS - 1))
+  if (facts.value.from > windowStart || facts.value.to < windowEnd) return fail('涨粉组最近 7 天的数没读全')
+  let spend = 0
+  let likes = 0
+  let groups = 0
+  for (const byDay of Object.values(facts.value.byAdset)) {
+    let groupSpend = 0
+    for (const [day, v] of Object.entries(byDay)) {
+      if (day < windowStart || day > windowEnd || v.spend <= 0) continue
+      if (v.likes === null) return fail(`${mmdd(day)} 那天涨粉组的粉丝数读不到`)
+      groupSpend += v.spend
+      likes += v.likes
+    }
+    if (groupSpend > 0) groups += 1
+    spend += groupSpend
+  }
+  if (groups === 0) return null
+  const total = round2(spend)
+  return {
+    ok: true,
+    value: { windowStart, windowEnd, groups, spend: total, likes, costPerLike: likes > 0 ? round2(total / likes) : null, currency: input.currency.value },
+  }
+}
+
 export function buildProgress(input: ProgressInput): HeadProgress {
   const q = qualifiedProgress(input.qualified)
+  const likes = pageLikesProgress(input)
   const base = {
     today: input.today,
     dataThrough: input.dataThrough,
@@ -271,6 +321,7 @@ export function buildProgress(input: ProgressInput): HeadProgress {
     month: monthSpend(input),
     patrolDate: input.patrolDate,
     patrolNote: input.patrolNote,
+    ...(likes ? { pageLikes: likes } : {}),
   }
   if (!input.goal.ok) {
     const reason = input.goal.reason

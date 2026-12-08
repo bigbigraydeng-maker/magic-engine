@@ -20,9 +20,10 @@ import type { AccountContext } from './context'
 import { adsetRows, isDelivering, money, sumSpend, unitOf } from './context'
 import { countOutcome, OUTCOME_STEP_LABEL } from '../outcome-ladder'
 import { CORE_METRIC_NOUN, resolveCoreMetric, type CoreMetric } from '../../rules/core-metric'
+import { isPageLikesGoal, pageLikesOf } from '../../rules/page-likes-result'
 import type { OutcomeStep } from '../outcome-ladder'
 import type { EntitySnapshotRow } from '../snapshot'
-import type { Diagnosis, DiagnosisInput } from './types'
+import type { DailyRow, Diagnosis, DiagnosisInput } from './types'
 import { D3_COST_MULTIPLE } from './thresholds'
 
 /** 结果不到这么多个、且有花费的天数也不到这么多天：样本太小，先观察不报（零结果的白花钱不受这条限制） */
@@ -84,11 +85,49 @@ function campaignTotalTail(ctx: AccountContext, input: DiagnosisInput, adset: En
   return `；「${name}」系列合计 ${money(ctx, round2(spend))} / ${results} = ${per}`
 }
 
+/**
+ * 涨粉组（优化目标 PAGE_LIKES）只按涨了几个粉判，不按留资判。
+ * 客户只给留资设了目标单次成本，量不了一个粉值多少钱，所以只在「花到 D3 门槛、一个粉都没涨」时提醒，
+ * 而且一律只提醒、不自动暂停（`autoPauseEligible: false`，主脑和自动暂停都不会自己停它）。
+ * 有花费的那几天里有一天读不到动作数据 → 判不了，不拿 0 顶。
+ */
+function pageLikesFinding(ctx: AccountContext, s: EntitySnapshotRow, rows: DailyRow[], threshold: number): Diagnosis | null {
+  const spend = sumSpend(rows)
+  if (spend < threshold) return null
+  const spent = rows.filter(r => r.spend > 0)
+  const counts = spent.map(r => pageLikesOf(r.actions))
+  const unit = unitOf(ctx, 'adset', s.entity_id)
+  const evidence = { window_start: ctx.window[0], window_end: ctx.date, spend, target_cost: threshold / D3_COST_MULTIPLE }
+  if (counts.some(c => c === null)) {
+    return {
+      code: 'D3', status: 'not_comparable', notComparableReason: 'primary_result_unknown',
+      title: '花钱没涨粉这条判不了：这个涨粉组有几天的动作数据读不到',
+      units: [unit], evidence,
+      sample: [{ label: '读不到涨粉数的天数', value: counts.filter(c => c === null).length }],
+      reasons: ['读不到 ≠ 一个粉都没涨，不拿 0 顶'],
+      clientVisible: true,
+    }
+  }
+  const likes = counts.reduce<number>((a, c) => a + (c ?? 0), 0)
+  if (likes > 0) return null
+  return {
+    code: 'D3', status: 'hit', autoPauseEligible: false,
+    title: `花钱没涨粉（只提醒，不会自动暂停）：广告组「${s.entity_name ?? s.entity_id}」投放 ${spent.length} 天花了 ${money(ctx, spend)}，主页新增粉丝 0 个`,
+    units: [unit],
+    evidence: { ...evidence, results: 0, unit_result: 'page_like' },
+    sample: [{ label: '主页新增粉丝', value: 0 }, { label: '有花费的天数', value: spent.length }],
+    reasons: ['涨粉广告按涨了几个粉判，不按留资判；客户没给涨粉定单次成本，只在一个粉都没涨时提醒，停不停交给 PM'],
+    clientVisible: true,
+  }
+}
+
 export function diagnoseSpendNoResult(ctx: AccountContext, input: DiagnosisInput): Diagnosis[] {
   const candidates = Array.from(ctx.adsets.values()).filter(s => {
     if (ctx.experimentIds.has(s.entity_id)) return false
     // effective_status 读不到（null）时不当作已停：宁可多报一次，也不让读失败把整条诊断悄悄关掉
     if (s.effective_status !== null && !isDelivering(s)) return false
+    // 涨粉组不管是什么角色都看：它只按涨了几个粉判（见 pageLikesFinding），不进下面的留资口径
+    if (isPageLikesGoal(s.optimization_goal)) return true
     const role = ctx.roles.get(s.entity_id)?.role
     return isAutoPauseScope(role) || isAlertOnlyScope(role, s.optimization_goal)
   })
@@ -119,6 +158,11 @@ export function diagnoseSpendNoResult(ctx: AccountContext, input: DiagnosisInput
   const out: Diagnosis[] = []
   const threshold = D3_COST_MULTIPLE * target
   for (const { s, rows } of spending) {
+    if (isPageLikesGoal(s.optimization_goal)) {
+      const finding = pageLikesFinding(ctx, s, rows, threshold)
+      if (finding) out.push(finding)
+      continue
+    }
     const spend = sumSpend(rows)
     // 出的结果跟客户主结果不是一种（WhatsApp 开聊组 vs 主结果留资）：改数它自己的结果。零个照样是白花钱
     // （照常命中、照常可进自动暂停，魏征复审），有结果才判不了——留资的目标成本量不了开聊

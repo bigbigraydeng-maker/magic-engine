@@ -94,7 +94,7 @@ function costNow(c: CostPerQualified): string {
 /** 没算进去的钱和人，各说一句，免得 PM 以为全算了。 */
 function leftOut(c: CostPerQualified): string {
   const parts: string[] = []
-  if (c.otherSpend > 0) parts.push(`开聊、攒播放量、官网点击这些广告同一段花了 ${money(c.otherSpend, c.currency)}，带来的人对不上组，没算进去`)
+  if (c.otherSpend > 0) parts.push(`开聊、攒播放量、涨粉、官网点击这些广告同一段花了 ${money(c.otherSpend, c.currency)}，带来的人对不上组，没算进去`)
   if (c.unknownSpend > 0) parts.push(`另有 ${money(c.unknownSpend, c.currency)} 花在认不出种类的组上，也没算`)
   if (c.skippedQualified > 0) parts.push(`另有 ${c.skippedQualified} 个合格客人来自不收表单的组，没算进来`)
   return parts.length > 0 ? `\n  （${parts.join('；')}）` : ''
@@ -104,6 +104,26 @@ function costLine(p: HeadProgress): string {
   const c = p.costPerQualified
   if (!c.ok) return `· 每个合格客人花了：没测成（${c.reason}）；${targetText(p)}`
   return `· 每个合格客人花了：${costNow(c.value)}；${targetText(p)}${verdictText(p, c.value)}${leftOut(c.value)}`
+}
+
+/** 每个粉多少钱：一般是几块钱，取整会把 6.3 写成 6，所以保留一位小数。 */
+function perLike(amount: number, currency: string): string {
+  const code = currency.trim().toUpperCase()
+  const prefix = CURRENCY_PREFIX[code]
+  const n = amount.toFixed(1)
+  if (prefix) return `${prefix}${n}`
+  return code ? `${code} ${n}` : n
+}
+
+/** 涨粉组那一行：按涨了几个粉判，不按留资判。没有涨粉组花过钱就不写。 */
+function pageLikesLine(p: HeadProgress): string[] {
+  const pl = p.pageLikes
+  if (!pl) return []
+  if (!pl.ok) return [`· 涨粉广告：没测成（${pl.reason}）`]
+  const v = pl.value
+  const head = `· 涨粉广告（${mmdd(v.windowStart)}~${mmdd(v.windowEnd)}，按涨了几个粉判，不按留资判）`
+  const each = v.costPerLike === null ? '，花了钱一个粉都没涨' : `，每个约 ${perLike(v.costPerLike, v.currency)}`
+  return [`${head}：花了 ${money(v.spend, v.currency)}，主页新增粉丝 ${v.likes} 个${each}`]
 }
 
 const channelNames = (cs: readonly FrameChannel[]) => cs.map(ch => FRAME_CHANNEL_LABEL[ch]).join('、')
@@ -166,6 +186,7 @@ export function buildMessage(input: MessageInput): string {
     ...goalSection(p),
     ...monthLine(p),
     ...qualifiedLines(p),
+    ...pageLikesLine(p),
     ...(p.patrolNote && !input.patrolUnusable ? [`（${p.patrolNote}）`] : []),
     ...picksSection(input.candidates, input.rank, p.patrolNote, input.patrolUnusable),
   ].join('\n')

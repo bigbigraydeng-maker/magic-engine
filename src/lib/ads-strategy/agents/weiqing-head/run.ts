@@ -53,6 +53,7 @@ export async function decideFromFacts(args: DecideArgs): Promise<HeadDraft> {
     spend: facts.spend,
     adsetSpend: facts.adsetSpend,
     adsetTypes: facts.adsetTypes,
+    pageLikes: facts.pageLikes ?? null,
     currency: facts.currency,
     qualified: facts.patrol.qualified,
     patrolDate: facts.patrol.date,

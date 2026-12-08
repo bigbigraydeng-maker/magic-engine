@@ -4,7 +4,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { makeRecordingSupabase, type FakeDb } from '@/lib/ads-line-selftest/__tests__/recording-supabase'
-import { adsetIdsToType, adsetTypesFrom, dataThroughOf, loadHeadFacts, patrolFromRow, pickCurrency, pickGoalCard, zeroSpendDayOf } from '../facts'
+import { adsetIdsToType, adsetTypesFrom, dataThroughOf, loadHeadFacts, pageLikesAdsetIds, patrolFromRow, pickCurrency, pickGoalCard, zeroSpendDayOf } from '../facts'
 import { CLIENT, TODAY, YESTERDAY, adsetSpendFacts, diag, goal, no, ok, patrol, qualifiedBlock, unit } from './fixtures'
 
 const autoFetch = vi.hoisted(() => vi.fn())
@@ -282,5 +282,49 @@ describe('每个组算哪种结果', () => {
     const spend = ok(adsetSpendFacts('2026-12-01', YESTERDAY, { a: 10, zero: 0, s9: 5 }))
     expect(adsetIdsToType(spend, patrol())).toEqual(['a', 'b', 's9'])
     expect(adsetIdsToType(no('读不到'), patrol({ qualified: no('没读成') }))).toEqual([])
+  })
+})
+
+describe('涨粉组', () => {
+  it('优化目标是主页涨粉 → 标成涨粉组（结果种类不算留资也不算开聊）；别的组不带这个标记', () => {
+    const rows = [
+      { entity_id: 'pl', campaign_id: 'c1', destination_type: 'ON_PAGE', optimization_goal: 'PAGE_LIKES', captured_at: '' },
+      { entity_id: 'x', campaign_id: 'c2', destination_type: 'ON_AD', optimization_goal: 'LEAD_GENERATION', captured_at: '' },
+    ]
+    expect(adsetTypesFrom(rows, 'lead')).toEqual({
+      pl: { campaignId: 'c1', resultType: null, pageLikes: true },
+      x: { campaignId: 'c2', resultType: 'lead' },
+    })
+  })
+
+  it('认出来的涨粉组；种类读不到 → 一个也不认', () => {
+    expect(pageLikesAdsetIds(ok({ z: { campaignId: null, resultType: null, pageLikes: true }, a: { campaignId: null, resultType: 'lead' }, b: { campaignId: null, resultType: null, pageLikes: true } }))).toEqual(['b', 'z'])
+    expect(pageLikesAdsetIds(no('读不到'))).toEqual([])
+  })
+
+  it('🔴 没有涨粉组 → 不多查一次库，早报不出这一行', async () => {
+    const fake = makeRecordingSupabase(db())
+    const f = await loadHeadFacts(fake.client as never, CLIENT, NOW)
+    expect(f.pageLikes).toBeUndefined()
+    expect(fake.ops.filter(o => o.table === 'ad_daily_insights' && o.filters.some(x => x.op === 'in'))).toEqual([])
+  })
+
+  it('🔴 有涨粉组 → 只读这家客户这几个组的花费和 Meta 报的新增粉丝；动作读不到的那天记成 null，不是 0', async () => {
+    const d = db()
+    d.ad_entity_snapshots.push(adsetSnap('pl', 'c1', 'ON_PAGE', 'PAGE_LIKES', '2026-12-14T10:00:00Z'))
+    for (let day = 1; day <= 14; day++) {
+      const date = `2026-12-${String(day).padStart(2, '0')}`
+      const actions = day === 13 ? null : [{ action_type: 'like', value: '4' }, { action_type: 'post_engagement', value: '90' }]
+      d.ad_daily_insights.push({ client_id: CLIENT, ad_account_id: 'act_1', level: 'adset', entity_id: 'pl', insight_date: date, spend: '30', actions })
+      d.ad_daily_insights.push({ client_id: OTHER, ad_account_id: 'act_9', level: 'adset', entity_id: 'pl', insight_date: date, spend: 999, actions: [{ action_type: 'like', value: '999' }] })
+    }
+    const fake = makeRecordingSupabase(d)
+    const f = await loadHeadFacts(fake.client as never, CLIENT, NOW)
+    expect(fake.ops.every(o => o.op === 'select')).toBe(true)
+    for (const o of fake.ops) expect(o.filters, o.table).toContainEqual({ op: 'eq', col: 'client_id', val: CLIENT })
+    expect(f.adsetTypes.ok && f.adsetTypes.value.pl).toEqual({ campaignId: 'c1', resultType: null, pageLikes: true })
+    expect(f.pageLikes?.ok && f.pageLikes.value.byAdset.pl['2026-12-14']).toEqual({ spend: 30, likes: 4 })
+    expect(f.pageLikes?.ok && f.pageLikes.value.byAdset.pl['2026-12-13']).toEqual({ spend: 30, likes: null })
+    expect(f.pageLikes?.ok && Object.keys(f.pageLikes.value.byAdset)).toEqual(['pl'])
   })
 })

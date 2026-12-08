@@ -35,6 +35,7 @@ import {
 } from './ad-draft'
 import { draftNotYetBuildable } from './ad-draft-expansion'
 import { alignPartnerDraft, isCleanPartnerRefusal, partnerPageOpenBlocked, PARTNER_PAGE_OPEN_REFUSAL } from './partner-page'
+import { pageLikesOpenBlocked, PAGE_LIKES_OPEN_REFUSAL } from './page-likes'
 import { reelsLeadOpenBlocked } from './reels-lead'
 import { publishDraftPaused, activatePublished, pausePublished, type PublishedDraft } from '@/lib/meta/ad-publisher'
 import { readExistingAdSetSpend } from '@/lib/meta/existing-adset-spend'
@@ -670,6 +671,9 @@ export async function approveDraft(
   }
   if (partnerPageOpenBlocked(p.draft.kind, entry)) {
     return { ok: false, error: PARTNER_PAGE_OPEN_REFUSAL }
+  }
+  if (pageLikesOpenBlocked(p.draft.kind, entry)) {
+    return { ok: false, error: PAGE_LIKES_OPEN_REFUSAL }
   }
   if (p.status !== 'awaiting_approval') {
     return { ok: false, error: `这条现在是「${p.status}」，只有等待批准的才能开` }
