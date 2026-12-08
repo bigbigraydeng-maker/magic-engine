@@ -59,6 +59,7 @@ import { storyPublishActionReconcile } from './story-publish-action-reconcile'
 import { storyDmWindow } from './story-dm-window'
 import { telephonyVoiplineProcess, telephonyVoiplineSweep } from './telephony-voipline'
 import { telephonyCallAnalysis, telephonyCallAnalysisSweep } from './telephony-analysis'
+import { crmPostCallDraft } from './crm-post-call-draft'
 import { planDraftFromPrescription } from './plan-draft-from-prescription'
 import { crmEmailSendReceipt } from './crm-email-send-receipt'
 import { zhangqianDiscovery } from './zhangqian-discovery'
@@ -150,6 +151,7 @@ export const cloudFunctions = [
   telephonyVoiplineProcess,
   telephonyVoiplineSweep,
   telephonyCallAnalysis,
+  crmPostCallDraft,
   telephonyCallAnalysisSweep,
   planDraftFromPrescription,
   crmEmailSendReceipt,

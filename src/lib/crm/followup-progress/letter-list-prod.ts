@@ -91,7 +91,7 @@ async function countSentSince(sb: SupabaseClient, clientId: string, sinceIso: st
  * after-sale, and the commitment step right before won — a deposit paid with no order entered yet).
  * Read in full on purpose — a partial read would let a duplicate through, so any error throws.
  */
-async function loadBookedPeople(sb: SupabaseClient, clientId: string): Promise<BookedIdentity> {
+export async function loadBookedPeople(sb: SupabaseClient, clientId: string): Promise<BookedIdentity> {
   const [bookings, stages] = await Promise.all([
     fetchAll<{ contact_id: string }>((from, to) =>
       sb.from('crm_bookings').select('contact_id').eq('client_id', clientId).eq('status', 'active').order('id', { ascending: true }).range(from, to)),
