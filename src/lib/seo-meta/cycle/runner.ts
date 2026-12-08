@@ -35,6 +35,16 @@ import { checkHardFactsPreserved, listHardFacts } from './hard-fact-check'
 import { checkTitleOnTopic, GATE_REASON, resolveGscSiteUrl, runGateForCandidate } from './gate'
 import { fromGscPages, mergeCandidates, type RawGscPage } from './candidates'
 import { classifyMetaChangeOutcome } from './outcome-classifier'
+import {
+  buildRewriteFeedback,
+  DEFAULT_MAX_FACT_REWRITES,
+  describeAttempts,
+  HARD_MAX_FACT_REWRITES,
+  isFactBlock,
+  summariseRewrites,
+  type MetaCycleDraftAttempt,
+  type RewriteSummary,
+} from './fact-rewrite'
 import { fetchTargetRank, type FetchTargetRankFn } from './rank-check'
 import type { MetaGenerationInput } from './ai-meta'
 import type {
@@ -351,12 +361,24 @@ export interface MetaCycleProposal {
   /** Target-keyword rank recorded just before the change was applied (rank verification baseline). */
   baselineRankStatus?: string
   baselineRankGroup?: number | null
+  /**
+   * 2026-12-08: every draft this page went through, in order, and which check stopped each one.
+   * newTitle/newDesc above are always the LAST reviewed draft. Absent on proposals that never
+   * reached a draft (preview of the current text failed).
+   */
+  attempts?: MetaCycleDraftAttempt[]
+  /** The first draft was blocked by a fact check and a rewrite was generated. */
+  rewriteAttempted?: boolean
+  /** A rewrite passed every check (in a real run it then went on to be applied — see `applied`). */
+  passedAfterRewrite?: boolean
 }
 
 export interface Step4Result {
   proposals: MetaCycleProposal[]
   applied: Array<{ slug: string; prUrl?: string }>
   routedManual: number
+  /** "How many pages did the rewrite rescue this week" — optional only so receipts written before 2026-12-08 still type-check. */
+  rewrite?: RewriteSummary
 }
 
 const AI_META_MAX_TITLE = 60
@@ -415,6 +437,132 @@ function previewFailedProposal(
   }
 }
 
+interface DraftContext {
+  adapter: ApplyAdapter
+  config: MetaCycleClientConfig
+  weekKey: string
+  candidate: MetaCycleCandidate
+  slug: string
+  evidence: MetaCycleGateEvidence
+}
+
+interface DraftReview {
+  attempt: MetaCycleDraftAttempt
+  oldTitle: string
+  oldDesc: string
+  /** Set when the adapter's preview refused the slug (not a thrown error). */
+  previewSkipReason?: string
+}
+
+/**
+ * THE one path every draft takes — the first draft and every rewrite alike
+ * (PM 2026-12-08: a rewrite must face exactly the same checks, nothing is
+ * relaxed for a second try). Order unchanged from before the rewrite step
+ * existed:
+ *   1. preview — read the old text; never write first and check after (PM 2026-09-20).
+ *   2. on-topic check (2026-09-28 incident) — neither fact check verifies the copy is
+ *      even about this page. Zero cost.
+ *   3. hard, non-AI fact rule (2026-09-23 incident) — a hard block on its own; if it
+ *      fails the AI judge is never called.
+ *   4. AI judge (Jev) — the primary defence against semantic reversals the regex
+ *      can't see. Fail-closed.
+ */
+async function reviewDraft(
+  ctx: DraftContext,
+  draft: { title: string; desc: string },
+  attemptNo: number,
+  kind: MetaCycleDraftAttempt['kind'],
+): Promise<DraftReview> {
+  const title = draft.title.slice(0, AI_META_MAX_TITLE)
+  const desc = draft.desc.slice(0, AI_META_MAX_DESC)
+  const blocked = (blockedBy: MetaCycleDraftAttempt['blockedBy'], reason: string, old = { title: '', desc: '' }, facts: { droppedFacts: string[]; addedFacts: string[] } = { droppedFacts: [], addedFacts: [] }): DraftReview => ({
+    attempt: { attempt: attemptNo, kind, title, desc, passed: false, blockedBy, reason, ...facts },
+    oldTitle: old.title, oldDesc: old.desc,
+  })
+  if (!desc) return blocked('generation_failed', 'the generator returned no description')
+
+  let preview: ApplyAdapterResult
+  try {
+    preview = await ctx.adapter.apply({ candidate: ctx.candidate, newTitle: title, newDesc: desc, weekKey: ctx.weekKey, dryRun: true, evidence: ctx.evidence })
+  } catch (err) {
+    return blocked('preview_failed', err instanceof Error ? err.message : String(err))
+  }
+  if (preview.skipReason && preview.skipReason !== 'dry_run') {
+    return { ...blocked('preview_failed', preview.skipReason), previewSkipReason: preview.skipReason }
+  }
+  const old = { title: preview.oldTitle, desc: preview.oldDesc }
+
+  const topicCheck = checkTitleOnTopic(ctx.slug, title, desc)
+  if (!topicCheck.onTopic) return blocked('off_topic', topicCheck.reason, old)
+
+  const hardCheck = checkHardFactsPreserved(old.title, old.desc, title, desc, { ignoreTerms: ctx.config.brandTerms ?? [] })
+  if (!hardCheck.consistent) {
+    return blocked('hard_fact_rule', hardCheck.reason, old, { droppedFacts: hardCheck.droppedFacts, addedFacts: hardCheck.addedFacts })
+  }
+
+  const judge = await checkFactPreservation(old.title, old.desc, title, desc)
+  if (!judge.consistent) return blocked('ai_fact_judge', judge.reason, old)
+
+  return {
+    attempt: { attempt: attemptNo, kind, title, desc, passed: true, blockedBy: null, reason: judge.reason, droppedFacts: [], addedFacts: [] },
+    oldTitle: old.title, oldDesc: old.desc,
+  }
+}
+
+/**
+ * 2026-12-08: a draft blocked by a FACT check (hard rule or AI judge) used to
+ * be discarded. It now gets `maxFactRewrites` (default 1) rewrites, each told
+ * exactly why the previous draft was blocked, each sent back through
+ * reviewDraft. `final` is the last draft that was actually reviewed.
+ *
+ * Two things this must never become:
+ *   · judge shopping — a rewrite identical to an already-blocked draft is NOT
+ *     re-judged (the AI judge is a model; asking again about the same text
+ *     until it says yes would be a way around it);
+ *   · a loop — bounded by the config value, itself capped at HARD_MAX_FACT_REWRITES.
+ */
+async function rewriteWhileFactBlocked(
+  ctx: DraftContext,
+  generateMeta: GenerateMetaFn,
+  baseInput: MetaGenerationInput,
+  oldTitle: string,
+  oldDesc: string,
+  first: DraftReview,
+): Promise<{ attempts: MetaCycleDraftAttempt[]; final: DraftReview }> {
+  const maxRewrites = Math.min(ctx.config.maxFactRewrites ?? DEFAULT_MAX_FACT_REWRITES, HARD_MAX_FACT_REWRITES)
+  const factsToKeep = listHardFacts(oldTitle, oldDesc, { ignoreTerms: ctx.config.brandTerms ?? [] })
+  const attempts = [first.attempt]
+  let final = first
+
+  for (let n = 1; n <= maxRewrites && isFactBlock(final.attempt); n++) {
+    const rejected = final.attempt
+    const stub = { attempt: n + 1, kind: 'rewrite' as const, passed: false, droppedFacts: [], addedFacts: [] }
+    let draft: { title: string; desc: string }
+    try {
+      draft = await generateMeta({
+        ...baseInput, currentTitle: oldTitle, currentDesc: oldDesc, factsToKeep,
+        retryFeedback: buildRewriteFeedback(rejected, oldTitle, oldDesc),
+        rejectedTitle: rejected.title, rejectedDesc: rejected.desc,
+      })
+    } catch (err) {
+      attempts.push({ ...stub, title: '', desc: '', blockedBy: 'generation_failed', reason: err instanceof Error ? err.message : String(err) })
+      break
+    }
+    const title = draft.title.slice(0, AI_META_MAX_TITLE)
+    const desc = draft.desc.slice(0, AI_META_MAX_DESC)
+    if (attempts.some((a) => a.title === title && a.desc === desc)) {
+      attempts.push({ ...stub, title, desc, blockedBy: 'unchanged_rewrite', reason: 'the rewrite is word-for-word a draft that was already blocked — not re-judged' })
+      break
+    }
+    const review = await reviewDraft(ctx, { title, desc }, n + 1, 'rewrite')
+    attempts.push(review.attempt)
+    // An empty rewrite or a failed preview has no reviewed text of its own: the last reviewed draft stands.
+    if (review.attempt.blockedBy === 'generation_failed' || review.attempt.blockedBy === 'preview_failed') break
+    final = review
+  }
+  return { attempts, final }
+}
+
 /** One candidate's worth of step-4 work — kept separate from runStep4Applied for the 50-line budget. */
 async function applyOnePrescription(
   supabase: SupabaseClient,
@@ -445,7 +593,7 @@ async function applyOnePrescription(
     return { proposal: previewFailedProposal(candidate, evidence, '', '', current.skipReason), manualAction: null }
   }
 
-  const meta = await generateWithFactRetry(generateMeta, {
+  const baseInput: MetaGenerationInput = {
     keyword: evidence.keyword,
     pageUrl: candidate.pageUrl,
     searchVolume: evidence.searchVolume,
@@ -454,70 +602,52 @@ async function applyOnePrescription(
     ctr: candidate.ctr,
     brandVoice: config.brandVoice,
     competitorTitles: evidence.competitorTitles,
-  }, current.oldTitle, current.oldDesc, config.brandTerms ?? [])
-  const newTitle = meta.title.slice(0, AI_META_MAX_TITLE)
-  const newDesc = meta.desc.slice(0, AI_META_MAX_DESC)
+  }
+  const ctx: DraftContext = { adapter, config, weekKey, candidate, slug: candidate.slug, evidence }
+  const firstDraft = await generateWithFactRetry(generateMeta, baseInput, current.oldTitle, current.oldDesc, config.brandTerms ?? [])
+  const first = await reviewDraft(ctx, firstDraft, 1, 'first_draft')
 
-  if (!newDesc) {
+  // Failures that are not about facts keep their pre-2026-12-08 handling and never earn a rewrite.
+  if (first.attempt.blockedBy === 'generation_failed') {
     return {
       proposal: null,
       manualAction: buildManualAction(`meta_cycle:${weekKey}:${candidate.slug}`, evidenceMeta, `AI 生成 /${candidate.slug} 的新标题/描述失败。`, `需要人工补一个（关键词：${evidence.keyword}）`, undefined),
     }
   }
-
-  // Preview (dryRun:true) again with the generated copy — need old content
-  // BEFORE deciding whether the fact-check even allows writing anything (PM:
-  // "写之前...生成后再做一次核对...矛盾→跳过", never write first and check after).
-  let preview: ApplyAdapterResult
-  try {
-    preview = await adapter.apply({ candidate, newTitle, newDesc, weekKey, dryRun: true, evidence })
-  } catch (err) {
-    return { proposal: null, manualAction: buildManualAction(`meta_cycle:${weekKey}:${candidate.slug}`, evidenceMeta, `预览 /${candidate.slug} 的改动失败（${err instanceof Error ? err.message : String(err)}）。`, '需要人工处理', undefined) }
-  }
-  if (preview.skipReason && preview.skipReason !== 'dry_run') {
-    // slug not found in the repo's data files etc — record it, don't silently drop (PM finding #6).
-    return { proposal: previewFailedProposal(candidate, evidence, newTitle, newDesc, preview.skipReason), manualAction: null }
-  }
-
-  // 2026-09-28 incident follow-up: checked BEFORE the hard fact-check —
-  // neither that check nor the AI judge verify the new copy is even about
-  // the same page (chongqing-night-city-lights got a title about "The
-  // Forbidden City", which drops/adds no price/date/place-name the hard
-  // check watches for). Zero cost, no network call.
-  const topicCheck = checkTitleOnTopic(candidate.slug, newTitle, newDesc)
-  if (!topicCheck.onTopic) {
-    return {
-      proposal: { slug: candidate.slug, pageUrl: candidate.pageUrl, keyword: evidence.keyword, searchVolume: evidence.searchVolume, keywordDifficulty: evidence.keywordDifficulty, snapshotDate: evidence.snapshotDate, keywordDataSource: evidence.keywordDataSource, keywordDataLocation: evidence.keywordDataLocation, keywordDataNote: evidence.keywordDataNote, competitorTitles: evidence.competitorTitles, ctsRankingUrl: evidence.ctsRankingUrl, chosenReason: evidence.chosenReason, oldTitle: preview.oldTitle, oldDesc: preview.oldDesc, newTitle, newDesc, factCheckConsistent: false, factCheckReason: topicCheck.reason, applied: false, skipReason: 'generated_title_off_topic' },
-      manualAction: buildManualAction(`meta_cycle:${weekKey}:${candidate.slug}`, evidenceMeta, `/${candidate.slug} 的新标题/描述跟本页主题不沾边：${topicCheck.reason}`, '需要人工重写', undefined),
+  if (first.attempt.blockedBy === 'preview_failed') {
+    if (first.previewSkipReason) {
+      // slug not found in the repo's data files etc — record it, don't silently drop (PM finding #6).
+      return { proposal: previewFailedProposal(candidate, evidence, first.attempt.title, first.attempt.desc, first.previewSkipReason), manualAction: null }
     }
+    return { proposal: null, manualAction: buildManualAction(`meta_cycle:${weekKey}:${candidate.slug}`, evidenceMeta, `预览 /${candidate.slug} 的改动失败（${first.attempt.reason}）。`, '需要人工处理', undefined) }
   }
 
-  // PM 2026-09-23 incident follow-up: the hard, non-AI rule runs FIRST and
-  // is a hard block on its own — if it fails, the AI judge (Jev) is never
-  // even called, both to save the call and because a dropped price/date/
-  // place-name is unambiguous, unlike "does this contradict" which needs
-  // judgment. Only a candidate that clears the hard rule reaches the AI
-  // judge, which still runs so it stays what it was — the primary defence
-  // against semantic reversals (visa-free -> visa-required) the regex can't
-  // see. Both are fail-closed; the caller doesn't need to know which one
-  // blocked.
-  const hardCheck = checkHardFactsPreserved(preview.oldTitle, preview.oldDesc, newTitle, newDesc, { ignoreTerms: config.brandTerms ?? [] })
-  const factCheck = hardCheck.consistent
-    ? await checkFactPreservation(preview.oldTitle, preview.oldDesc, newTitle, newDesc)
-    : { consistent: false, reason: hardCheck.reason }
+  const { attempts, final } = await rewriteWhileFactBlocked(ctx, generateMeta, baseInput, current.oldTitle, current.oldDesc, first)
+  const rewriteAttempted = attempts.length > 1
+  const lastAttempt = attempts[attempts.length - 1]
   const base: MetaCycleProposal = {
     slug: candidate.slug, pageUrl: candidate.pageUrl, keyword: evidence.keyword,
     searchVolume: evidence.searchVolume, keywordDifficulty: evidence.keywordDifficulty, snapshotDate: evidence.snapshotDate,
     keywordDataSource: evidence.keywordDataSource, keywordDataLocation: evidence.keywordDataLocation, keywordDataNote: evidence.keywordDataNote,
     competitorTitles: evidence.competitorTitles, ctsRankingUrl: evidence.ctsRankingUrl, chosenReason: evidence.chosenReason,
-    oldTitle: preview.oldTitle, oldDesc: preview.oldDesc, newTitle, newDesc,
-    factCheckConsistent: factCheck.consistent, factCheckReason: factCheck.reason, applied: false,
+    oldTitle: final.oldTitle, oldDesc: final.oldDesc, newTitle: final.attempt.title, newDesc: final.attempt.desc,
+    factCheckConsistent: lastAttempt.passed, factCheckReason: rewriteAttempted ? describeAttempts(attempts) : final.attempt.reason, applied: false,
+    attempts, rewriteAttempted, passedAfterRewrite: rewriteAttempted && lastAttempt.passed,
   }
+  const newTitle = final.attempt.title
+  const newDesc = final.attempt.desc
 
-  if (!factCheck.consistent) {
+  if (!lastAttempt.passed) {
+    // 2026-09-28 incident follow-up: an off-topic draft is reported as such, not as a fact problem.
+    const offTopic = final.attempt.blockedBy === 'off_topic'
+    const what = rewriteAttempted
+      ? `/${candidate.slug} 的新文案没有通过核对，自动重写 ${attempts.length - 1} 次后仍没通过（${describeAttempts(attempts)}）。`
+      : offTopic
+        ? `/${candidate.slug} 的新标题/描述跟本页主题不沾边：${final.attempt.reason}`
+        : `/${candidate.slug} 的新文案跟原文事实有出入，没有通过：${final.attempt.reason}`
     return {
-      proposal: { ...base, skipReason: 'fact_contradiction_detected' },
-      manualAction: buildManualAction(`meta_cycle:${weekKey}:${candidate.slug}`, evidenceMeta, `/${candidate.slug} 的新文案跟原文事实有出入，没有通过：${factCheck.reason}`, '需要人工重写', undefined),
+      proposal: { ...base, skipReason: offTopic ? 'generated_title_off_topic' : 'fact_contradiction_detected' },
+      manualAction: buildManualAction(`meta_cycle:${weekKey}:${candidate.slug}`, evidenceMeta, what, '需要人工重写', undefined),
     }
   }
 
@@ -606,6 +736,7 @@ export async function runStep4Applied(
     }).catch(() => undefined)
   }
 
+  result.rewrite = summariseRewrites(result.proposals)
   return result
 }
 
@@ -616,6 +747,8 @@ export interface DryRunResult {
   candidateCount: number
   gateFailures: MetaCycleGateFailure[]
   proposals: MetaCycleProposal[]
+  /** How many blocked first drafts got a rewrite, and how many of those then passed every check. */
+  rewrite: RewriteSummary
 }
 
 /**
@@ -639,7 +772,7 @@ export async function runDryRunCycle(
   const { passed, failures } = await runStep3Gate(supabase, adapter, config, candidates)
   const step4 = await runStep4Applied(supabase, adapter, config, weekKey, passed, generateMeta, true)
 
-  return { checkDue, candidateCount: candidates.length, gateFailures: failures, proposals: step4.proposals }
+  return { checkDue, candidateCount: candidates.length, gateFailures: failures, proposals: step4.proposals, rewrite: step4.rewrite ?? summariseRewrites(step4.proposals) }
 }
 
 export { GATE_REASON }
