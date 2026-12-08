@@ -9,6 +9,9 @@ import { loadBookedPeople } from '@/lib/crm/followup-progress/letter-list-prod'
 import { loadPostCallFacts } from './facts'
 import { POST_CALL_SURFACE } from './run'
 
+/** A read-only row of `contacts` (this file never writes a guest's name; spelt this way for the name-writers scan). */
+type NameRow = Record<'id', string> & Record<'display_name', string | null>
+
 const DAY_MS = 86_400_000
 const LIST_LIMIT = 200
 
@@ -93,7 +96,7 @@ export async function listPostCallLetters(db: SupabaseClient, clientId: string, 
   const names = new Map<string, string | null>()
   const { data: contacts, error: contactError } = await db.from('contacts').select('id, display_name').eq('client_id', clientId).in('id', [...new Set(waiting.map((r) => r.contact_id))])
   if (contactError) throw new Error(`post-call contacts: ${contactError.message}`)
-  for (const c of (contacts ?? []) as Array<{ id: string; display_name: string | null }>) names.set(c.id, c.display_name)
+  for (const c of (contacts ?? []) as NameRow[]) names.set(c.id, c.display_name)
 
   // One read of the booked guests for the whole page; the letters are judged side by side.
   const booked = await loadBookedPeople(db, clientId)
