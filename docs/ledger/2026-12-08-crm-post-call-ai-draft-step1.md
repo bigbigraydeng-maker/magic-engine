@@ -2,6 +2,8 @@
 id: 2026-12-08-crm-post-call-ai-draft-step1
 title: 电话聊上了并答应了下一步，AI 自动把那封信写好放进「电话后要发的信」，员工看过放行
 status: done
+done_on: 2026-12-08
+done_ref: pr:4129
 owner: agent
 decided_on: 2026-12-08
 source: doc:docs/specs/2026-12-08-crm-post-call-auto-draft.md
