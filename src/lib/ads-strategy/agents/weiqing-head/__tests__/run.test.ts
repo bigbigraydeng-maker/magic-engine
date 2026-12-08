@@ -5,7 +5,11 @@ import { describe, expect, it, vi } from 'vitest'
 import type { CronRunFinishOpts } from '@/lib/cron/run-logger'
 import { runHeadRound, type HeadDeps } from '../run'
 import type { ModelCaller } from '../rank'
-import { CLIENT, diag, facts, patrol } from './fixtures'
+import type { ActSubmitRequest, HeadActDeps } from '../act'
+import type { LiveAdset, LiveView, RecentAct } from '../act-plan'
+import { FOOTER } from '../message'
+import { healthHref } from '../act-message'
+import { CLIENT, diag, facts, frame, ok, patrol } from './fixtures'
 
 const NOW = new Date('2026-12-14T18:40:00Z') // 新西兰 12-15 07:40
 const passThrough = { run: <T,>(_id: string, fn: () => Promise<T>) => fn() }
@@ -36,7 +40,7 @@ describe('主脑一轮', () => {
     const ids: string[] = []
     const d = deps()
     const r = await runHeadRound({ run: <T,>(id: string, fn: () => Promise<T>) => { ids.push(id); return fn() } }, d, 'run-1', cron)
-    expect(ids).toEqual(['log-start', 'decide', 'deliver', 'log-finish'])
+    expect(ids).toEqual(['log-start', 'decide', 'plan-act', 'deliver', 'log-finish'])
     expect(d.sent).toHaveLength(1)
     expect(d.sent[0]).toContain('【今天建议做的 1 件事】（AI 排的先后）')
     const c = r.clients[0]
@@ -106,5 +110,125 @@ describe('主脑一轮', () => {
     const d = deps({ send: vi.fn(async () => { throw new Error('boom') }) })
     const r = await runHeadRound(passThrough, d, 'run-1', cron)
     expect(r.clients[0].delivery).toBe('send_failed')
+  })
+})
+
+describe('在客户框里动手（PM 2026-12-08「开工」）', () => {
+  const FRESH = '2026-12-14T12:30:00.000Z'
+  const adset = (id: string, over: Partial<LiveAdset> = {}): LiveAdset =>
+    ({ id, adAccountId: 'act_test', status: 'ACTIVE', budgetLevel: 'abo', dailyBudgetMinor: 6000, capturedAt: FRESH, ...over })
+  const liveOf = (adsets: LiveAdset[], recentActs: RecentAct[] = []): LiveView => ({ ok: true, adsets, recentActs })
+
+  function actDeps(over: Partial<HeadActDeps> = {}): HeadActDeps & { submitted: ActSubmitRequest[] } {
+    const submitted: ActSubmitRequest[] = []
+    return {
+      submitted,
+      loadLive: vi.fn(async () => liveOf([adset('a'), adset('b')])),
+      submit: vi.fn(async (req: ActSubmitRequest) => { submitted.push(req); return { status: 'done' as const, runId: 'run0000a-kernel', reason: null } }),
+      ...over,
+    }
+  }
+
+  const openFrame = (problems = [diag('D3', 'a')]) =>
+    vi.fn(async () => facts({ frame: ok(frame({ aiActsInside: true })), patrol: patrol({ problems }) }))
+
+  it('框开了 + 花钱没结果的组还在投 → 交给内核停掉；早报写清做了什么、怎么撤；回执照实写「碰了」', async () => {
+    const ids: string[] = []
+    const act = actDeps()
+    const d = deps({ loadFacts: openFrame(), act })
+    const r = await runHeadRound({ run: <T,>(id: string, fn: () => Promise<T>) => { ids.push(id); return fn() } }, d, 'run-1', cron)
+    expect(ids).toEqual(['log-start', 'decide', 'plan-act', `act-${CLIENT}-1`, 'deliver', 'log-finish'])
+    expect(act.submitted).toHaveLength(1)
+    expect(act.submitted[0]).toMatchObject({ clientId: CLIENT, goalId: 'g1', kind: 'pause', cycleDate: '2026-12-15', adAccountId: 'act_test', adsetId: 'a', beforeCents: 6000, afterCents: 0 })
+    expect(act.submitted[0].triggeredByRef).toMatch(/^ads-weiqing-head:[0-9a-f-]{36}:D3:a$/)
+    expect(d.sent[0]).toContain('【AI 在框里自己做了】\n1. 停了「组 a」（原来每天 NZ$60）——D3 的结论（近 7 天花费 420）（记录 run0000a）')
+    expect(d.sent[0]).toContain(`想改回：打开 ${healthHref(CLIENT)}，在「自动处理记录」里找到组名和时间对得上的那条，点「申请撤回」再点「批准撤回」`)
+    expect(d.sent[0]).not.toContain('回复「撤')
+    expect(d.sent[0]).not.toContain(FOOTER)
+    const c = r.clients[0]
+    expect(c.execution).toBe('acted_inside_frame')
+    expect(c.act).toMatchObject({ mode: 'acted', blocked: null, outcomes: [{ status: 'done', runId: 'run0000a-kernel', adsetId: 'a' }] })
+    expect(r.by_design).toEqual({ proposal_only: false, no_kernel_actions: false, no_ad_platform_calls: false, no_customer_messages: true })
+  })
+
+  it('演练 → 照样挑，一件都不交给内核，早报写「本来会自己做」，回执仍是「没碰」', async () => {
+    const act = actDeps()
+    const d = deps({ loadFacts: openFrame(), act })
+    const r = await runHeadRound(passThrough, d, 'run-1', { trigger: 'manual', dryRun: true })
+    expect(act.submit).not.toHaveBeenCalled()
+    expect(d.send).not.toHaveBeenCalled()
+    expect(r.clients[0].message).toContain('【演练：本来会自己做】\n1. 停「组 a」（原来每天 NZ$60）')
+    expect(r.clients[0].message).toContain(FOOTER)
+    expect(r.clients[0].act?.mode).toBe('dry_run')
+    expect(r.clients[0].execution).toBe('proposal_only_not_executed')
+    expect(r.by_design).toEqual({ proposal_only: true, no_kernel_actions: true, no_ad_platform_calls: true, no_customer_messages: true })
+  })
+
+  it('🔴 框没开「AI 自己做」→ 一件不交，早报写明只是提议', async () => {
+    const act = actDeps()
+    const d = deps({ loadFacts: vi.fn(async () => facts({ frame: ok(frame({ aiActsInside: false })), patrol: patrol({ problems: [diag('D3', 'a')] }) })), act })
+    const r = await runHeadRound(passThrough, d, 'run-1', cron)
+    expect(act.submit).not.toHaveBeenCalled()
+    expect(d.sent[0]).toContain('（框还没开「框里的事 AI 自己做」，下面只是提议）')
+    expect(d.sent[0]).toContain(FOOTER)
+    expect(r.by_design.no_kernel_actions).toBe(true)
+  })
+
+  it('🔴 内核没放行 → 照实写内核给的原因，不说「已经做了」', async () => {
+    const act = actDeps({ submit: vi.fn(async () => ({ status: 'not_done' as const, runId: 'r-denied', reason: '超出客户框信封' })) })
+    const d = deps({ loadFacts: openFrame(), act })
+    const r = await runHeadRound(passThrough, d, 'run-1', cron)
+    expect(d.sent[0]).toContain('· 想停「组 a」，系统没让做：超出客户框信封')
+    expect(d.sent[0]).not.toContain('【AI 在框里自己做了】')
+    expect(d.sent[0]).toContain(FOOTER)
+    expect(r.clients[0].execution).toBe('proposal_only_not_executed')
+  })
+
+  it('🔴 交的时候抛错 → 记成出错，早报照样发出去；不说「没动任何广告」，回执记「说不准」', async () => {
+    const act = actDeps({ submit: vi.fn(async () => { throw new Error('kernel down') }) })
+    const d = deps({ loadFacts: openFrame(), act })
+    const r = await runHeadRound(passThrough, d, 'run-1', cron)
+    expect(r.clients[0].delivery).toBe('sent')
+    expect(r.clients[0].act?.outcomes[0]).toMatchObject({ status: 'error', reason: 'kernel down' })
+    expect(d.sent[0]).toContain('想停「组 a」，交的时候出错，结果没核实：kernel down（以健康页记录为准）')
+    expect(d.sent[0]).not.toContain('没动任何广告')
+    expect(d.sent[0]).toContain(`以 ${healthHref(CLIENT)} 「自动处理记录」为准`)
+    expect(r.clients[0].execution).toBe('submitted_result_unknown')
+    expect(r.by_design).toMatchObject({ proposal_only: false, no_kernel_actions: false })
+  })
+
+  it('🔴 交了还在跑 → 写「以健康页为准」，不承诺明天早报再报，不说「没动任何广告」', async () => {
+    const act = actDeps({ submit: vi.fn(async () => ({ status: 'in_progress' as const, runId: 'run0000b-kernel', reason: null })) })
+    const d = deps({ loadFacts: openFrame(), act })
+    const r = await runHeadRound(passThrough, d, 'run-1', cron)
+    expect(d.sent[0]).toContain('想停「组 a」，已交给系统、还没出结果（记录 run0000b），以健康页「自动处理记录」为准')
+    expect(d.sent[0]).not.toContain('明天早报')
+    expect(d.sent[0]).not.toContain('没动任何广告')
+    expect(r.clients[0].execution).toBe('submitted_result_unknown')
+  })
+
+  it('🔴 今天早些时候那一轮已经停过一个组 → 这一轮不再交', async () => {
+    const recent: RecentAct[] = [{ adsetId: 'b', kind: 'pause', status: 'succeeded', cycleDate: '2026-12-15', createdAt: '2026-12-14T18:00:00.000Z' }]
+    const act = actDeps({ loadLive: vi.fn(async () => liveOf([adset('a'), adset('b'), adset('c')], recent)) })
+    const d = deps({ loadFacts: openFrame(), act })
+    await runHeadRound(passThrough, d, 'run-1', cron)
+    expect(act.submit).not.toHaveBeenCalled()
+    expect(d.sent[0]).toContain('「组 a」：今天已经停了一个组，一天最多停一个')
+  })
+
+  it('🔴 读不到广告组现状 → 一件不交，早报写明原因', async () => {
+    const act = actDeps({ loadLive: vi.fn(async () => { throw new Error('snapshot query failed') }) })
+    const d = deps({ loadFacts: openFrame(), act })
+    await runHeadRound(passThrough, d, 'run-1', cron)
+    expect(act.submit).not.toHaveBeenCalled()
+    expect(d.sent[0]).toContain('读不到广告组现在的设置（snapshot query failed），AI 不自己动手')
+  })
+
+  it('🔴 只剩这一个组在投 → 不停（框里不许把广告全关了）', async () => {
+    const act = actDeps({ loadLive: vi.fn(async () => liveOf([adset('a')])) })
+    const d = deps({ loadFacts: openFrame(), act })
+    await runHeadRound(passThrough, d, 'run-1', cron)
+    expect(act.submit).not.toHaveBeenCalled()
+    expect(d.sent[0]).toContain('「组 a」：这是最后一个在投的组')
   })
 })
