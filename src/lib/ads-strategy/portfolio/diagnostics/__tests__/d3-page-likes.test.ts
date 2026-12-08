@@ -79,7 +79,7 @@ describe('D3 · 涨粉组按涨粉判', () => {
 
   it('有一天动作数据读不到 → 判不了，不拿 0 顶', () => {
     const [d] = run('PAGE_LIKES', (i) => (i === 2 ? null : []))
-    expect(d).toMatchObject({ code: 'D3', status: 'not_comparable', notComparableReason: 'primary_result_unknown' })
+    expect(d).toMatchObject({ code: 'D3', status: 'not_comparable', notComparableReason: 'missing_data' })
     expect(d.autoPauseEligible).toBeUndefined()
   })
 
@@ -87,5 +87,51 @@ describe('D3 · 涨粉组按涨粉判', () => {
     const [d] = run('LEAD_GENERATION', () => [], 'retargeting')
     expect(d.status).toBe('hit')
     expect(d.autoPauseEligible).toBeUndefined()
+  })
+})
+
+interface SetSpec { id: string; goal: string; actions: Actions }
+
+/** 同一个系列里几个组，4 天每组每天花 $30；留资组都标成「再营销」（在 D3 管的范围里）。 */
+function runMany(sets: SetSpec[], target: number | null) {
+  const days = ['2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12']
+  const account: AccountInput = {
+    adAccountId: 'act_1', shared: false, timezone: 'Pacific/Auckland', currency: 'NZD',
+    snapshots: sets.map(x => snap({ ...adset(x.goal), id: x.id, name: x.id })),
+    daily: sets.flatMap(x => days.map(d => ({ ...dayRow(30, x.actions, d), entity_id: x.id }))),
+    hourly: {}, hourlyError: null, latestCaptures: [], lastInsightDate: DATE,
+  }
+  const ctx = buildAccountContext(account, DATE)
+  for (const x of sets) {
+    if (x.goal === 'PAGE_LIKES') continue
+    const prev = ctx.roles.get(x.id)
+    ctx.roles.set(x.id, { ...prev, role: 'retargeting', confidence: 'high', reasons: [], retargetingAudienceIds: [] } as RoleVerdict)
+  }
+  const input: DiagnosisInput = {
+    clientId: 'c', date: DATE, evaluatedAt: `${DATE}T20:00:00Z`,
+    outcome: { leading: null, primary: 'lead', targetCostPerPrimary: target, minPrimaryPerUnit: 5 },
+    outcomeConfigured: true, messagingReferralAvailable: false, digestRecipients: [], accounts: [account],
+  }
+  return diagnoseSpendNoResult(ctx, input)
+}
+
+describe('D3 · 涨粉组不混进留资那几句（子牙、魏征复审 12-09）', () => {
+  const lead = (id: string): SetSpec => ({ id, goal: 'LEAD_GENERATION', actions: [] })
+  const likesGroup: SetSpec = { id: 'as_pl', goal: 'PAGE_LIKES', actions: likeRow(4) }
+
+  it('同系列两个留资组 → 标题带系列合计（对照）；系列里有涨粉组 → 不写系列合计，不把它的钱算进分母', () => {
+    expect(runMany([lead('as_a'), lead('as_b')], 40)[0].title).toContain('系列合计')
+    const hits = runMany([lead('as_a'), likesGroup], 40)
+    expect(hits.map(d => d.units[0].id)).toEqual(['as_a'])
+    expect(hits[0].title).not.toContain('系列合计')
+  })
+
+  it('没设目标单次成本：只有涨粉组 → 不报；有留资组 → 那句「判不了」只算留资组', () => {
+    expect(runMany([likesGroup], null)).toEqual([])
+    const [d] = runMany([lead('as_a'), likesGroup], null)
+    expect(d).toMatchObject({ status: 'not_comparable', notComparableReason: 'target_cost_not_configured' })
+    expect(d.units.map(u => u.id)).toEqual(['as_a'])
+    expect(d.sample[0].value).toBe(1)
+    expect(d.evidence.acquisition_spend).toBe(120)
   })
 })

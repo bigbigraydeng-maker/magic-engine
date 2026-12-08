@@ -18,11 +18,14 @@ export function isPageLikesGoal(goal: string | null | undefined): boolean {
 /**
  * 一行日数据里主页新增了几个粉。
  * actions 读不到 = null（读不到 ≠ 0，不许拿 0 顶）；读到了但里面没有 like 动作 = 0。
+ * like 那一项的数不是一个非负数（空、null、乱码）= null，同样不当 0。
  */
-export function pageLikesOf(actions: ReadonlyArray<{ action_type: string; value: string }> | null | undefined): number | null {
+export function pageLikesOf(actions: ReadonlyArray<{ action_type: string; value: string } | null> | null | undefined): number | null {
   if (!Array.isArray(actions)) return null
-  const hit = actions.find((a) => a.action_type === PAGE_LIKE_ACTION)
+  const hit = actions.find((a) => a !== null && typeof a === 'object' && a.action_type === PAGE_LIKE_ACTION)
   if (!hit) return 0
-  const n = Number(hit.value)
-  return Number.isFinite(n) ? n : null
+  const raw: unknown = hit.value
+  if (typeof raw === 'number') return Number.isFinite(raw) && raw >= 0 ? raw : null
+  if (typeof raw !== 'string' || !/^\d+(\.\d+)?$/.test(raw.trim())) return null
+  return Number(raw.trim())
 }

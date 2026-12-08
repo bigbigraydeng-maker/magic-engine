@@ -20,6 +20,7 @@ import {
   pageLikesPublishRefusal,
 } from '../page-likes'
 import { publishDraftPaused } from '@/lib/meta/ad-publisher'
+import { pageLikesOf } from '../rules/page-likes-result'
 
 function likes(over: Partial<AdDraft> = {}): AdDraft {
   return {
@@ -79,8 +80,11 @@ describe('page_likes 草稿规矩', () => {
     expect(validateDraft(likes({ placements: ['instagram'] })).map((p) => p.field)).toContain('placements')
   })
 
-  it('加进已有广告组时不再要求写版位（那个组建时已锁过）', () => {
-    expect(validateDraft(likes({ existingAdSetId: '900001', placements: undefined })).map((p) => p.field)).not.toContain('placements')
+  it('🔴 不往已有广告组里加（那个组可能是投 Instagram 的留资组）：草稿不过，建之前也拒', () => {
+    expect(validateDraft(likes({ existingAdSetId: 'adset-x', placements: undefined })).map((p) => p.field))
+      .toEqual(expect.arrayContaining(['existingAdSetId', 'placements']))
+    expect(validateDraft(likes({ existingAdSetId: 'adset-x' })).map((p) => p.field)).toContain('existingAdSetId')
+    expect(pageLikesPublishRefusal(likes({ existingAdSetId: 'adset-x' }))?.step).toBe('adset')
   })
 
   it('多个广告组不建', () => {
@@ -159,10 +163,35 @@ describe('page_likes 建成暂停（假网络，看真实请求体）', () => {
     expect(ad.get('status')).toBe('PAUSED')
   })
 
+  it('🔴 指向已有广告组：一次都不写', async () => {
+    vi.stubGlobal('fetch', mockGraph())
+    const r = await publishDraftPaused(likes({ existingAdSetId: 'adset-x' }), 'act_1', 'tok')
+    expect(r.ok).toBe(false)
+    expect(calls).toEqual([])
+  })
+
   it('版位带了 Instagram：一次都不写', async () => {
     vi.stubGlobal('fetch', mockGraph())
     const r = await publishDraftPaused(likes({ placements: ['facebook', 'instagram'] }), 'act_1', 'tok')
     expect(r.ok).toBe(false)
     expect(calls).toEqual([])
+  })
+})
+
+describe('数粉丝（pageLikesOf）：读不到不当 0', () => {
+  it('有 like → 那个数；读到了但没有 like → 0；动作整个读不到 → null', () => {
+    expect(pageLikesOf([{ action_type: 'like', value: '7' }])).toBe(7)
+    expect(pageLikesOf([{ action_type: 'post_engagement', value: '30' }])).toBe(0)
+    expect(pageLikesOf([])).toBe(0)
+    expect(pageLikesOf(null)).toBeNull()
+    expect(pageLikesOf(undefined)).toBeNull()
+  })
+
+  it('🔴 like 那一项的数是空、null、乱码 → null，不当 0；数组里夹着 null 不崩', () => {
+    expect(pageLikesOf([{ action_type: 'like', value: '' }])).toBeNull()
+    expect(pageLikesOf([{ action_type: 'like', value: null as unknown as string }])).toBeNull()
+    expect(pageLikesOf([{ action_type: 'like', value: 'abc' }])).toBeNull()
+    expect(pageLikesOf([{ action_type: 'like', value: '-3' }])).toBeNull()
+    expect(pageLikesOf([null, { action_type: 'like', value: ' 2 ' }])).toBe(2)
   })
 })

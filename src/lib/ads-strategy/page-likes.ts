@@ -3,7 +3,8 @@
  *
  * Meta 文档「Objective and Placements」表：PAGE_LIKES 只列了 `publisher_platforms: facebook`，
  * Instagram 不在里面。所以这种广告必须新建组时把版位锁成只投 Facebook；没写不会替你选。
- * 一次只建一个广告组（多组的草稿卡这次没接它）。
+ * 一次只新建一个广告组：不走多组，也不往已有的组里加（那个组的版位、优化目标不归它管，
+ * 涨粉广告塞进留资组会被当成留资组判，2026-12-09 子牙、魏征复审）。
  * 草稿卡只建暂停状态的对象；开不开投由开投卡、由 PM 本人点名。
  */
 
@@ -14,6 +15,8 @@ export const PAGE_LIKES_KIND = 'page_likes' as const
 
 /** 按钮：点了给主页点赞 / 关注。value 里写主页编号。本仓还没有接口建成的实测记录，第一次真建就是验证。 */
 export const PAGE_LIKES_CTA_TYPE = 'LIKE_PAGE'
+
+const EXISTING_ADSET_MESSAGE = '主页涨粉要新建自己的广告组，不往已有的广告组里加'
 
 const PLACEMENT_MESSAGE =
   '主页涨粉广告只能投 Facebook：placements 写 facebook（或 facebook_feed 这类 Facebook 位置）。没写不会替你选，写了 Instagram 也不建'
@@ -33,8 +36,10 @@ export function pageLikesDraftProblems(draft: AdDraft): DraftProblem[] {
   if (Array.isArray(draft.adSets)) {
     problems.push({ field: 'adSets', message: '主页涨粉这次只建一个广告组，不走多个广告组' })
   }
-  // 往已有广告组加广告不会改它的版位（那个组建的时候已经锁过），这里不再要求写版位。
-  if (!draft.existingAdSetId && !Array.isArray(draft.adSets) && !pageLikesPlacementsOk(draft.placements)) {
+  if (draft.existingAdSetId) {
+    problems.push({ field: 'existingAdSetId', message: EXISTING_ADSET_MESSAGE })
+  }
+  if (!Array.isArray(draft.adSets) && !pageLikesPlacementsOk(draft.placements)) {
     problems.push({ field: 'placements', message: PLACEMENT_MESSAGE })
   }
   return problems
@@ -53,7 +58,10 @@ export function pageLikesPublishRefusal(draft: AdDraft): { step: 'adset' | 'crea
   if (Array.isArray(draft.adSets)) {
     return { step: 'adset', error: '主页涨粉这次只建一个广告组，这次没有去建。' }
   }
-  if (!draft.existingAdSetId && !pageLikesPlacementsOk(draft.placements)) {
+  if (draft.existingAdSetId) {
+    return { step: 'adset', error: `${EXISTING_ADSET_MESSAGE}，这次没有去建。` }
+  }
+  if (!pageLikesPlacementsOk(draft.placements)) {
     return { step: 'adset', error: '主页涨粉要新建一个只投 Facebook 的广告组，版位没锁成只投 Facebook，这次没有去建。' }
   }
   if (draft.creatives.some((creative) => !creative.videoId)) {

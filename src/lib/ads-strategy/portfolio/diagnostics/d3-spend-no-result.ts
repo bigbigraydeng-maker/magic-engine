@@ -65,6 +65,8 @@ function campaignTotalTail(ctx: AccountContext, input: DiagnosisInput, adset: En
     .map(s => ({ s, rows: adsetRows(ctx, [s.entity_id]) }))
     .filter(x => sumSpend(x.rows) > 0)
   if (withSpend.length < 2) return ''
+  // 系列里有涨粉组：它的钱不换留资，按主结果加总会把它算进分母，不写（魏征复审 12-09）
+  if (withSpend.some(x => isPageLikesGoal(x.s.optimization_goal))) return ''
   // 系列里混着出另一种结果的组（WhatsApp 开聊组 + 表单组）：按主结果加总会把开聊组的钱算进分母，不写
   if (withSpend.some(x => mismatchedMetric(x.s, primary) !== null)) return ''
   let spend = 0
@@ -100,7 +102,7 @@ function pageLikesFinding(ctx: AccountContext, s: EntitySnapshotRow, rows: Daily
   const evidence = { window_start: ctx.window[0], window_end: ctx.date, spend, target_cost: threshold / D3_COST_MULTIPLE }
   if (counts.some(c => c === null)) {
     return {
-      code: 'D3', status: 'not_comparable', notComparableReason: 'primary_result_unknown',
+      code: 'D3', status: 'not_comparable', notComparableReason: 'missing_data',
       title: '花钱没涨粉这条判不了：这个涨粉组有几天的动作数据读不到',
       units: [unit], evidence,
       sample: [{ label: '读不到涨粉数的天数', value: counts.filter(c => c === null).length }],
@@ -141,15 +143,18 @@ export function diagnoseSpendNoResult(ctx: AccountContext, input: DiagnosisInput
   // 结果阶梯整个没配：D7 客户级已经报「还没设置广告结果怎么算」，这里不重复出（子牙复审）
   if (!input.outcomeConfigured || outcome.primary === null) return []
   if (target === null) {
-    const spend = round2(spending.reduce((a, x) => a + sumSpend(x.rows), 0))
+    // 没设目标单次成本：涨粉组也没有门槛可比，不判；也不把它算进「获客/再营销组」那句（子牙、魏征复审 12-09）
+    const leadSide = spending.filter(x => !isPageLikesGoal(x.s.optimization_goal))
+    if (leadSide.length === 0) return []
+    const spend = round2(leadSide.reduce((a, x) => a + sumSpend(x.rows), 0))
     return [{
       code: 'D3',
       status: 'not_comparable',
       notComparableReason: 'target_cost_not_configured',
       title: '花钱没结果这条判不了：客户还没设置目标单次成本',
-      units: spending.map(x => unitOf(ctx, 'adset', x.s.entity_id)),
+      units: leadSide.map(x => unitOf(ctx, 'adset', x.s.entity_id)),
       evidence: { window_start: ctx.window[0], window_end: ctx.date, acquisition_spend: spend, target_cost: target },
-      sample: [{ label: '近 7 天有花费的获客/再营销广告组', value: spending.length }],
+      sample: [{ label: '近 7 天有花费的获客/再营销广告组', value: leadSide.length }],
       reasons: ['不拿行业默认值代替客户目标（红线 7），去设置页「广告结果怎么算」填上后才判'],
       clientVisible: true,
     }]

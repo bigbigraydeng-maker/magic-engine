@@ -431,7 +431,17 @@ async function failedOutcome(
   return { actionId: id, status: 'failed', summary: f.summary, findings: [], error: f.error }
 }
 
-/** 私信类型的「建成预期」检查；其它类型没有（`campaignStatus === undefined`），返回空。 */
+/**
+ * 要回读核「建成预期」的类型（全程暂停、目标 / 落点、广告条数、禁用词）。值 = 对不上时怎么称呼它；
+ * undefined = 用默认称呼（私信广告）。主页涨粉 12-09 加：脸书上没建过，第一次真建就要核清楚（子牙复审）。
+ */
+const CREATED_CHECK_KINDS: Partial<Record<AdDraft['kind'], string | undefined>> = {
+  messenger_conversation: undefined,
+  page_likes: '主页涨粉广告',
+}
+const wantsCreatedCheck = (kind: AdDraft['kind']): boolean => kind in CREATED_CHECK_KINDS
+
+/** 私信、主页涨粉的「建成预期」检查；其它类型没有（`campaignStatus === undefined`），返回空。 */
 function expectedFindings(
   draft: AdDraft,
   published: PublishedDraft,
@@ -442,7 +452,8 @@ function expectedFindings(
   },
   deps: CreateDraftDeps,
 ): LaunchFinding[] {
-  if (draft.kind !== 'messenger_conversation' || readback.campaignStatus === undefined) return []
+  if (!wantsCreatedCheck(draft.kind) || readback.campaignStatus === undefined) return []
+  const kindLabel = CREATED_CHECK_KINDS[draft.kind]
   const t = metaTripletFor(draft.kind)
   const ads = published.reusedAdSet
     ? readback.ads.filter((ad) => published.adIds.includes(ad.adId))
@@ -453,6 +464,7 @@ function expectedFindings(
       destinationType: t.destinationType,
       adCount: published.adIds.length,
       brandRedlines: deps.brandRedlines ?? [],
+      ...(kindLabel ? { kindLabel } : {}),
     },
     { campaignStatus: readback.campaignStatus, adSet: readback.adSet, ads },
     { campaign: !(published.reusedCampaign || published.reusedAdSet), adSet: !published.reusedAdSet },
@@ -529,7 +541,7 @@ async function gateReadback(
     return blockedUnreadable(draft, published, deps, ctx, '这次请求已经用掉太多时间，没来得及回读它的真实设置')
   }
   if (Array.isArray(draft.adSets)) return gateReadbackMulti(draft, published, deps, ctx)
-  const wantsExpected = draft.kind === 'messenger_conversation'
+  const wantsExpected = wantsCreatedCheck(draft.kind)
   const wantsCap = draft.campaignSpendCapMinor !== undefined
   const [rawAdSet, ads, campaignStatus, campaignRb] = await Promise.all([
     fetchAdSetReadback(published.adSetId, deps.accessToken),

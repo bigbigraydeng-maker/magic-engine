@@ -94,7 +94,7 @@ function costNow(c: CostPerQualified): string {
 /** 没算进去的钱和人，各说一句，免得 PM 以为全算了。 */
 function leftOut(c: CostPerQualified): string {
   const parts: string[] = []
-  if (c.otherSpend > 0) parts.push(`开聊、攒播放量、涨粉、官网点击这些广告同一段花了 ${money(c.otherSpend, c.currency)}，带来的人对不上组，没算进去`)
+  if (c.otherSpend > 0) parts.push(`开聊、攒播放量、官网点击这些广告同一段花了 ${money(c.otherSpend, c.currency)}，带来的人对不上组，没算进去`)
   if (c.unknownSpend > 0) parts.push(`另有 ${money(c.unknownSpend, c.currency)} 花在认不出种类的组上，也没算`)
   if (c.skippedQualified > 0) parts.push(`另有 ${c.skippedQualified} 个合格客人来自不收表单的组，没算进来`)
   return parts.length > 0 ? `\n  （${parts.join('；')}）` : ''
