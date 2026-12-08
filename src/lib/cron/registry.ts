@@ -522,6 +522,12 @@ const CRON_REGISTRY_ENTRIES = [
   // 🔴 schedule 不许手抄：唯一定义在 src/lib/inngest/functions/crm-dnc-reengage-sweep.ts 的 CRM_DNC_REENGAGE_CRON（去掉 TZ 前缀）。
   { service: 'inngest:cloud-crm-dnc-reengage-sweep', jobName: 'crm-dnc-reengage-sweep', schedule: '5 * * * *', logsRuns: true, scheduler: 'inngest', addedAt: '2026-11-08' },
 
+  // CRM「交给 AI 跟进」名单由系统自己发（没接通 / 没人打 / 员工留言要目录，PM 2026-12-08「自动发」）：每小时 :20，只对
+  // leads_config.auto_catalogue.mode 为 dry_run / live 的客户、只在客户当地 08:00–20:00 跑；每位客人走跟按钮同一条发目录的路，所有发信闸照跑。
+  // 每轮一行运行记录（summary 里逐客人写规则、请求号、结果）。新函数，部署后要对 /api/inngest 重新 Sync。
+  // 🔴 schedule 不许手抄：唯一定义在 src/lib/inngest/functions/crm-auto-catalogue.ts 的 CRM_AUTO_CATALOGUE_CRON（去掉 TZ 前缀）。
+  { service: 'inngest:cloud-crm-auto-catalogue', jobName: 'crm-auto-catalogue', schedule: '20 * * * *', logsRuns: true, scheduler: 'inngest', addedAt: '2026-12-08' },
+
   // 广告线六站自测：每天新西兰 07:15 拿演示旅行社走一遍六站，推一行到 ME 自己人的 Telegram；回执在本表 summary。
   // 只读写演示旅行社的假账户数据（每轮写完即删），不调广告平台、不外发客户。新函数，部署后要对 /api/inngest 重新 Sync。
   // 🔴 schedule 不许手抄：唯一定义在 src/lib/inngest/functions/ads-line-selftest.ts 的 ADS_LINE_SELFTEST_CRON（去掉 TZ 前缀）。
