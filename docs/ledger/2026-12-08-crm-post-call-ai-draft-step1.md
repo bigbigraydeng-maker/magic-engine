@@ -1,7 +1,7 @@
 ---
 id: 2026-12-08-crm-post-call-ai-draft-step1
 title: 电话聊上了并答应了下一步，AI 自动把那封信写好放进「电话后要发的信」，员工看过放行
-status: decided
+status: done
 owner: agent
 decided_on: 2026-12-08
 source: doc:docs/specs/2026-12-08-crm-post-call-auto-draft.md
@@ -12,3 +12,5 @@ PM 12-08 在 76 号窗口回「做」「先做第一步」。这是通话后跟�
 开关按客户开（clients.leads_config.post_call_draft.enabled），默认关；数据库要加两列，改动单留给 PM 亲手合。
 verify_by 按「12-11 前上线并打开开关」估的；上线晚了要顺延，顺延时改这张卡。
 没做完的另有四件：回电时间置顶、5 天没动静第二封、没接通固定信、新客人即时欢迎信。完全没人打的新客人靠邮件跟进，PM 要求每次交付都提醒。
+
+**12-08 进展**：改动单 PR 4129 已合（PM 本人 12-08 07:16 UTC 在网页上合，合并提交 8a743e2）。数据库两列先于合并上了正式库（PM 原话「上库 4129」，07:14 UTC）。CTS 开关仍是关的（正式库读回 `leads_config.post_call_draft` 为空），要等 PM 回话才开。verify_by 从开关打开那天起算 7 天，开晚了就顺延。
