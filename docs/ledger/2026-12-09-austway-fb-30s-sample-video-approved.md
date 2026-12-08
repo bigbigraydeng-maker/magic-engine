@@ -5,6 +5,7 @@ status: done
 owner: agent
 decided_on: 2026-12-09
 source: session:e0839fb7
+verify_how: 样片已交 PM 过目即算成；发布前另需客户确认两句文案并由 PM 授权发到哪个主页，不在本卡核对
 done_on: 2026-12-09
 done_ref: doc:docs/ledger/2026-12-09-austway-fb-30s-sample-video-approved.md
 ---
