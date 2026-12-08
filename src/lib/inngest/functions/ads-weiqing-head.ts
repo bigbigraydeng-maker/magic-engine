@@ -3,7 +3,10 @@
  * 读当月目标进度 + 巡察已有发现，排今天最值得做的 1–3 件事，推给 ME 自己人的 Telegram。
  * 设计：docs/specs/2026-12-05-ads-weiqing-head-v1.md。
  *
- * 🔴 只提议，不动手：不向内核提交任何动作、不调广告平台、不给客户或客人发东西、不改目标卡和任何开关。
+ * 🔴 早报本身只提议。客户框明写「框里的事 AI 自己做」时（PM 2026-12-08「开工」），主脑把排好的建议里
+ *    「花钱没结果 → 停组」「成本连续偏高 → 组预算减两成」交给内核（`submitFrameAct`，只这两种），
+ *    放不放行由内核按客户框信封定；加钱、挪钱、新素材、新受众照旧只提议。手动演练只挑不交。
+ * 🔴 不给客户或客人发东西、不改目标卡和任何开关。
  * 🔴 不发 `ads.diagnostics.completed_for_client`（那是自动暂停的叫醒铃）。
  * 决定记录写在 cron_run_logs（job_name = ads-weiqing-head）的 summary 里，没有新表。
  */
@@ -15,6 +18,9 @@ import { OPS_CHAT_IDS_ENV, readOpsChatIds } from '@/lib/ads-line-selftest/line'
 import { loadHeadFacts } from '@/lib/ads-strategy/agents/weiqing-head/facts'
 import { anthropicHeadCaller } from '@/lib/ads-strategy/agents/weiqing-head/model'
 import { HEAD_SUBJECT, runHeadRound, type HeadDeps, type HeadRequest } from '@/lib/ads-strategy/agents/weiqing-head/run'
+import { loadLiveAdsets } from '@/lib/ads-strategy/agents/weiqing-head/act-live'
+import { submitFrameAct } from '@/lib/action-submission/ads-frame-act'
+import { createKernel } from '@/lib/kernel'
 import { ADS_WEIQING_HEAD_REQUESTED, type AdsWeiqingHeadRequestedData } from '../ads-events'
 
 export const ADS_WEIQING_HEAD_FUNCTION_ID = `${CLOUD_FN_PREFIX}ads-weiqing-head`
@@ -38,6 +44,11 @@ export function createHeadDeps(): HeadDeps {
     modelCaller: anthropicHeadCaller,
     send: sendToOps,
     now: () => new Date(),
+    act: {
+      loadLive: (clientId, now) => loadLiveAdsets(supabaseAdmin, clientId, now),
+      // 内核每件现建：handler 里初始化，不在模块顶层
+      submit: (req) => submitFrameAct(createKernel(supabaseAdmin), req),
+    },
   }
 }
 
@@ -60,7 +71,8 @@ export async function handleHeadFailure(
   // 演练失败不推：PM 手机上不该出现一条「今天没出来」，那天的正式早报可能好好的
   if (!input.dryRun) {
     try {
-      await tools.notify(`${HEAD_SUBJECT}：今天没出来（早报自己出了问题）——${short}。广告没动。`)
+      // 不写「广告没动」：失败可能出在交单给内核之后，改没改到广告上要看内核的执行记录
+      await tools.notify(`${HEAD_SUBJECT}：今天没出来（早报自己出了问题）——${short}。这一轮有没有改到广告上，以客户健康页「自动处理记录」为准。`)
     } catch (err) {
       console.error('[ads-weiqing-head] failure line not delivered', err instanceof Error ? err.message : String(err))
     }
@@ -80,7 +92,7 @@ export async function handleHeadFailure(
 export const adsWeiqingHead = inngest.createFunction(
   {
     id: ADS_WEIQING_HEAD_FUNCTION_ID,
-    name: 'Ads head (Weiqing): rank today\'s 1-3 ads actions against the month goal, push to ME Telegram (proposal only)',
+    name: 'Ads head (Weiqing): rank today\'s 1-3 ads actions against the month goal, act inside the client frame (pause / cut only), push to ME Telegram',
     // 同一时间只许跑一轮：手动试跑撞上定时那轮时，后来的直接跳过，不重复推、不重复花模型的钱。
     singleton: { mode: 'skip' },
     retries: 1,

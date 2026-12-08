@@ -174,6 +174,22 @@ export function buildMessage(input: MessageInput): string {
   return `${cutAt(body, MAX_CHARS - FOOTER.length - CUT_MARK.length - 2)}\n${CUT_MARK}\n${FOOTER}`
 }
 
+/**
+ * 把「AI 在框里动手」那一段接到已经拼好的早报后面，换掉最后一行。
+ * 太长先截前面的正文：动手那段和最后一行（怎么撤）永远留着。
+ */
+export function withActSection(message: string, lines: readonly string[], footer: string): string {
+  if (lines.length === 0 && footer === FOOTER) return message
+  const noFooter = message.endsWith(`\n${FOOTER}`) ? message.slice(0, -(FOOTER.length + 1)) : message
+  // 正文早就截过一次的，先把那行「截断了」拿掉再截，免得出现两行
+  const wasCut = noFooter.endsWith(`\n${CUT_MARK}`)
+  const body = wasCut ? noFooter.slice(0, -(CUT_MARK.length + 1)) : noFooter
+  const tail = [...lines, footer].join('\n')
+  if (!wasCut && body.length + tail.length + 1 <= MAX_CHARS) return `${body}\n${tail}`
+  const room = Math.min(body.length, MAX_CHARS - tail.length - CUT_MARK.length - 2)
+  return `${cutAt(body, room)}\n${CUT_MARK}\n${tail}`
+}
+
 /** 截到 n 个字以内，不把 emoji 这类两格的字切成半个（半个字 Telegram 会拒收）。 */
 function cutAt(text: string, n: number): string {
   const code = text.charCodeAt(n - 1)

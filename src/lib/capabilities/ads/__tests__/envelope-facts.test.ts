@@ -63,6 +63,8 @@ interface Tables {
   prescriptions: Row[]
   goals: Row[]
   marketing_plans: Row[]
+  /** 客户框（client_frame.ads）那一行。默认空数组 = 没配框 → 不放行。 */
+  client_automation_policies: Row[]
 }
 
 interface Log {
@@ -179,6 +181,12 @@ function makeSb(t: Tables, log: Log): SupabaseClient {
               if (typeof f.status === 'string') rows = rows.filter(r => r.status === f.status)
               return { data: one ? (rows[0] ?? null) : rows, error: null }
             }
+            if (key === 'client_automation_policies') {
+              let rows = t.client_automation_policies
+              if (typeof f.client_id === 'string') rows = rows.filter((r) => r.client_id === f.client_id)
+              if (typeof f.action_key === 'string') rows = rows.filter((r) => r.action_key === f.action_key)
+              return { data: rows, error: null }
+            }
             if (key === 'client_meta_ad_accounts') {
               // 真过滤 client_id —— 判据要在「这个账户有没有自己的行」和
               // 「客户绑了几个账户」之间分清楚，无条件返回会把两者混在一起。
@@ -293,6 +301,7 @@ function resolve(
     }],
     goals: [{ id: 'goal-cap', client_id: CLIENT, status: 'active' }],
     marketing_plans: [approvedPlan(10_000)],
+    client_automation_policies: [],
     ...t,
   }
   const resolver = createAdsEnvelopeFactsResolver({
@@ -1039,5 +1048,115 @@ describe('🔴 ads.pause_campaign · 账户号必须是 act_ 形式（stop-loss 
       : { cycle_date: '2026-09-27', ad_account_id: digits, adset_id: ADSET, after_cents: 400 }
     const r = await resolve(tables(), log(), 'authorize', actionKey, input)
     expect('unavailable' in r).toBe(true)
+  })
+})
+
+describe('客户框放行（PM 2026-12-08「开工」）：只在框明写 AI 自己做时，暂停 / 减组预算的事实带上框放行', () => {
+  const frameRow = (mode: string, over: Row = {}): Row => ({
+    client_id: CLIENT, action_key: 'client_frame.ads', mode,
+    metadata: { currency: 'NZD', no_touch: ['x'] },
+    effective_from: '2019-01-01T00:00:00.000Z', effective_to: null, ...over,
+  })
+  const abo = () => snap({ budget_level: 'abo', daily_budget_minor: 6000 })
+
+  it('框 mode = auto_approve → 暂停一个组的事实 clientFrameAiActs = true', async () => {
+    const r = await resolve({ ad_entity_snapshots: [abo()], client_automation_policies: [frameRow('auto_approve')] }, log())
+    expect('facts' in r).toBe(true)
+    expect('facts' in r && r.facts.clientFrameAiActs).toBe(true)
+  })
+
+  it('框 mode = auto_approve → 减一个组预算的事实也带上', async () => {
+    const r = await resolve(
+      { ad_entity_snapshots: [abo()], client_automation_policies: [frameRow('auto_approve')] },
+      log(), 'authorize', 'ads.cut_unit_budget',
+      { ad_account_id: ACCOUNT, adset_id: ADSET, cycle_date: '2026-09-27', after_cents: 4800 },
+    )
+    expect('facts' in r && r.facts.clientFrameAiActs).toBe(true)
+  })
+
+  it('框只是要审批（require_approval）→ false', async () => {
+    const r = await resolve({ ad_entity_snapshots: [abo()], client_automation_policies: [frameRow('require_approval')] }, log())
+    expect('facts' in r && r.facts.clientFrameAiActs).toBe(false)
+  })
+
+  it('没配框 / 框还没生效 / 框已过期 → false', async () => {
+    for (const rows of [[], [frameRow('auto_approve', { effective_from: '2099-01-01T00:00:00.000Z' })], [frameRow('auto_approve', { effective_to: '2020-01-01T00:00:00.000Z' })]]) {
+      const r = await resolve({ ad_entity_snapshots: [abo()], client_automation_policies: rows }, log())
+      expect('facts' in r && r.facts.clientFrameAiActs).toBe(false)
+    }
+  })
+
+  it('读框报错 → false（退回严格信封，不是放行，也不让整份事实读不到）', async () => {
+    const l = log()
+    l.errors.client_automation_policies = 'boom'
+    const r = await resolve({ ad_entity_snapshots: [abo()], client_automation_policies: [frameRow('auto_approve')] }, l)
+    expect('facts' in r && r.facts.clientFrameAiActs).toBe(false)
+  })
+
+  it('别的客户的框不算', async () => {
+    const r = await resolve({ ad_entity_snapshots: [abo()], client_automation_policies: [frameRow('auto_approve', { client_id: 'other-client' })] }, log())
+    expect('facts' in r && r.facts.clientFrameAiActs).toBe(false)
+  })
+
+  it('暂停整个系列 / 减系列预算不读框（这一刀只放广告组的两种）', async () => {
+    const cbo = snap({ level: 'campaign', entity_id: '123', campaign_id: '123', budget_level: 'cbo', daily_budget_minor: 6000, currency: 'NZD' })
+    const r = await resolve(
+      { ad_entity_snapshots: [cbo], client_automation_policies: [frameRow('auto_approve')] },
+      log(), 'authorize', 'ads.pause_campaign', { ad_account_id: ACCOUNT, campaign_id: '123', cycle_date: '2026-09-27' },
+    )
+    expect('facts' in r).toBe(true)
+    if (!('facts' in r)) return
+    expect(r.facts.clientFrameAiActs).toBe(false)
+  })
+})
+
+describe('🔴 客户框停组：停完这个账户还剩几个组在投（框里不许把广告全关掉）', () => {
+  const frame = { client_id: CLIENT, action_key: 'client_frame.ads', mode: 'auto_approve', metadata: { currency: 'NZD', no_touch: ['x'] }, effective_from: '2019-01-01T00:00:00.000Z', effective_to: null }
+  const at = (minutesAgo: number) => new Date(NOW.getTime() - minutesAgo * 60_000).toISOString()
+  const adset = (id: string, over: Row = {}) => snap({ entity_id: id, budget_level: 'abo', daily_budget_minor: 6000, ...over })
+
+  it('授权时：每个组按自己最新一条算；停了的、消失了的、目标自己都不算', async () => {
+    const r = await resolve({
+      client_automation_policies: [frame],
+      ad_entity_snapshots: [
+        adset(ADSET),
+        adset('as-2'),
+        adset('as-3', { effective_status: 'PAUSED', captured_at: at(5) }),
+        adset('as-3', { captured_at: at(600) }),
+        adset('as-4', { capture_reason: 'disappeared', captured_at: at(5) }),
+        adset('as-4', { captured_at: at(600) }),
+        adset('as-5', { effective_status: 'CAMPAIGN_PAUSED' }),
+      ],
+    }, log())
+    expect('facts' in r).toBe(true)
+    if (!('facts' in r)) return
+    expect(r.facts.otherDeliveringAdsetsInAccount).toBe(1)
+  })
+
+  it('碰平台之前：只认刚抓的那一整份 kernel_pre，不拿更早几份里的组凑数', async () => {
+    const r = await resolve({
+      client_automation_policies: [frame],
+      ad_entity_snapshots: [
+        adset(ADSET, { capture_reason: 'kernel_pre', captured_at: at(1) }),
+        adset('as-3', { capture_reason: 'kernel_pre', captured_at: at(1), effective_status: 'PAUSED' }),
+        adset(ADSET, { capture_reason: 'kernel_pre', captured_at: at(300) }),
+        adset('as-2', { capture_reason: 'kernel_pre', captured_at: at(300) }),
+        adset('as-9', { capture_reason: 'daily', captured_at: at(2) }),
+      ],
+    }, log(), 'pre_provider')
+    expect('facts' in r).toBe(true)
+    if (!('facts' in r)) return
+    expect(r.facts.otherDeliveringAdsetsInAccount).toBe(0)
+  })
+
+  it('框没放开 / 不是停组 → 不算这个数（别的信封用不上）', async () => {
+    const off = await resolve({ client_automation_policies: [{ ...frame, mode: 'require_approval' }], ad_entity_snapshots: [adset(ADSET), adset('as-2')] }, log())
+    expect('facts' in off && off.facts.otherDeliveringAdsetsInAccount).toBeUndefined()
+    const cut = await resolve(
+      { client_automation_policies: [frame], ad_entity_snapshots: [adset(ADSET), adset('as-2')] },
+      log(), 'authorize', 'ads.cut_unit_budget',
+      { ad_account_id: ACCOUNT, adset_id: ADSET, cycle_date: '2026-09-27', after_cents: 4800 },
+    )
+    expect('facts' in cut && cut.facts.otherDeliveringAdsetsInAccount).toBeUndefined()
   })
 })
