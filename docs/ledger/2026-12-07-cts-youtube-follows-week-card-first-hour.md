@@ -12,4 +12,4 @@ verify_how: 看三件事。①12-11 PM 在 CTS 周卡（12-14 那周）点了「
 为什么是 12-15：PM 12-07 回「跟」，12-11 点同意后那一周最早的片 12-14 18:00 发，第二天 07:25 总管消息报结果。
 已知风险：12-14、12-18 两条片私享上传都被「标题对得上画面」拦下，不改标题重传，到点 YouTube 不跟（片子的问题，不是改动坏了）。细节见 docs/ledger/notes/2026-12-07-cts-youtube-follows-week-card-first-hour.md。
 设计说明：docs/specs/2026-12-07-youtube-follows-week-card.md。
-按 §11：频率 高 / IMPACT 高（社媒第 4 站发布）/ 收入 中 → P0。风险 A 级。
+按 §11：频率 高 / IMPACT 高（社媒第 4 站发布）/ 收入 中 → P0。风险 A 级。；搬到新版要带走什么：doc:docs/ledger/notes/2026-12-07-cts-youtube-follows-week-card-first-hour--carry-to-new-me.md

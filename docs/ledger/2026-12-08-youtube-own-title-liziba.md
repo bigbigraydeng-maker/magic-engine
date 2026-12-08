@@ -12,3 +12,4 @@ verify_how: 看四件事。①改动单合并并上线（正式环境 /api/clien
 只授权写 29154c26 这一条；12-18 魁星楼（e04ac348）画面里没有地名，这周只发 Facebook，不动。
 写入只走 ME 后台入口（会先跑同样的上传前检查，不过就不存），不直接改数据库。到点公开那一步照旧要过七项检查，这张卡不管公开。
 按 §11：频率 高 / IMPACT 高（社媒第 4 站发布）/ 收入 中 → P0。风险 A 级。接 2026-12-07-cts-youtube-follows-week-card-first-hour。
+搬到新版要带走什么：doc:docs/ledger/notes/2026-12-08-youtube-own-title-liziba--carry-to-new-me.md
