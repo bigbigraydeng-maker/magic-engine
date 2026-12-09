@@ -1,12 +1,12 @@
 ---
 id: 2026-12-10-cts-kiwi-wing-videos-takedown
 title: 撤下 CTS 主页两条带翅膀奇异鸟旧视频（上海篇 Vol.2、北京篇 Vol.1）
-status: decided
+status: done
 owner: agent
 decided_on: 2026-12-10
 source: session:ae74cb17-7e6d-4f94-b86c-51662a4ea90b
-verify_by: 2026-12-12
-verify_how: 用没登录的浏览器打开 facebook.com/reel/2444987499313778 和 facebook.com/reel/1014125511009167，两条都打不开或显示内容不可用，才算撤完。
+done_on: 2026-12-10
+done_ref: session:ae74cb17-7e6d-4f94-b86c-51662a4ea90b
 ---
 PM 12-10 在 198 号窗口亲自回了「撤」，要求用能恢复的方式撤，不删。
 
@@ -18,3 +18,5 @@ PM 12-10 在 198 号窗口亲自回了「撤」，要求用能恢复的方式撤
 - IG：CTS 账号 chinatravelservices 的 Reels 一页页翻过，没有奇异鸟视频。6-30 到 7-2 那 3 条 IG Reels 抽帧看过，是风景片，没有鸟。IG 上之所以有评论，是因为广告投到了 IG 版位，不是另外在 IG 发过帖子，所以 IG 不用归档。
 - 小红书：查不到发没发。没有任何发帖记录，网页要登录才能搜。
 - 老版 ME 没有撤帖功能。
+
+**12-10 结论**：PM 回「先挂着」，两条都不删也不撤，这件事到此为止。以后要撤只能删除。
