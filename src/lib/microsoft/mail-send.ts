@@ -56,6 +56,7 @@
 
 import { supabaseAdmin } from '@/lib/supabase'
 import { checkReplyUnsubscribe } from '@/lib/crm/reply-unsubscribe-gate'
+import { isHumanActor } from '@/lib/crm/human-actor'
 import { getValidTokenForConnection } from '@/lib/platform-oauth/token-manager'
 import { MICROSOFT_MAIL_PROVIDER } from '@/lib/microsoft/mail-oauth'
 import { CONNECTION_STATUS } from '@/lib/platform-oauth/vocabulary'
@@ -233,8 +234,19 @@ export async function callWithRetry<T>(
   return call(refreshedToken)
 }
 
+/**
+ * Who pressed send decides whether this touch counts as "a person followed up" (`isAutomatedTouch` reads the flag).
+ * A machine identity has no `@` (`system:auto-catalogue`, `ai:…`; see `human-actor.ts`). An empty sender is unknown
+ * and stays as it was: not automated.
+ */
+export function sentTouchMetadata(sentBy: string): Record<string, unknown> {
+  const actor = sentBy.trim()
+  if (actor === '' || isHumanActor(actor)) return { automated: false, logged_by: null }
+  return { automated: true, logged_by: null, logged_by_system: actor }
+}
+
 /** 补一笔「我们回过他了」的触点——跟 mail-ingest 用同一个幂等键，下次同步不会重复。 */
-export async function writeTouchpoint(clientId: string, contactId: string, messageId: string, body: string): Promise<void> {
+export async function writeTouchpoint(clientId: string, contactId: string, messageId: string, body: string, sentBy: string): Promise<void> {
   await supabaseAdmin.from('contact_touchpoints').upsert(
     {
       client_id: clientId,
@@ -244,7 +256,7 @@ export async function writeTouchpoint(clientId: string, contactId: string, messa
       occurred_at: new Date().toISOString(),
       summary: body.slice(0, 120),
       raw: body,
-      metadata: { automated: false, logged_by: null },
+      metadata: sentTouchMetadata(sentBy),
       source: 'microsoft_mail',
       source_ref: messageId,
     },
@@ -377,7 +389,7 @@ export async function sendMailReply(input: SendMailReplyInput): Promise<SendMail
 
   if (convo.contact_id) {
     try {
-      await writeTouchpoint(convo.client_id, convo.contact_id, draftId, body)
+      await writeTouchpoint(convo.client_id, convo.contact_id, draftId, body, input.sentByEmail)
     } catch (err) {
       console.error('[mail-send] 信发出去了，但补触点失败:', convo.contact_id, err)
     }

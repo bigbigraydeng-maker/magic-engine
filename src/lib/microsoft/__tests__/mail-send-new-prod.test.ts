@@ -23,6 +23,9 @@ vi.mock('@/lib/supabase', () => ({
           state.inserted.push({ table, row })
           return Promise.resolve({ error: state.insertError })
         },
+        update() {
+          return { eq: () => Promise.resolve({ error: null }) }
+        },
         select() {
           state.selected.push({ table, method: 'select', args: [] })
           const builder: Record<string, unknown> = {}
@@ -70,6 +73,7 @@ vi.mock('@/lib/microsoft/mail-send', () => ({
   writeTouchpoint: vi.fn(),
 }))
 
+import { writeTouchpoint } from '@/lib/microsoft/mail-send'
 import { createMailNewDeps, createMailNewGraph, createMailNewStore, graphGetPage, recipientLockKey } from '@/lib/microsoft/mail-send-new-prod'
 
 afterEach(() => {
@@ -354,5 +358,13 @@ describe('createMailNewDeps', () => {
   it('has no template gates unless a client is named', () => {
     expect(createMailNewDeps().gates).toBeUndefined()
     expect(createMailNewDeps('client-1').gates).toBeDefined()
+  })
+})
+
+describe('recordSent', () => {
+  // 2026-12-10: system letters were logged as staff mail because the sender never reached the touch writer.
+  it('hands the sender to the touch writer, so a system send can be marked automated', async () => {
+    await createMailNewStore().recordSent({ clientId: 'client-1', contactId: 'contact-1', conversationId: 'cv-1', messageId: 'msg-1', sentByEmail: 'system:auto-catalogue', body: 'Hello' })
+    expect(writeTouchpoint).toHaveBeenCalledWith('client-1', 'contact-1', 'msg-1', 'Hello', 'system:auto-catalogue')
   })
 })

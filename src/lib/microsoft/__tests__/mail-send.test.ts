@@ -23,7 +23,8 @@ vi.mock('@/lib/crm/reply-unsubscribe-gate', () => ({
 import { supabaseAdmin } from '@/lib/supabase'
 import { getValidTokenForConnection } from '@/lib/platform-oauth/token-manager'
 import { checkReplyUnsubscribe } from '@/lib/crm/reply-unsubscribe-gate'
-import { callWithRetry, sendMailReply, mailReplyWindow } from '../mail-send'
+import { isHumanFollowup } from '@/lib/crm/lead-followup-due'
+import { callWithRetry, sendMailReply, mailReplyWindow, writeTouchpoint } from '../mail-send'
 
 const INPUT = {
   clientId: 'c1',
@@ -472,5 +473,47 @@ describe('退订邮件（P2-2b）：只拦「客人最后一封来信之后才�
     const r = await sendMailReply(INPUT)
     expect(r).toMatchObject({ ok: false, status: 409, reason: 'no_thread' })
     expect(checkReplyUnsubscribe).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * 2026-12-10: the unattended catalogue letter (`system:auto-catalogue`) wrote its touch as `automated: false`, so 60
+ * guests read as "staff contacted" and 31 of them had never been contacted by a person. The reader is the real one.
+ */
+describe('writeTouchpoint: who sent decides whether it counts as a person following up', () => {
+  const written = async (sentBy: string) => {
+    mockDb({})
+    await writeTouchpoint('c1', 'ct1', 'msg-1', 'Here is our catalogue', sentBy)
+    const row = touchpointUpserts[0] as { channel: string; direction: 'inbound' | 'outbound'; occurred_at: string; source: string; metadata: Record<string, unknown> }
+    return { row, human: isHumanFollowup({ channel: row.channel, direction: row.direction, occurredAt: row.occurred_at, source: row.source, metadata: row.metadata }) }
+  }
+
+  it('a system actor: marked automated, names the actor, not a human follow-up', async () => {
+    const { row, human } = await written('system:auto-catalogue')
+    expect(row.source).toBe('microsoft_mail')
+    expect(row.metadata).toEqual({ automated: true, logged_by: null, logged_by_system: 'system:auto-catalogue' })
+    expect(human).toBe(false)
+  })
+
+  it('an ai: actor is a machine too', async () => {
+    expect((await written('ai:conversation-read')).human).toBe(false)
+  })
+
+  it('a staff login: unchanged, still a human follow-up', async () => {
+    const { row, human } = await written('amy@nal.co.nz')
+    expect(row.metadata).toEqual({ automated: false, logged_by: null })
+    expect(human).toBe(true)
+  })
+
+  it('an unknown (empty) sender stays as before: not marked automated', async () => {
+    expect((await written('  ')).row.metadata).toEqual({ automated: false, logged_by: null })
+  })
+
+  it('sendMailReply hands its sender on', async () => {
+    mockDb({ conversation: CONNECTED, lastInboundMessageId: 'm-in', connection: CONNECTION })
+    mockGraph({})
+    const r = await sendMailReply({ ...INPUT, sentByEmail: 'system:test-rule' })
+    expect(r.ok).toBe(true)
+    expect(touchpointUpserts[0]).toMatchObject({ metadata: { automated: true, logged_by_system: 'system:test-rule' } })
   })
 })

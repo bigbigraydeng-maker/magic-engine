@@ -220,7 +220,7 @@ export function createMailNewStore(): MailNewStore {
       await db.from('conversation_messages').insert({ conversation_id: conversationId, message_id: messageId, direction: 'outbound', sender_name: sentByEmail, body, sent_at: new Date().toISOString() })
       // 不推 last_message_at：它是同步水位线（mail-ingest getMailWatermark），发信路径不去碰。
       await db.from('conversations').update({ last_message_from: 'page' }).eq('id', conversationId)
-      await writeTouchpoint(clientId, contactId, messageId, body)
+      await writeTouchpoint(clientId, contactId, messageId, body, sentByEmail)
     },
   }
 }
