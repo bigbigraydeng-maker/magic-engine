@@ -31,11 +31,12 @@ name: PR risk gate
 # review conversation is still open. A push drops the sign-off. The Codex
 # signature was removed because those three review workflows have been
 # `disabled_manually` since 2026-10-15, so waiting on it blocked every PR
-# in the repo for ever. Schema,
-# migration, Meta token/credential, and Meta campaign/budget/bid paths never
-# arm auto-merge: they get the label needs-ray-merge and stay for Ray. The
-# former three reviewer roles are optional B-level spot checks and never
-# block a B or C merge.
+# in the repo for ever. Ray 2026-12-10: only three kinds stay for him, judged
+# from the SQL or code, not the filename — a statement that deletes table
+# data (including a rollback), a Meta credential change, or an ad budget/bid
+# write. They get needs-ray-merge and never arm auto-merge. Adding a table
+# or column does not. The former three reviewer roles are optional B-level
+# spot checks and never block a B or C merge.
 #
 # It never merges directly, never pushes, never deploys. Its only writes are the
 # rating comment and the auto-merge toggle.

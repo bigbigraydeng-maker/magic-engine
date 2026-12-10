@@ -27,11 +27,10 @@
  * An A PR arms auto-merge only when Claude Code has signed
  * off on the current head with no unresolved P0/P1, every required check
  * other than this gate is already green, and every review conversation is
- * resolved. A push changes the head and drops both sign-offs. Paths that
- * touch a database schema or migration, a Meta token or credential, or code
- * that creates or changes a Meta campaign, budget, or bid never arm
- * auto-merge: `rayHold: true` disables every level. A missing `rayHold`
- * fails closed for A only.
+ * resolved. A push changes the head and drops the sign-off. Codex is not a
+ * signer. `rayHold: true` (a data-deleting statement, a Meta credential
+ * change, or an ad budget/bid write) disables every level. A missing
+ * `rayHold` fails closed for A only.
  *
  * 🔴 **Why an unrecognised risk is treated as A, not as B.**
  *
@@ -162,7 +161,7 @@ function decideAMerge({ claudeSignoff, requiredChecksGreen, conversationsResolve
       decision: MERGE_DECISION.DISABLE_AUTO_MERGE,
       tier: TIER.BLOCKED,
       needsRayMerge: false,
-      reason: 'A 级：没能确认这批改动是否碰到库表、Meta 凭证或广告花费，不开启自动合并',
+      reason: 'A 级：没能确认这批改动是否会删数据库数据、动广告预算或出价、或动 Meta 凭证，不开启自动合并',
     }
   }
   // 🔴 **A 级的两签改成一签**（Ray 2026-10-26 拍板「只有 P0 审」的配套）。
@@ -170,7 +169,7 @@ function decideAMerge({ claudeSignoff, requiredChecksGreen, conversationsResolve
   //    被停用，那一签永远不会到 —— 于是 A 级也变成永久阻塞，连「谁都不看一眼」
   //    都不是，是「谁也合不了」。保留签字这道闸（A 级碰的是安全、鉴权、不可逆
   //    副作用），但只认那个真的还在审的身份。
-  //    注意 `rayHold`（库表 / Meta 凭证 / 广告花费）仍然一票否决，在调用方先拦。
+  //    注意 `rayHold`（删数据 / 广告预算或出价 / Meta 凭证）仍然一票否决，在调用方先拦。
   const claudeClear = claudeSignoff?.clear === true
   if (claudeClear && requiredChecksGreen === true && conversationsResolved === true) {
     return {
@@ -271,16 +270,16 @@ export function decideMerge({
       decision: MERGE_DECISION.DISABLE_AUTO_MERGE,
       tier: TIER.BLOCKED,
       needsRayMerge: true,
-      reason: '碰到库表、Meta 凭证或广告花费，留给 Ray 亲手合',
+      reason: '动广告预算或出价、动 Meta 凭证，或会删数据库数据，留给 Ray 亲手合',
     }
   }
 
-  // Rule 2. B and C may reach `enable` after Codex has reviewed this head.
-  // `clear !== true` fails closed. A missing rayHold does not affect them.
+  // Rule 2. B and C reach `enable` when checks are green. Codex is not required.
+  // `clear !== true` fails closed for a `p0` label. A missing rayHold does not affect them.
   if (risk === 'B' || risk === 'C') return decideBcMerge(risk, { p0: parseP0(p0), claudeSignoff })
 
-  // Rule 3. A reaches `enable` only when both head sign-offs, the required
-  // checks, and the review conversations all agree. See `decideAMerge`.
+  // Rule 3. A reaches `enable` when Claude has signed this head, the required
+  // checks are green, and the review conversations are resolved. See `decideAMerge`.
   if (risk === 'A') {
     return decideAMerge({ claudeSignoff, requiredChecksGreen, conversationsResolved, rayHold })
   }

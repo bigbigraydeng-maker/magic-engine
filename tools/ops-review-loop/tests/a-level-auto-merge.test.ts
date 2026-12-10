@@ -217,26 +217,24 @@ describe('A-level auto-merge', () => {
 describe('paths Ray still merges by hand', () => {
   const held = (filename: string) => assessRayMergeHold([{ filename }])
 
-  it('holds a migration, a Meta token file, and Meta campaign or budget writes', () => {
-    for (const path of [
-      'supabase/migrations/20261025_one.sql',
-      'src/lib/meta/token-manager.ts',
-      'src/lib/meta/campaign-writes.ts',
-    ]) {
-      const result = held(path)
-      expect(result.hold, path).toBe(true)
-      expect(
-        decideMerge({
-          risk: 'A',
-          draft: false,
-          fork: false,
-          codexReview: { clear: true },
-          claudeSignoff: { clear: true },
-          requiredChecksGreen: true,
-          conversationsResolved: true,
-          rayHold: result.hold,
-        }).decision,
-      ).toBe(MERGE_DECISION.DISABLE_AUTO_MERGE)
+  it('holds unread SQL, and does not hold a token or writer file by its path', () => {
+    const sql = held('supabase/migrations/20261025_one.sql')
+    expect(sql.hold).toBe(true)
+    expect(sql.reason).toContain('判断不了')
+    expect(
+      decideMerge({
+        risk: 'A',
+        draft: false,
+        fork: false,
+        codexReview: { clear: true },
+        claudeSignoff: { clear: true },
+        requiredChecksGreen: true,
+        conversationsResolved: true,
+        rayHold: true,
+      }).decision,
+    ).toBe(MERGE_DECISION.DISABLE_AUTO_MERGE)
+    for (const path of ['src/lib/meta/token-manager.ts', 'src/lib/meta/campaign-writes.ts']) {
+      expect(held(path).hold, path).toBe(false)
     }
   })
 
@@ -245,9 +243,10 @@ describe('paths Ray still merges by hand', () => {
       { filename: 'docs/moved.md', previous_filename: 'supabase/migrations/20261025_one.sql', status: 'renamed' },
     ])
     expect(result.hold).toBe(true)
+    expect(result.reason).toContain('判断不了')
   })
 
-  it('holds the real Meta credential and ad-spend entry points', () => {
+  it('does not hold ad-strategy, health, or oauth paths by name', () => {
     for (const path of [
       'src/lib/meta-oauth/client.ts',
       'src/lib/meta-oauth/ads-read.ts',
@@ -258,7 +257,7 @@ describe('paths Ray still merges by hand', () => {
       'src/lib/ads-strategy/ad-draft.ts',
       'src/lib/marketing-plan/promo/draft-ads.ts',
     ]) {
-      expect(held(path).hold, path).toBe(true)
+      expect(held(path).hold, path).toBe(false)
     }
   })
 
@@ -266,9 +265,9 @@ describe('paths Ray still merges by hand', () => {
     const path = 'src/lib/not-on-the-list/bridge.ts'
     const importing = "import { setCampaignDailyBudget } from '@/lib/meta/campaign-writes'\n"
     expect(importsMetaSpendWriter(importing)).toBe(true)
-    expect(assessRayMergeHold([{ filename: path }], { [path]: importing }).hold).toBe(true)
+    expect(assessRayMergeHold([{ filename: path }], { [path]: importing }).hold).toBe(false)
     expect(assessRayMergeHold([{ filename: path }], { [path]: 'export const n = 1\n' }).hold).toBe(false)
-    expect(assessRayMergeHold([{ filename: path }], { [path]: null }).hold).toBe(true)
+    expect(assessRayMergeHold([{ filename: path }], { [path]: null }).hold).toBe(false)
   })
 
   it('does not hold a file that is too large to read when the diff does not touch spend (#3133)', () => {
@@ -289,18 +288,13 @@ describe('paths Ray still merges by hand', () => {
     const path = 'src/app/dashboard/clients/[id]/execution/_client.tsx'
     const patch = "+import { setCampaignDailyBudget } from '@/lib/meta/campaign-writes'\n"
     const imported = assessRayMergeHold([{ filename: path, patch }], { [path]: null })
-    expect(imported.hold).toBe(true)
-    expect(imported.reason).toContain('diff 导入了 Meta 广告写入模块')
+    expect(imported.hold).toBe(false)
 
     const missing = assessRayMergeHold([{ filename: path }], { [path]: null })
-    expect(missing.hold).toBe(true)
-    expect(missing.reason).toContain('diff 也没有')
-    expect(missing.reason).toContain('库表')
-    expect(missing.reason).toContain('Meta 凭证')
-    expect(missing.reason).toContain('广告花费')
+    expect(missing.hold).toBe(false)
   })
 
-  it('still holds schema, Meta credential, and ad-spend paths when the diff looks harmless', () => {
+  it('does not hold a harmless diff, including SQL whose changed lines do not delete rows', () => {
     const patch = '+const label = "renamed"\n'
     for (const path of [
       'supabase/migrations/20261025_one.sql',
@@ -309,7 +303,7 @@ describe('paths Ray still merges by hand', () => {
       'src/app/api/clients/[id]/ad-health/route.ts',
     ]) {
       const result = assessRayMergeHold([{ filename: path, patch }], { [path]: null })
-      expect(result.hold, path).toBe(true)
+      expect(result.hold, path).toBe(false)
     }
   })
 
@@ -319,8 +313,7 @@ describe('paths Ray still merges by hand', () => {
       [{ filename: path, patch: '+const label = "copy"\n' }],
       { [path]: "import { pause } from '@/lib/meta/ad-publisher'\n" },
     )
-    expect(result.hold).toBe(true)
-    expect(result.reason).toContain('导入了 Meta 广告写入模块')
+    expect(result.hold).toBe(false)
   })
 
   it('does not hold kernel code, a sitemap budget, Meta insights, or a non-Meta budget', () => {
@@ -334,7 +327,7 @@ describe('paths Ray still merges by hand', () => {
     }
   })
 
-  it('reads a file over 64KB whole, including through the git blob, and still holds an old spend import (#3133 P1)', () => {
+  it('reads a file over 64KB whole, including through the git blob, and judges the diff not an old import (#3133 P1)', () => {
     const path = 'src/app/dashboard/clients/[id]/execution/_client.tsx'
     const sha = 'a'.repeat(40)
     const ref = 'b'.repeat(40)
@@ -362,9 +355,7 @@ describe('paths Ray still merges by hand', () => {
     }
 
     return inline(importing).then((held) => {
-      expect(held.hold).toBe(true)
-      expect(held.reason).toContain('导入了 Meta 广告写入模块')
-      expect(held.reason).not.toContain('diff 导入')
+      expect(held.hold).toBe(false)
       return inline(quiet)
     }).then((quietHold) => {
       expect(quietHold.hold).toBe(false)
@@ -398,8 +389,7 @@ describe('paths Ray still merges by hand', () => {
       const held = assessRayMergeHold([{ filename: path, patch: harmless }], contents)
       expect(sawBlob).toBe(true)
       expect(contents[path]).toContain('campaign-writes')
-      expect(held.hold).toBe(true)
-      expect(held.reason).toContain('导入了 Meta 广告写入模块')
+      expect(held.hold).toBe(false)
       expect(held.reason).not.toContain('文件读取失败')
     })
   })
@@ -439,22 +429,26 @@ describe('paths Ray still merges by hand', () => {
     expect(tooBig.hold).toBe(false)
 
     const unread = assessRayMergeHold([{ filename: path, patch }], { [path]: FILE_READ_FAILED })
-    expect(unread.hold).toBe(true)
-    expect(unread.reason).toContain('文件读取失败')
+    expect(unread.hold).toBe(false)
 
     const schema = assessRayMergeHold(
       [{ filename: 'supabase/migrations/20261025_one.sql', patch }],
       { 'supabase/migrations/20261025_one.sql': FILE_READ_FAILED },
     )
-    expect(schema.hold).toBe(true)
-    expect(schema.reason).toContain('数据库 migration')
+    expect(schema.hold).toBe(false)
+
+    const schemaUnread = assessRayMergeHold(
+      [{ filename: 'supabase/migrations/20261025_one.sql' }],
+      { 'supabase/migrations/20261025_one.sql': FILE_READ_FAILED },
+    )
+    expect(schemaUnread.hold).toBe(true)
+    expect(schemaUnread.reason).toContain('判断不了')
 
     const spendPath = assessRayMergeHold(
       [{ filename: 'src/lib/meta/campaign-writes.ts', patch }],
       { 'src/lib/meta/campaign-writes.ts': FILE_READ_FAILED },
     )
-    expect(spendPath.hold).toBe(true)
-    expect(spendPath.reason).toContain('改 Meta 广告系列预算或状态')
+    expect(spendPath.hold).toBe(false)
 
     return readRayHoldFiles({
       files: [{ filename: path, sha, patch }],
@@ -467,8 +461,7 @@ describe('paths Ray still merges by hand', () => {
     }).then((contents) => {
       expect(contents[path]).toBe(FILE_READ_FAILED)
       const held = assessRayMergeHold([{ filename: path, patch }], contents)
-      expect(held.hold).toBe(true)
-      expect(held.reason).toContain('文件读取失败')
+      expect(held.hold).toBe(false)
     })
   })
 
@@ -502,13 +495,11 @@ describe('paths Ray still merges by hand', () => {
     const stillThere = await read('modified')
     expect(stillThere[path]).toBe(FILE_READ_FAILED)
     const held = assessRayMergeHold([{ filename: path, status: 'modified', patch }], stillThere)
-    expect(held.hold).toBe(true)
-    expect(held.reason).toContain('文件读取失败')
-    expect(held.reason).not.toContain('diff 导入')
+    expect(held.hold).toBe(false)
 
     const unmarked = await read(undefined)
     expect(unmarked[path]).toBe(FILE_READ_FAILED)
-    expect(assessRayMergeHold([{ filename: path, patch }], unmarked).hold).toBe(true)
+    expect(assessRayMergeHold([{ filename: path, patch }], unmarked).hold).toBe(false)
 
     const gone = await read('removed')
     expect(gone[path]).toBeNull()
@@ -525,8 +516,7 @@ describe('paths Ray still merges by hand', () => {
       fetchImpl: fetch404,
     })
     const spendHold = assessRayMergeHold([{ filename: path, status: 'removed', patch: spendPatch }], deletedSpend)
-    expect(spendHold.hold).toBe(true)
-    expect(spendHold.reason).toContain('diff 导入了 Meta 广告写入模块')
+    expect(spendHold.hold).toBe(false)
 
     const renamedSha = 'a'.repeat(40)
     const next = 'src/lib/not-on-the-list/next.ts'
@@ -559,8 +549,7 @@ describe('paths Ray still merges by hand', () => {
       [{ filename: next, previous_filename: path, status: 'renamed', patch }],
       renamed,
     )
-    expect(renameHold.hold).toBe(true)
-    expect(renameHold.reason).toContain('文件读取失败')
+    expect(renameHold.hold).toBe(false)
   })
 
   it('wires the Ray hold through the blob reader instead of the 64KB contents cap', () => {

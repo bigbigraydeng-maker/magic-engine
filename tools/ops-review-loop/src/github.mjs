@@ -26,6 +26,20 @@ export function listIssueComments(token, owner, repo, issueNumber) {
   return request(token, `/repos/${owner}/${repo}/issues/${issueNumber}/comments?per_page=100`)
 }
 
+export async function listAllIssueComments(token, owner, repo, issueNumber) {
+  const all = []
+  for (let page = 1; page <= 10; page += 1) {
+    const batch = await request(
+      token,
+      `/repos/${owner}/${repo}/issues/${issueNumber}/comments?per_page=100&page=${page}`,
+    )
+    if (!Array.isArray(batch) || batch.length === 0) break
+    all.push(...batch)
+    if (batch.length < 100) break
+  }
+  return all
+}
+
 export function createIssueComment(token, owner, repo, issueNumber, body) {
   return request(token, `/repos/${owner}/${repo}/issues/${issueNumber}/comments`, {
     method: 'POST',
