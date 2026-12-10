@@ -9,7 +9,7 @@ verify_by: 2026-12-08
 verify_how: 看 ChinaExpress 主页封面是否补上、WhatsApp 号能否挂上、ME 能否给 NAL 接第二个主页、新广告是否经 ME 建成暂停草稿
 done_on: 2026-12-02
 done_ref: doc:docs/ledger/2026-12-01-nal-chinaexpress-page-and-ads.md
-verified_ref: doc:docs/ledger/evidence/2026-12-01-nal-chinaexpress-page-and-ads--2026-12-10.md
+verified_ref: pr:4170
 last_checked: 2026-12-10
 check_note: 12-10 核：封面已换、WhatsApp 广告在投、第二主页以独立客户 chinaexpress 接入、增粉广告经 ME 建并开投；NAL 停投是 PM 有意转账户
 ---
