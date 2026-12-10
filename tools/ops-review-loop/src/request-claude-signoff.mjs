@@ -1,11 +1,13 @@
 /**
  * Post one @claude A-level review request per head sha.
- * The level comes from the risk gate's own comment. This file only comments.
+ * The level comes from the risk gate's own comment. If that comment never
+ * arrives, the same classifyRisk in risk.mjs is used. This file only comments.
  */
 import { readFileSync } from 'node:fs'
 
 import { decideClaudeSignoffRequest, findGateComment } from './claude-signoff-request.mjs'
-import { createIssueComment, listAllIssueComments } from './github.mjs'
+import { createIssueComment, listAllIssueComments, listAllPullFiles } from './github.mjs'
+import { classifyRisk } from './risk.mjs'
 
 const readToken = process.env.GITHUB_TOKEN
 const postToken = process.env.REVIEW_REQUEST_TOKEN
@@ -30,18 +32,22 @@ while (!gate && Date.now() < deadline) {
   gate = findGateComment(comments, sha)
 }
 
+let risk = gate?.risk
+let source = 'risk-gate marker'
 if (!gate) {
-  console.log(`No risk-gate marker for PR #${pr} at ${sha}. Not posting.`)
-  process.exit(0)
+  const files = await listAllPullFiles(readToken, owner, repo, pr)
+  risk = classifyRisk({ files }).risk
+  source = 'same classifyRisk, because the risk gate left no marker'
+  console.log(`No risk-gate marker for PR #${pr} at ${sha}.`)
 }
 
 const decision = decideClaudeSignoffRequest({
   draft: pull.draft,
-  risk: gate.risk,
+  risk,
   sha,
   bodies: comments.map((comment) => comment.body),
 })
-console.log(`PR #${pr} ${sha} risk ${gate.risk}: ${decision.reason}`)
+console.log(`PR #${pr} ${sha} risk ${risk} (${source}): ${decision.reason}`)
 if (decision.action !== 'post') process.exit(0)
 
 await createIssueComment(postToken, owner, repo, pr, decision.body)

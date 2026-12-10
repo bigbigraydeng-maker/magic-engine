@@ -2,7 +2,8 @@ name: Auto-request Claude sign-off
 
 # When an A-level pull request is opened or gets a new commit, post the same
 # sentence people already type by hand, with the full head sha. The level is
-# the risk gate's own marker. This workflow never merges, pushes, or labels.
+# the risk gate's own marker. If that marker never arrives, this job calls the
+# same classifyRisk the gate uses. This workflow never merges, pushes, or labels.
 #
 # GITHUB_TOKEN comments do not start other workflows, so claude.yml would
 # ignore a github-actions[bot] mention. The comment is posted with
@@ -53,4 +54,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REVIEW_REQUEST_TOKEN: ${{ secrets.OPS_REVIEW_PAT }}
+          GATE_WAIT_MS: '20000'
+          GATE_POLL_MS: '5000'
         run: node tools/ops-review-loop/src/request-claude-signoff.mjs
