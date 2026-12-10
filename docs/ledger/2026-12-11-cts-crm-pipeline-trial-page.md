@@ -1,7 +1,7 @@
 ---
 id: 2026-12-11-cts-crm-pipeline-trial-page
 title: CTS CRM 加一个只读试用页「客人跟进一览」（分栏 + 时限 + 超时），不进导航、不动现有面板，给 CTS 员工先体验
-status: done
+status: decided
 owner: agent
 decided_on: 2026-12-11
 source: pr:4187
