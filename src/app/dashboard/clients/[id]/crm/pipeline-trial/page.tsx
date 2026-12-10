@@ -40,7 +40,8 @@ export default async function PipelineTrialPage({ params, searchParams }: { para
   try {
     const [detail, timeZone] = await Promise.all([loadFollowupProgress(supabaseAdmin, params.id, now), loadClientTimeZone(supabaseAdmin, params.id)])
     const [names, sends] = await Promise.all([loadContactNames(supabaseAdmin, params.id, laneMemberIds(detail)), loadSystemSends(supabaseAdmin, params.id, now, timeZone)])
-    trial = buildPipelineTrial(detail, names, now, localDayStartMs(now, timeZone))
+    // PM 2026-12-11: on this page the guest who has waited longest for a first contact comes first.
+    trial = buildPipelineTrial(detail, names, now, localDayStartMs(now, timeZone), undefined, 'overdue_first')
     systemSends = sends
   } catch (err) {
     console.error('[crm/pipeline-trial] 读数失败:', err)

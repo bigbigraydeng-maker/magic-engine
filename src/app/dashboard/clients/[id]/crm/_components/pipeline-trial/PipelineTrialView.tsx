@@ -56,7 +56,7 @@ export function PipelineTrialView({ clientId, trial, lane, systemSends, loadMs }
       <section className="rounded-xl bg-white p-4">
         <h2 className="text-[15px] font-semibold text-me-charcoal">{meta[lane].label}（{all.length} 位）</h2>
         <p className="mb-2 mt-0.5 text-[12.5px] text-me-charcoal/65">
-          {lane === 'new_today' || lane === 'first_contact' ? '还在时限内的排前面，最新进来的先打；超时的排在后面。' : lane === 'staff' ? '客人在等回话的排最前面；其余按最久没人联系的先排。' : lane === 'ai' ? '这些客人现在由 AI 跟进，不用你打。' : '最久没人联系的排最前面。'}
+          {lane === 'new_today' || lane === 'first_contact' ? '超时的排最前面，等得最久的先打；还在时限内的排在后面，最新进来的在前。' : lane === 'staff' ? '客人在等回话的排最前面；其余按最久没人联系的先排。' : lane === 'ai' ? '这些客人现在由 AI 跟进，不用你打。' : '最久没人联系的排最前面。'}
         </p>
         {rows.length === 0 ? (
           <p className="rounded border border-me-charcoal/15 bg-me-ivory p-3 text-sm text-me-charcoal">这一栏现在没有人。</p>
