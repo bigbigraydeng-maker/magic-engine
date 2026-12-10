@@ -195,6 +195,25 @@ describe('loadStewardFacts', () => {
       expect(issues.map((i) => [i.plan_id, i.dates])).toEqual([['p2', ['2026-12-09']], ['p1', ['2026-12-08']]])
     })
 
+    it('🔴 昨晚「不确定发没发」的那天也列出来（每小时记录只看今天往后）', async () => {
+      const data = withStanding([run('2026-12-06T17:20:00Z', true, { records: [] })])
+      ;(data as Record<string, unknown>).daily_plan_auto_publish_attempts = [
+        { client_id: A, plan_id: 'p1', date: '2026-12-06', status: 'unknown_outcome' },
+        { client_id: A, plan_id: 'p1', date: '2026-12-05', status: 'unknown_outcome' },
+        { client_id: OTHER, plan_id: 'p9', date: '2026-12-06', status: 'unknown_outcome' },
+      ]
+      setup(data)
+      const f = await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)
+      const issues = f.image_posts !== 'unread' && f.image_posts?.state === 'on' ? f.image_posts.issues : []
+      expect(issues.map((i) => [i.plan_id, i.dates])).toEqual([['p1', ['2026-12-06']]])
+    })
+
+    it('🔴 发布尝试记录读不到 → 读不到，不当成没事', async () => {
+      const fake = setup(withStanding([run('2026-12-06T17:20:00Z', true, { records: [] })]))
+      fake.failTables.add('daily_plan_auto_publish_attempts')
+      expect((await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)).image_posts).toBe('unread')
+    })
+
     it('🔴 两小时内没有跑完的一轮 → 读不到，不当成没事', async () => {
       setup(withStanding([run('2026-12-06T10:20:00Z', true, {})]))
       expect((await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)).image_posts).toBe('unread')

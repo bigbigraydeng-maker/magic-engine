@@ -429,7 +429,7 @@ async function findSpacingBlocks(
     .contains('plan_data', { plan_kind: CAMPAIGN_DAILY_PLAN_KIND })
   if (error) throw error
   const booked = bookedSlots(((data ?? []) as Array<{ id: string; publish_meta: unknown }>).map(row => ({ id: row.id, publishMeta: row.publish_meta })))
-  if (booked === null) return conflict('PUBLISHED_POSTS_UNREADABLE', { hint: '这个客户有一份方案的发布记录读不懂，看不出别的图文排在几点，这次不发。' })
+  if (booked === null) return conflict('PUBLISHED_POSTS_UNREADABLE', { hint: '这个客户有一份方案的发布记录读不懂，看不出别的图文排在几点，这次整批不发。' })
   const gapMinutes = readMinGapMinutes(calendarConfig)
   const candidates = posts.map(post => {
     const slot = resolvePublishSchedule(post.date, now, offsetDays, post.publishTime)
@@ -440,7 +440,7 @@ async function findSpacingBlocks(
   return conflict('POST_TIME_TOO_CLOSE', {
     blocked: clashes,
     gap_minutes: gapMinutes,
-    hint: `这些日期的图文离这个客户另一条图文不到 ${gapMinutes} 分钟，当天不发（不挪时间）；改发布时间后再发。`,
+    hint: `这些日期的图文离这个客户另一条图文不到 ${gapMinutes} 分钟，这次整批不发（不挪时间）；改发布时间后再发。自动发布一次只发一天，只停那一天。`,
   })
 }
 
@@ -499,7 +499,8 @@ export async function runDailyPlanPublish(input: RunDailyPlanPublishInput): Prom
   const assetBlock = findBlockedAssetPosts(calendarConfig, pending)
   if (assetBlock !== null) return refuse(assetBlock)
 
-  // 同一客户两条图文之间至少隔客户设置的时间（默认 3 小时）：太近的那条当天不发，不挪时间、不猜。手动发和自动发都走这里。
+  // 同一客户两条图文之间至少隔客户设置的时间（默认 3 小时）：不挪时间、不猜。手动发和自动发都走这里；手动一次可发几天，撞上就整批不发，
+  // 自动发布每次只送一天（daily-plan-auto-publish-worker.ts 逐天调），所以只停那一天。
   const spacingBlock = await findSpacingBlocks(clientId, row.id, pending, calendarConfig, command.date_offset_days, input.now ?? new Date())
   if (spacingBlock !== null) return refuse(spacingBlock)
 

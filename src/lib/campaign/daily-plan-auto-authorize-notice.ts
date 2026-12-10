@@ -41,7 +41,17 @@ const STOP_WORDS: Record<string, Words> = {
   PUBLISHED_POSTS_UNREADABLE: { what: '有一份方案的发布记录读不懂，看不出别的图文排在几点', how: '找开发查那份发布记录' },
   MISSED_WINDOW: { what: '到点时没发出去，过了时间系统不补发', how: '要补就在图文帖子页手动发' },
   RECEIPT_FAILED_UNKNOWN: { what: '发没发出去不确定，系统不会重发', how: '去 Facebook 主页看这一天有没有这条；没有就在图文帖子页手动发' },
+  FAILED_FINAL: { what: '发不出去，系统试过几次后不再试', how: '打开图文帖子页看原因；要补就在那里手动发' },
 }
+
+/**
+ * A date that ended in one of these needs a person, and the system will not touch it again. The first run says so
+ * (result unknown_outcome / missed_window); later runs only note it as a skip with this reason, so both count.
+ */
+const TERMINAL_SKIPS: Record<string, string> = { UNKNOWN_OUTCOME: 'RECEIPT_FAILED_UNKNOWN', FAILED_FINAL: 'FAILED_FINAL', MISSED_WINDOW: 'MISSED_WINDOW' }
+
+/** Attempt rows (`daily_plan_auto_publish_attempts.status`) that need a person, by the words they map to. */
+const TERMINAL_ATTEMPTS: Record<string, string> = { unknown_outcome: 'RECEIPT_FAILED_UNKNOWN', failed_final: 'FAILED_FINAL', missed_window: 'MISSED_WINDOW' }
 
 const FALLBACK_HOW = '系统每个整点会自己再试；明天早上还在，就找开发看一下'
 
@@ -81,8 +91,15 @@ function grantIssue(row: Record<string, unknown>): ImagePostIssue | null {
   return { plan_id: str(row.plan_id) ?? '*', dates, ...words }
 }
 
+function stopCode(result: string, reason: string | undefined): string {
+  if (result === 'missed_window') return 'MISSED_WINDOW'
+  if (result === 'unknown_outcome') return 'RECEIPT_FAILED_UNKNOWN'
+  if (result === 'skipped') return TERMINAL_SKIPS[codeOf(reason)] ?? ''
+  return codeOf(reason)
+}
+
 function stopWords(result: string, reason: string | undefined): Words {
-  const code = result === 'missed_window' ? 'MISSED_WINDOW' : result === 'unknown_outcome' ? 'RECEIPT_FAILED_UNKNOWN' : codeOf(reason)
+  const code = stopCode(result, reason)
   const known = STOP_WORDS[code]
   if (known) return known
   if (result === 'error') return errorWords(reason)
@@ -97,11 +114,12 @@ function sweepIssues(rows: Record<string, unknown>[], today: string): ImagePostI
   for (const row of rows) {
     const result = str(row.result) ?? ''
     const date = str(row.date)
-    if (!STOPPED.includes(result) || date === undefined) continue
-    if (date !== '*' && date < today) continue
     const reason = str(row.reason)
+    const terminalSkip = result === 'skipped' && TERMINAL_SKIPS[codeOf(reason)] !== undefined
+    if ((!STOPPED.includes(result) && !terminalSkip) || date === undefined) continue
+    if (date !== '*' && date < today) continue
     const planId = str(row.plan_id) ?? '*'
-    const key = `${planId}|${result}|${codeOf(reason)}`
+    const key = `${planId}|${stopCode(result, reason) || codeOf(reason)}`
     const group = groups.get(key) ?? { plan_id: planId, dates: [], ...stopWords(result, reason) }
     if (date !== '*' && !group.dates.includes(date)) group.dates.push(date)
     groups.set(key, group)
@@ -110,10 +128,43 @@ function sweepIssues(rows: Record<string, unknown>[], today: string): ImagePostI
 }
 
 /**
- * What one client's image posts need from a person, from one hourly run's log summary (the `summary` column).
- * `today` is the NZ date (YYYY-MM-DD); stopped dates before it are history, not to-dos.
+ * Dates that ended unsure / failed / missed, from the attempt rows (`plan_id, date, status`), from `since` on. The
+ * hourly log only covers today onwards, so last evening's unsure send would otherwise never reach anyone.
  */
-export function imagePostIssues(runSummary: unknown, clientId: string, today: string): ImagePostIssues {
+function attemptIssues(rows: unknown, since: string): ImagePostIssue[] {
+  const groups = new Map<string, ImagePostIssue>()
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!isRecord(row)) continue
+    const code = TERMINAL_ATTEMPTS[str(row.status) ?? '']
+    const date = str(row.date)
+    const planId = str(row.plan_id)
+    if (code === undefined || date === undefined || planId === undefined || date < since) continue
+    const key = `${planId}|${code}`
+    const group = groups.get(key) ?? { plan_id: planId, dates: [], ...STOP_WORDS[code] }
+    if (!group.dates.includes(date)) group.dates.push(date)
+    groups.set(key, group)
+  }
+  return [...groups.values()]
+}
+
+/** Same plan and same words = one issue; dates merged and sorted. */
+function mergeIssues(lists: ImagePostIssue[][]): ImagePostIssue[] {
+  const merged = new Map<string, ImagePostIssue>()
+  for (const issue of lists.flat()) {
+    const key = `${issue.plan_id}|${issue.what}`
+    const seen = merged.get(key)
+    if (seen === undefined) merged.set(key, { ...issue, dates: [...issue.dates] })
+    else for (const date of issue.dates) if (!seen.dates.includes(date)) seen.dates.push(date)
+  }
+  return [...merged.values()].map(issue => ({ ...issue, dates: [...issue.dates].sort() }))
+}
+
+/**
+ * What one client's image posts need from a person, from one hourly run's log summary (the `summary` column) and,
+ * optionally, the client's recent attempt rows that ended unsure / failed / missed (from `since`, e.g. yesterday).
+ * `today` is the NZ date (YYYY-MM-DD); stopped dates before it are history in the log, not to-dos.
+ */
+export function imagePostIssues(runSummary: unknown, clientId: string, today: string, recentAttempts: unknown = [], since: string = today): ImagePostIssues {
   const summary = isRecord(runSummary) ? runSummary : {}
   const authorize = isRecord(summary.auto_authorize) ? summary.auto_authorize : {}
   const sweep = rowsFor(summary.records, clientId)
@@ -122,6 +173,6 @@ export function imagePostIssues(runSummary: unknown, clientId: string, today: st
     .filter((issue): issue is ImagePostIssue => issue !== null)
   return {
     practice: sweep.some(row => row.mode === 'practice'),
-    issues: [...grants, ...sweepIssues(sweep, today)],
+    issues: mergeIssues([grants, sweepIssues(sweep, today), attemptIssues(recentAttempts, since)]),
   }
 }

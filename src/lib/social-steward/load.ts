@@ -178,7 +178,17 @@ async function readImagePosts(db: SupabaseClient, clientId: string, config: unkn
   if (error) throw new Error(`image_post_run_read_failed: ${error.message}`)
   const row = (Array.isArray(data) ? data : []).map(rec).find((r) => typeof r?.['finished_at'] === 'string') ?? null
   if (!row) throw new Error('image_post_run_missing')
-  const found = imagePostIssues(row['summary'], clientId, nzDateKey(now.toISOString()))
+  // 昨天起结局是「不确定发没发 / 发不出去 / 错过」的日子：每小时记录只看今天往后，昨晚那条不确定的要从这里来。
+  const since = nzDateKey(new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString())
+  const { data: attempts, error: attemptsError } = await db
+    .from('daily_plan_auto_publish_attempts')
+    .select('plan_id, date, status')
+    .eq('client_id', clientId)
+    .in('status', ['unknown_outcome', 'failed_final', 'missed_window'])
+    .gte('date', since)
+    .limit(100)
+  if (attemptsError) throw new Error(`image_post_attempts_read_failed: ${attemptsError.message}`)
+  const found = imagePostIssues(row['summary'], clientId, nzDateKey(now.toISOString()), attempts ?? [], since)
   return { state: 'on', practice: found.practice, issues: found.issues, href: imagePostsHref(clientId) }
 }
 
