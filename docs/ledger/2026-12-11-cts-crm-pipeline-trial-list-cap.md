@@ -4,7 +4,7 @@ title: CTS CRM 试用页每栏名单从最多 200 位放到 400 位，「等第�
 status: decided
 owner: agent
 decided_on: 2026-12-11
-source: pr:PRNUM
+source: pr:4200
 verify_by: 2026-12-12
 verify_how: 打开 CTS CRM 下的 /crm/pipeline-trial，「等第一次联系」一栏拉到底能看到今天和昨天填表的客人，底下没有「这里只列前 N 位」这句。
 ---
