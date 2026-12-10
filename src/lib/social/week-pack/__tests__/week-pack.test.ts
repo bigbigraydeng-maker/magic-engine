@@ -493,7 +493,7 @@ describe('load', () => {
       },
     }
     const portsForStore: LiteServicePorts = {
-      store, adminEmails: { has: () => true }, checkFile: async () => 'OK', sendEvent: async () => {},
+      store, adminEmails: { has: () => true }, checkFile: async () => 'OK', blockedItems: async () => new Map(), sendEvent: async () => {},
     }
     const manifest = await loadWeekPackManifest({
       ports: portsForStore, db: db as never, clientId: CLIENT, now: FRIDAY_NZ,
@@ -534,7 +534,7 @@ describe('load', () => {
       },
     }
     const manifest = await loadWeekPackManifest({
-      ports: { store, adminEmails: { has: () => true }, checkFile: async () => 'OK', sendEvent: async () => {} },
+      ports: { store, adminEmails: { has: () => true }, checkFile: async () => 'OK', blockedItems: async () => new Map(), sendEvent: async () => {} },
       db: db as never,
       clientId: CLIENT,
       now: FRIDAY_NZ,
@@ -554,7 +554,7 @@ describe('load', () => {
     const litePorts: LiteServicePorts = {
       store,
       adminEmails: { has: (email) => email === 'admin@example.com' },
-      checkFile: async () => 'OK',
+      checkFile: async () => 'OK', blockedItems: async () => new Map(),
       sendEvent: async () => {},
     }
     const actor = { id: 'user-1', email: 'admin@example.com', allowedClientId: null }

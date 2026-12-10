@@ -6,6 +6,7 @@
  * 客户名从库里读，代码里不写任何客户的事实。
  */
 
+import type { ImagePostIssue } from '@/lib/campaign/daily-plan-auto-authorize-notice'
 import type { ReelCardMode } from '@/lib/social/week-pack/switches'
 
 /** 周卡上一条片在 YouTube 那边走到哪了。 */
@@ -80,12 +81,28 @@ export type StewardYouTube =
       hour_runs: StewardHourRun[] | 'unread'
     }
 
+/**
+ * 图文按客户常设授权自动发（PM 2026-12-10）：最近一次每小时检查里要人动手的——系统放不了行的方案、被拦下的日子。
+ * 社媒每天只推这一条，图文不另推（daily-plan-auto-authorize-notice.ts）。
+ */
+export type StewardImagePosts =
+  | { state: 'off' }
+  | {
+      state: 'on'
+      /** 这一轮只演练（真发总开关没开）：到点不会发 */
+      practice: boolean
+      issues: ImagePostIssue[]
+      href: string
+    }
+
 export interface StewardClientFacts {
   client_id: string
   client_name: string
   review: { pending: number; capped: boolean; href: string } | 'unread'
   week_card: StewardWeekCard | 'unread'
   youtube: StewardYouTube | 'unread'
+  /** 图文常设授权；没有这一项 = 没开 */
+  image_posts?: StewardImagePosts | 'unread'
   /** 社媒线自测那一行（不带「社媒自测：」） */
   selftest_line: string
 }
