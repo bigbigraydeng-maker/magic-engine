@@ -1245,3 +1245,114 @@ describe('extra aspect ratios', () => {
     expect(argv[argv.indexOf('--aspect') + 1]).toBe('16:9')
   })
 })
+
+describe('worker-generated narration (brief.remotion.narration)', () => {
+  const PROFILE = { narration: { language: 'en', voice_id: 'voice_1', model_id: 'm_1', banned_terms: [], forbid_prices: true, min_caption_sec: 1, logo_mode: 'always' } }
+  const BEATS = Array.from({ length: 40 }, (_, i) => i * 0.5)
+  const NARRATION = { lines: [{ text: 'Hello there.', shots: [{ clip: 0 }] }, { text: 'Call us today.', shots: [{ clip: 1 }] }] }
+  const narratedWo = (over = {}) => {
+    const wo = makeWo()
+    wo.brief.remotion = { template: 'montage', props: { ...MONTAGE_PROPS, beats: BEATS, totalBeats: 16 }, narration: NARRATION, ...over }
+    return wo
+  }
+  const engineWithVo = () => makeEngine({
+    loadTemplate: (id, p) => ({ compositionId: 'MontageReel', props: p, assetFiles: [...MONTAGE_FILES, ...(p.voiceover ? [p.voiceover.file] : [])], totalFrames: 150 }),
+  })
+  const stubGenerate = () => vi.fn(async ({ cacheDir }) => {
+    mkdirSync(cacheDir, { recursive: true })
+    writeFileSync(join(cacheDir, 'narration.mp3'), 'VOICE-BYTES')
+    return {
+      mp3Path: join(cacheDir, 'narration.mp3'),
+      captions: [{ text: 'Hello there.', startSec: 0, endSec: 1.2 }, { text: 'Call us today.', startSec: 2, endSec: 3.4 }],
+      receipt: { tool: 'elevenlabs-voiceover', characters: 27, max_chars: 600, request_id: 'req-1', billing: 'subscription_quota', no_publish: true },
+    }
+  })
+  const withMusic = (env) => {
+    writeFileSync(join(env.lib, 'song-one.m4a'), 'song-bytes')
+    writeFileSync(join(env.acme, 'brandkit', 'factory_profile.json'), JSON.stringify(PROFILE))
+  }
+
+  it('generates the voice, stages it, fills props and records the character count', async () => {
+    const env = makeEnv()
+    withMusic(env)
+    const generateNarrationFn = stubGenerate()
+    let loaded = null
+    const deps = makeDeps(env, {
+      generateNarrationFn,
+      narrationCacheDir: join(env.root, 'cache'),
+      loadEngineFn: async () => { const e = engineWithVo(); const inner = e.loadTemplate; e.loadTemplate = (id, p) => { loaded = p; return inner(id, p) }; return e },
+      probeMediaEvidenceFn: vi.fn(() => ({ width: 1080, height: 1920, duration_seconds: 5, audio_stream_present: true })),
+    })
+    let staged = null
+    recordingRender(deps, (a) => { staged = readFileSync(join(a.publicDir, 'vo/narration.mp3'), 'utf8') })
+    const res = await run(env, deps, narratedWo())
+    expect(res).toEqual({ ok: true, cost: 0 })
+    expect(generateNarrationFn).toHaveBeenCalledTimes(1)
+    expect(loaded.voiceover).toEqual({ file: 'vo/narration.mp3', gain: 1, duckMusicTo: 0.25 })
+    expect(loaded.words.map((w) => w.text)).toEqual(['Hello there.', 'Call us today.'])
+    expect(loaded.shots.reduce((s, x) => s + x.beats, 0)).toBe(loaded.totalBeats)
+    expect(staged).toBe('VOICE-BYTES')
+    const segments = JSON.parse(deps.uploadSignedFn.mock.calls[1][1].toString())
+    expect(segments.narration.characters).toBe(27)
+  })
+
+  it('never calls the voice step for an order without a narration script', async () => {
+    const env = makeEnv()
+    withMusic(env)
+    const generateNarrationFn = stubGenerate()
+    const deps = makeDeps(env, { generateNarrationFn, probeMediaEvidenceFn: vi.fn(() => ({ width: 1080, height: 1920, duration_seconds: 5, audio_stream_present: true })) })
+    const wo = makeWo()
+    wo.brief.remotion = { template: 'montage', props: MONTAGE_PROPS }
+    await run(env, deps, wo)
+    expect(generateNarrationFn).not.toHaveBeenCalled()
+  })
+
+  it('fails the order with 缺配音密钥 and renders nothing when the worker has no key', async () => {
+    const env = makeEnv()
+    withMusic(env)
+    const fetchFn = vi.fn()
+    const deps = makeDeps(env, { narrationEnv: {}, narrationFetchFn: fetchFn, narrationCacheDir: join(env.root, 'cache'), loadEngineFn: async () => engineWithVo() })
+    const err = await errOf(run(env, deps, narratedWo()))
+    expect(err).toBeInstanceOf(RemotionOrderError)
+    expect(err.message).toMatch(/缺配音密钥/)
+    expect(fetchFn).not.toHaveBeenCalled()
+    expect(deps.renderFn).not.toHaveBeenCalled()
+  })
+
+  it('refuses narration on a non-montage template or together with a ready voice file', async () => {
+    const env = makeEnv()
+    const generateNarrationFn = stubGenerate()
+    const deps = makeDeps(env, { generateNarrationFn })
+    const listWo = makeWo()
+    listWo.brief.remotion = { template: 'list', props: PROPS, narration: NARRATION }
+    expect((await errOf(run(env, deps, listWo))).message).toMatch(/只有 montage/)
+    const both = narratedWo()
+    both.brief.remotion.props = { ...both.brief.remotion.props, voiceover: { file: 'vo/x.mp3', gain: 1, duckMusicTo: 0.25 } }
+    expect((await errOf(run(env, deps, both))).message).toMatch(/二选一/)
+    expect(generateNarrationFn).not.toHaveBeenCalled()
+  })
+
+  it('refuses before any spend when the brand kit has no narration policy', async () => {
+    const env = makeEnv()
+    writeFileSync(join(env.lib, 'song-one.m4a'), 'song-bytes')
+    const generateNarrationFn = stubGenerate()
+    const deps = makeDeps(env, { generateNarrationFn, loadEngineFn: async () => engineWithVo() })
+    const err = await errOf(run(env, deps, narratedWo()))
+    expect(err.message).toMatch(/口播规则/)
+    expect(generateNarrationFn).not.toHaveBeenCalled()
+  })
+
+  it('runs the real template check on estimated timing before paying', async () => {
+    const env = makeEnv()
+    withMusic(env)
+    const generateNarrationFn = stubGenerate()
+    const deps = makeDeps(env, {
+      generateNarrationFn,
+      loadEngineFn: async () => makeEngine({ loadTemplate: () => { throw new Error('镜头编号超出镜头池') } }),
+    })
+    const err = await errOf(run(env, deps, narratedWo()))
+    expect(err).toBeInstanceOf(RemotionOrderError)
+    expect(err.message).toMatch(/配音前预检没过（没花额度）/)
+    expect(generateNarrationFn).not.toHaveBeenCalled()
+  })
+})
