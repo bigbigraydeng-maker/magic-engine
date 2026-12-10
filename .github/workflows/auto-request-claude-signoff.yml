@@ -1,0 +1,59 @@
+name: Auto-request Claude sign-off
+
+# When an A-level pull request is opened or gets a new commit, post the same
+# sentence people already type by hand, with the full head sha. The level is
+# the risk gate's own marker. If that marker never arrives, this job calls the
+# same classifyRisk the gate uses. This workflow never merges, pushes, or labels.
+#
+# GITHUB_TOKEN comments do not start other workflows, so claude.yml would
+# ignore a github-actions[bot] mention. The comment is posted with
+# OPS_REVIEW_PAT, the same Product Owner identity that already posts review
+# requests. A missing secret fails the job instead of posting as the bot.
+#
+# `pull_request` (not pull_request_target) so this file can run from the
+# branch that adds it. The job is same-repo only, and its only write is one
+# comment. Forks never receive the secret.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: claude-signoff-request-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  request-signoff:
+    if: |
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Check the comment identity is configured
+        env:
+          OPS_REVIEW_PAT: ${{ secrets.OPS_REVIEW_PAT }}
+        run: |
+          if [ -z "$OPS_REVIEW_PAT" ]; then
+            echo "::error::Repository secret OPS_REVIEW_PAT is not set."
+            echo "::error::A github-actions[bot] comment does not start claude.yml."
+            exit 1
+          fi
+
+      - name: Request Claude sign-off once per head sha
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REVIEW_REQUEST_TOKEN: ${{ secrets.OPS_REVIEW_PAT }}
+          GATE_WAIT_MS: '20000'
+          GATE_POLL_MS: '5000'
+        run: node tools/ops-review-loop/src/request-claude-signoff.mjs
