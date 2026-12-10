@@ -4,7 +4,7 @@ title: CTS CRM 漏斗定了六栏流程，每周一由判卷任务按达标线�
 status: decided
 owner: agent
 decided_on: 2026-12-11
-source: pr:PENDING
+source: pr:4186
 verify_by: 2026-12-14
 verify_how: 12-14 周一上午看 Ray 收件箱（~/Dropbox/Ray收件箱/2026-12-14.md）里有没有一份「CTS CRM 漏斗判卷」，逐环有数、有上周对比、有达标结论、点了最大漏点；~/Dropbox/Ray收件箱/CTS-CRM判卷/ 下有当天存档。没有就看本机定时任务 cts-crm-pipeline-judge-weekly 的运行记录。
 ---
