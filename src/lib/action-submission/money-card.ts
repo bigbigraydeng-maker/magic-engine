@@ -36,9 +36,9 @@ export const MONEY_ACTION = 'ads.money_card'
 type Access = Extract<ClientAccessResult, { ok: true }>
 type Db = KernelDeps['supabase']
 type Lane = 'budget' | 'pause_adset'
-type HoldStatus = 'holding' | 'writing' | 'executed' | 'failed' | 'declined' | 'void'
-type CardState = 'waiting' | 'confirmed' | 'dead'
+type HoldStatus = 'holding' | 'writing' | 'executed' | 'failed' | 'declined'
 interface Waiting { readonly row: MoneyRow; readonly run: ActionRun }
+type CardState = { state: 'waiting'; run: ActionRun } | { state: 'dead'; run: ActionRun; line: string }
 type OpenHolds = { kind: 'busy'; reason: string } | { kind: 'open'; waiting: Waiting[] }
 interface Except { readonly card: string | null; readonly subject: string | null }
 
@@ -580,21 +580,21 @@ export async function loadMoneyHold(sb: Db, clientId: string, runId: string): Pr
 const BUSY_LINE = '这个组有一张卡正在处理，没有再出新卡。'
 
 /**
- * A holding row only stays usable while its card can still be confirmed.
- * Expired / voided → mark the row void. Confirmed but not yet written, or a
- * card we cannot read → issue nothing new (fail closed).
+ * A holding row is reused only while its card can still be clicked.
+ * A card that expired, or was decided somewhere that never wrote Meta,
+ * would block this subject for good, so it is retired (status 'failed').
+ * A card we cannot read at all → issue nothing new (fail closed).
  */
 async function openHolds(kernel: KernelDeps, sb: Db, clientId: string, subject: string, now: Date): Promise<OpenHolds> {
   const waiting: Waiting[] = []
   for (const row of await holdingRows(sb, clientId, subject)) {
     const seen = await cardState(kernel, clientId, row.payload.cardRunId, now).catch(() => null)
     if (!seen) return { kind: 'busy', reason: '旧的确认卡读不出来，没有出新卡。' }
-    if (seen.state === 'confirmed') return { kind: 'busy', reason: '这个组有一张已经确认、还没写完的卡，没有再出新卡。' }
     if (seen.state === 'waiting') {
       waiting.push({ row, run: seen.run })
       continue
     }
-    if (!await voidHold(sb, clientId, row, '这张卡已经过期或作废，没有改。')) return { kind: 'busy', reason: BUSY_LINE }
+    if (!await retireHold(sb, clientId, row, seen.line)) return { kind: 'busy', reason: BUSY_LINE }
   }
   return { kind: 'open', waiting }
 }
@@ -616,7 +616,7 @@ async function keepOrRetire(
   const keep = waiting.find((one) => one.row.payload.fingerprint === fingerprint && same(one.row.payload)) ?? null
   for (const one of waiting) {
     if (one === keep) continue
-    if (!await voidHold(sb, clientId, one.row, '要确认的内容变了，这张旧卡作废，没有改。')) return 'busy'
+    if (!await retireHold(sb, clientId, one.row, '要确认的内容变了，这张旧卡已作废，没有改。')) return 'busy'
     await voidStaleCard(kernel, one.run)
   }
   return keep?.row ?? null
@@ -630,27 +630,23 @@ async function holdingRows(sb: Db, clientId: string, subject: string): Promise<M
   return ((data ?? []) as Array<{ id?: unknown; payload?: unknown }>).flatMap(asMoney)
 }
 
-/** Throws when the run cannot be read; callers treat that as "not gone". */
-async function cardState(
-  kernel: KernelDeps,
-  clientId: string,
-  runId: string,
-  now: Date,
-): Promise<{ state: CardState; run: ActionRun }> {
+/**
+ * Throws when the run cannot be read; callers treat that as "not gone".
+ * Only a pending, unexpired card is still clickable: a card decided elsewhere
+ * never ran executeConfirmedMoney, so it is dead too.
+ */
+async function cardState(kernel: KernelDeps, clientId: string, runId: string, now: Date): Promise<CardState> {
   const run = await kernel.requireRun(runId)
-  const stored = readStoredCard(run.input)
-  if (run.client_id !== clientId || !stored) return { state: 'dead', run }
-  if (isExpired(stored.issuedAt, now, stored.lifetime)) return { state: 'dead', run }
-  if (run.status === 'pending_approval') return { state: 'waiting', run }
-  if (DEAD_RUN.has(run.status)) return { state: 'dead', run }
-  return { state: 'confirmed', run }
+  const stored = run.client_id === clientId ? readStoredCard(run.input) : null
+  if (!stored) return { state: 'dead', run, line: '这张卡读不出来，已作废，没有改。' }
+  if (run.status !== 'pending_approval') return { state: 'dead', run, line: '这张卡在别处有了结果，但没有真的改。已作废，重新出卡。' }
+  if (isExpired(stored.issuedAt, now, stored.lifetime)) return { state: 'dead', run, line: '这张卡过期没人点，已作废，没有改。' }
+  return { state: 'waiting', run }
 }
 
-/** Run states after which a card can never write (confirmedView needs 'authorized'). */
-const DEAD_RUN: ReadonlySet<string> = new Set(['denied', 'succeeded', 'failed', 'dead_letter', 'superseded'])
-
-async function voidHold(sb: Db, clientId: string, row: MoneyRow, line: string): Promise<boolean> {
-  const next: MoneyHold = { ...row.payload, status: 'void', wroteMeta: false, resultLine: line }
+/** Status-guarded: loses to a claim already in flight, and then says so. */
+async function retireHold(sb: Db, clientId: string, row: MoneyRow, line: string): Promise<boolean> {
+  const next: MoneyHold = { ...row.payload, status: 'failed', wroteMeta: false, resultLine: line }
   const { data, error } = await sb.from('flywheel_actions').update({ payload: next })
     .eq('id', row.id).eq('client_id', clientId).eq('payload->>status', 'holding').select('id').maybeSingle()
   return !error && Boolean((data as { id?: string } | null)?.id)

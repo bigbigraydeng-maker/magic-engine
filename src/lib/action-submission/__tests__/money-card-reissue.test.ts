@@ -6,7 +6,7 @@ import { CLIENT_A, makeFixture, type Fixture } from '@/lib/kernel/__tests__/fixt
 import type { BudgetSnapshot } from '@/lib/ads-budget-card/types'
 import type { LiveFacts } from '@/lib/ads-pause-card/guard'
 import { CLIENT_BUDGET_FACT_FRESH_MS } from '@/lib/capabilities/ads/envelope-facts'
-import { decideConfirmationCard, type CardClicker } from '@/lib/confirmation-card'
+import type { CardClicker } from '@/lib/confirmation-card'
 import { budgetSubject } from '@/lib/ads-budget-card/facts'
 import {
   MONEY_ACTION,
@@ -233,21 +233,6 @@ describe('money card re-issue after expiry or a changed amount', () => {
     expect(writes.length).toBeLessThanOrEqual(1)
   })
 
-  it('a confirmed card that has not written yet blocks a new card', async () => {
-    const f = fixture()
-    const first = await issue(f, 800)
-    const view = await decideConfirmationCard(f.kernel, {
-      clientId: CLIENT_A, runId: first.card!.runId, clicker: OPC, resolution: 'confirm',
-      expectedDecisionId: first.card!.expectedDecisionId, fingerprint: first.card!.fingerprint, now: f.clock.now,
-    })
-    expect(view.status).toBe('confirmed')
-    const second = await issue(f, 900)
-    expect(second.card).toBeNull()
-    expect(second.reason).toContain('已经确认')
-    const old = await loadMoneyHold(f.supabase, CLIENT_A, first.card!.runId)
-    expect(old?.payload.status).toBe('holding')
-  })
-
   it('an old card that cannot be read blocks a new card instead of being treated as gone', async () => {
     const f = fixture()
     const first = await issue(f, 800)
@@ -272,7 +257,7 @@ describe('money card re-issue after expiry or a changed amount', () => {
     const second = await issue(f, 1100, 'set-up')
     expect(second.card?.runId).not.toBe(first.card?.runId)
     const old = await loadMoneyHold(f.supabase, CLIENT_A, first.card!.runId)
-    expect(old?.payload.status).toBe('void')
+    expect(old?.payload.status).toBe('failed')
   })
 
   it('a replaced order with the same card content still ends with one confirmable card', async () => {

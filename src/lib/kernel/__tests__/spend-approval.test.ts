@@ -87,9 +87,10 @@ describe('声明：每个广告动作都明写 spendIncrease', () => {
     }
   })
 
-  it('加钱类恰好是加预算 / 挪预算 / 新建再营销组；刹车都不是', () => {
+  it('加钱类恰好是加预算 / 挪预算 / 新建再营销组 / 撤回刹车；刹车都不是', () => {
     const spend = ACTION_KEYS.filter((k) => isSpendIncreaseAction(ACTION_REGISTRY.get(k))).sort()
-    expect(spend).toEqual(['ads.add_retargeting_adset', 'ads.budget_move_plan', 'ads.scale_unit_budget'])
+    // 撤回一次暂停 / 减预算 = 把花费恢复上去，同样只有 PM 本人能批（PM 2026-12-06）。
+    expect(spend).toEqual(['ads.add_retargeting_adset', 'ads.budget_move_plan', 'ads.scale_unit_budget', 'ads.undo_auto_action'])
     for (const brake of ['ads.pause_unit', 'ads.pause_campaign', 'ads.cut_unit_budget', 'ads.cut_campaign_budget', 'ads.auto_pause_on_d3']) {
       expect(isSpendIncreaseAction(ACTION_REGISTRY.get(brake)), brake).toBe(false)
     }
@@ -276,6 +277,8 @@ describe('🔴 批准人来源：approveRun / approveAndRun 的生产调用点�
     'src/lib/action-submission/pause-ad-set.ts': /approveAndRun\(deps, pending\.run\.id, email, \{ expectedDecisionId: decisionId \}\)/,
     'src/lib/kernel-approval/service.ts': /approveRun\(deps, run\.id, actorEmail,/,
     'src/lib/kernel/runner.ts': /approveRun\(deps, runId, approvedByUser, options\)/,
+    // 12-06 撤回自动处理：email 只来自登录会话（emailOf(access)），批准前还要 isSpendApproverEmail。
+    'src/lib/action-submission/undo-auto-action.ts': /approveAndRun\(kernel, pending\.id, email, \{ expectedDecisionId: args\.expectedDecisionId \}\)/,
   }
 
   it('仓库里调 approveRun / approveAndRun 的生产文件恰好是登记过的这几个，且实参形状没变', async () => {

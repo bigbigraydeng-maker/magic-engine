@@ -23,7 +23,7 @@ type LoadState =
 type SubmitState =
   | { kind: 'idle' }
   | { kind: 'submitting' }
-  | { kind: 'pending' }
+  | { kind: 'pending'; runId: string | null; what: string | null }
   | { kind: 'done'; beforeCents: number | null; afterCents: number | null; warnings: string[] }
   | { kind: 'failed'; message: string }
 
@@ -121,7 +121,9 @@ function useSubmit(clientId: string, unit: BudgetChangeDialogUnit) {
         })
         const body: unknown = await res.json().catch(() => null)
         if (res.status === 202) {
-          setState({ kind: 'pending' })
+          const runId = isRecord(body) ? readString(body.runId) : null
+          const what = isRecord(body) && isRecord(body.card) ? readString(body.card.what) : null
+          setState({ kind: 'pending', runId, what })
           return
         }
         if (res.status === 200 && isRecord(body)) {
@@ -207,9 +209,10 @@ function ScaleSection(props: {
 function ReduceSection(props: {
   plan: BudgetChangePlan
   disabled: boolean
+  submitting: boolean
   onSubmit: (targetCents: number) => void
 }) {
-  const { plan, disabled, onSubmit } = props
+  const { plan, disabled, submitting, onSubmit } = props
   const [dollars, setDollars] = React.useState('')
   const cur = plan.currency
   const parsed = Number.parseFloat(dollars)
@@ -233,13 +236,13 @@ function ReduceSection(props: {
           onClick={() => onSubmit(Math.round(parsed * 100))}
           className="rounded border border-gray-300 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed"
         >
-          减到这个数
+          {submitting ? '正在出确认卡…' : '减到这个数'}
         </button>
       </div>
       <p className="text-xs text-gray-500">
         最低能减到 {money(cur, plan.reduce.minAfterCents)}（一次最多减 20%）
       </p>
-      <p className="text-xs text-gray-500">减预算点了就会改，跟止损一样。</p>
+      <p className="text-xs text-gray-500">点了先出一张确认卡，还没改；再点一次「确认」才会改。</p>
       {!plan.reduce.allowed && plan.reduce.reasons.map((r, i) => (
         <p key={i} className="text-xs text-gray-500">{r}</p>
       ))}
@@ -289,7 +292,7 @@ function ReadyView(props: {
           onUp10={onUp10}
           onUp20={onUp20}
         />
-        <ReduceSection plan={plan} disabled={busy} onSubmit={onReduce} />
+        <ReduceSection plan={plan} disabled={busy} submitting={busy} onSubmit={onReduce} />
         <NotCheckedSection items={plan.notChecked} />
         {submitState.kind === 'failed' && (
           <p className="text-xs text-red-700">{submitState.message}</p>
@@ -298,7 +301,8 @@ function ReadyView(props: {
           <button
             type="button"
             onClick={onClose}
-            className="rounded border border-gray-300 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50"
+            disabled={busy}
+            className="rounded border border-gray-300 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50 disabled:opacity-50"
           >
             取消
           </button>
@@ -308,13 +312,19 @@ function ReadyView(props: {
   )
 }
 
-function ResultView(props: { state: SubmitState; onClose: () => void }) {
-  const { state, onClose } = props
+function ResultView(props: { state: SubmitState; onClose: () => void; onGoConfirm?: (runId: string | null) => void }) {
+  const { state, onClose, onGoConfirm } = props
   return (
     <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50">
       <div className="max-w-md w-full rounded-xl bg-white p-4 space-y-3">
         {state.kind === 'pending' && (
-          <p className="text-xs text-gray-700">确认卡已出，预算还没改。请到确认卡上点确认。</p>
+          <div role="status" className="space-y-2">
+            <p className="text-sm font-semibold text-gray-900">还没改：要再点一次「确认」才会改</p>
+            {state.what !== null && (
+              <p className="text-sm text-gray-800">{state.what}</p>
+            )}
+            <p className="text-xs text-gray-600">确认卡已经放到页面上面「确认卡」那一栏，点卡上的「确认」之后才会去改 Meta。</p>
+          </div>
         )}
         {state.kind === 'done' && (
           <div className="space-y-1">
@@ -330,13 +340,26 @@ function ResultView(props: { state: SubmitState; onClose: () => void }) {
           <p className="text-xs text-red-700">{state.message}</p>
         )}
         <div className="flex justify-end">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded border border-gray-300 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50"
-          >
-            关闭
-          </button>
+          {state.kind === 'pending' && onGoConfirm !== undefined ? (
+            <button
+              type="button"
+              onClick={() => {
+                onClose()
+                onGoConfirm(state.runId)
+              }}
+              className="rounded-full bg-me-charcoal px-4 py-2 text-sm font-semibold text-white"
+            >
+              去点确认 ↑
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded border border-gray-300 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50"
+            >
+              关闭
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -347,13 +370,14 @@ export default function BudgetChangeDialog(props: {
   clientId: string
   unit: BudgetChangeDialogUnit
   onClose: () => void
+  onGoConfirm?: (runId: string | null) => void
 }): JSX.Element {
-  const { clientId, unit, onClose } = props
+  const { clientId, unit, onClose, onGoConfirm } = props
   const load = useLoadPlan(clientId, unit)
   const { state: submitState, submit } = useSubmit(clientId, unit)
 
   if (submitState.kind === 'pending' || submitState.kind === 'done' || submitState.kind === 'failed') {
-    return <ResultView state={submitState} onClose={onClose} />
+    return <ResultView state={submitState} onClose={onClose} onGoConfirm={onGoConfirm} />
   }
 
   if (load.kind === 'loading') {

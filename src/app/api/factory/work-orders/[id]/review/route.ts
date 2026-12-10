@@ -7,6 +7,7 @@ import { supabaseAdmin } from '@/lib/supabase'
 import { requireAdminScope, requireGlobalAdmin } from '@/lib/auth/require-admin'
 import { parseReviewBody } from '@/lib/factory/review-actions'
 import { applyApprove, applyBudgetUpdate, applyQualityReject, type ApprovalMarker } from '@/lib/factory/review-apply'
+import { requestStagingAfterApproval } from '@/lib/youtube-publish/stage-trigger'
 
 export const dynamic = 'force-dynamic'
 
@@ -58,5 +59,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     console.warn(`[factory scope] ${parsed.action} denied: ${reviewer} is limited to client ${scopedClientId}, work order ${id}`)
   }
   if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status })
+  // An approved film's private YouTube copy is uploaded now, so its documentary can be linked in Studio before
+  // anyone clicks go-public. Bounded and never throws: the approval is saved and answers the same either way.
+  if (parsed.action === 'approve') await requestStagingAfterApproval(id)
   return NextResponse.json({ ok: true, ...result.data })
 }

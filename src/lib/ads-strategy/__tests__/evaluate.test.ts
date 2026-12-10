@@ -163,6 +163,107 @@ describe('buildNarrativePayload', () => {
 })
 
 /**
+ * 没在花钱的广告不能判「健康」（2026-12-04）：广告组到期后每天仍有 0 花费的行，
+ * 3 天停投规则永远不触发，体检连续说「全部健康」。
+ */
+describe('没在花钱的广告', () => {
+  /** n 天，最后一天 endDay（7 月）；最后 zeroDays 天花费为 0（行还在）。 */
+  function withZeroTail(id: string, name: string, endDay: number, n: number, zeroDays: number): Row[] {
+    return series(id, name, Array.from({ length: n }, () => 0.03), endDay - n + 1)
+      .map((r, i) => (i >= n - zeroDays ? { ...r, spend: 0, results: 0, impressions: 0, ctr: null } : r))
+  }
+
+  it('评估日没花钱、但还没到停投 → 留意，标题写最后花钱那天，不开处方', () => {
+    const p = buildNarrativePayload(grouped(withZeroTail('a', 'Expired', 21, 21, 2)), '2026-07-21')
+    const c = p.campaigns[0]
+    expect(c.verdict).toBe('watch')
+    expect(c.headline).toBe('2026-07-19 之后没再花钱（到期、付款问题或被停，先查原因）')
+    expect(c.prescription).toBeNull()
+  })
+
+  it('真报警（冷启动花超）不被降成留意，标题后面补上没再花钱', () => {
+    // 8 天历史（不够基线）；前 7 天每天花 80、0 个主结果，评估日花 0；目标单次 100 → 冷启动报警线 200。
+    const rows = withZeroTail('a', 'ColdOver', 21, 8, 1).map(r => ({ ...r, primary_results: 0 }))
+    const c = buildNarrativePayload(grouped(rows), '2026-07-21', undefined, null, 100).campaigns[0]
+    expect(c.verdict).toBe('alert')
+    expect(c.headline).toContain('冷启动按目标成本判')
+    expect(c.headline).toContain('；2026-07-20 之后没再花钱（到期、付款问题或被停，先查原因）')
+  })
+
+  it('给客户看的标题里不出现「欠费」', () => {
+    const p = buildNarrativePayload(grouped(withZeroTail('a', 'A', 21, 21, 2)), '2026-07-21')
+    expect(JSON.stringify([p.headline, p.campaigns.map(c => c.headline)])).not.toContain('欠费')
+  })
+
+  it('所有没停投的都没在花钱 → 整体报警「广告全停了」', () => {
+    const p = buildNarrativePayload(
+      grouped(withZeroTail('a', 'A', 21, 21, 2), withZeroTail('b', 'B', 21, 21, 1)),
+      '2026-07-21',
+    )
+    expect(p.overall_verdict).toBe('alert')
+    expect(p.headline).toBe('广告全停了：最后花钱是 2026-07-20，先查是到期、付款问题还是被停；如果是你主动停的，可以忽略')
+    expect(p.headline).not.toContain('健康')
+  })
+
+  it('还有一条在花钱 → 不报「全停了」，没花钱那条单独标留意', () => {
+    const p = buildNarrativePayload(grouped(withZeroTail('a', 'A', 21, 21, 2), series('b', 'Live', HEALTHY)), '2026-07-21')
+    expect(p.overall_verdict).toBe('watch')
+    expect(p.headline).not.toContain('全停了')
+    expect(p.campaigns.find(c => c.campaign_name === 'Live')?.verdict).toBe('healthy')
+  })
+
+  it('已停投（3 天没行）的不算进「全停了」，原样说都已停投', () => {
+    const stopped = series('a', 'Stopped', Array.from({ length: 8 }, () => 0.03))
+    const p = buildNarrativePayload(grouped(stopped), '2026-07-21')
+    expect(p.overall_verdict).toBe('insufficient_history')
+    expect(p.headline).toContain('都已停投')
+  })
+
+  it('一直 0 花费的也算没在花钱', () => {
+    const p = buildNarrativePayload(grouped(withZeroTail('a', 'Never', 21, 5, 5)), '2026-07-21')
+    expect(p.campaigns[0].headline).toContain('一直没花钱')
+    expect(p.headline).toContain('广告全停了：最近一直没花钱')
+  })
+})
+
+/**
+ * 回放（2026-12-04）：唯一在投系列的广告组 11-19 到期、之后再没有替补。数据库是替身，
+ * 形状照事故描述：11-19 前每天在花，11-20 起花费 0。两种可能都回放——0 花费的行还在 / 行没有了。
+ */
+describe('回放：11-18 ~ 11-24 的体检', () => {
+  const novRows = (zeroRowsKept: boolean): Row[] => Array.from({ length: 24 }, (_, i) => i + 1)
+    .filter(d => d <= 19 || zeroRowsKept)
+    .map(d => ({
+      entity_id: 'c1', entity_name: 'Live campaign', insight_date: `2026-11-${String(d).padStart(2, '0')}`,
+      ctr: d <= 19 ? 0.03 : null, cost_per_result: null, results: d <= 19 ? 2 : 0,
+      spend: d <= 19 ? 80 : 0, impressions: d <= 19 ? 5000 : 0, frequency_7d: null,
+    }))
+  const day = (d: number) => `2026-11-${String(d).padStart(2, '0')}`
+
+  it('0 花费的行还在：11-20 起每天都说广告全停了，不再说健康', () => {
+    for (let d = 20; d <= 24; d++) {
+      const p = buildNarrativePayload(grouped(novRows(true).filter(r => r.insight_date <= day(d))), day(d))
+      expect(p.overall_verdict).toBe('alert')
+      expect(p.headline).toBe('广告全停了：最后花钱是 2026-11-19，先查是到期、付款问题还是被停；如果是你主动停的，可以忽略')
+    }
+  })
+
+  it('行没有了：前两天说全停了，第 3 天起按原规则说都已停投', () => {
+    const rows = novRows(false)
+    expect(buildNarrativePayload(grouped(rows), day(20)).headline).toContain('广告全停了')
+    expect(buildNarrativePayload(grouped(rows), day(21)).headline).toContain('广告全停了')
+    for (let d = 22; d <= 24; d++) expect(buildNarrativePayload(grouped(rows), day(d)).headline).toContain('都已停投')
+  })
+
+  it('11-18、11-19 当天确实在花钱，仍按原来的体检判，不说停了', () => {
+    for (const d of [18, 19]) {
+      const p = buildNarrativePayload(grouped(novRows(true).filter(r => r.insight_date <= day(d))), day(d))
+      expect(p.headline).not.toContain('停')
+    }
+  })
+})
+
+/**
  * 评估日从「UTC 的昨天」改成「广告账户时区的昨天」之后（2026-09-24），
  * PAUSED_AFTER_DAYS = 3 的行为必须原样不变。
  *

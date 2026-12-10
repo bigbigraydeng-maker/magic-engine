@@ -174,10 +174,14 @@ export function remotionMusicClearance(rawBriefRemotion, measuredSec) {
   } catch {
     return unread
   }
-  const cleanUntilSec = vocalClearUntil(track)
-  if (cleanUntilSec === null) {
+  // Same registry rule as the external path and the worker gate: a human `none`
+  // entry with no cleanUntilSec clears the whole track, at any start and length.
+  const window = vocalClearWindow(track)
+  if (!window) {
     return { verdict: 'fail', reason: '配乐没有人声核验', track_id: track.id, clean_until_sec: null }
   }
+  if (window.unlimited) return { verdict: 'pass', reason: '配乐已核无人声（全曲）', track_id: track.id, clean_until_sec: null }
+  const cleanUntilSec = window.untilSec
   const durationSeconds = loaded.totalFrames / FPS
   const startSec = typeof props.musicStartSec === 'number' && Number.isFinite(props.musicStartSec) ? props.musicStartSec : 0
   if (cleanUntilSec < startSec + durationSeconds + 1) {

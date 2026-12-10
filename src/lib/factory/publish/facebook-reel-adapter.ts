@@ -9,8 +9,17 @@
 import { createHash } from 'node:crypto'
 import { getStoredPageToken } from '@/lib/meta/token-manager'
 import { ensureFacebookFirstComment } from '@/lib/meta/first-comment'
-import type { PublishAdapter, PublishTarget, PublishedRef } from '../types'
+import type { PublishAdapter, PublishTarget, PublishedRef, StartedVideoCheck } from '../types'
 import { toUtcPublishedAt } from './reel-published-event'
+import {
+  describeMetaError,
+  judgeFinishReadback,
+  judgeStartedVideo,
+  localMetaError,
+  metaErrorFrom,
+  reelStateFrom,
+  type MetaGraphError,
+} from './reel-readback'
 
 export const GRAPH = 'https://graph.facebook.com/v25.0'
 const RUPLOAD = 'https://rupload.facebook.com/video-upload/v25.0'
@@ -176,60 +185,117 @@ export const facebookReelAdapter: PublishAdapter = {
     return ensurePageFirstComment({ pageId, videoId, accessToken, idempotencyTag, message })
   },
 
-  // 幂等对账:扫该页最近 Reel 的 description,命中零宽标记 = 已发,返回回执(不重发)
+  // 幂等对账(没有本地锚时):扫该页最近 Reel 的 description,命中零宽标记 = 已发,返回回执(不重发)。
+  // 这份列表 Meta 只放已公开的 Reel,草稿靠本地锚走 recoverStarted 按视频号查。列表查不动 = 抛错(不是「没发过」)。
   async findExisting({ target, idempotencyTag }): Promise<PublishedRef | null> {
     const { accessToken, pageId } = await resolveToken(target)
     const tag = encodeIdemTag(idempotencyTag)
-    const res = await fetch(
-      `${GRAPH}/${pageId}/video_reels?fields=id,description,permalink_url,updated_time&limit=25&access_token=${accessToken}`,
-    )
-    const json = (await res.json().catch(() => ({}))) as { data?: Array<Record<string, unknown>> }
-    if (!res.ok || !Array.isArray(json.data)) return null
-    const hit = json.data.find((r) => typeof r['description'] === 'string' && (r['description'] as string).includes(tag))
+    let res: Response
+    try {
+      res = await fetch(
+        `${GRAPH}/${pageId}/video_reels?fields=id,description,permalink_url,updated_time&limit=25&access_token=${accessToken}`,
+      )
+    } catch (e) {
+      throw new Error(`FB 查最近 Reel 列表失败: ${describeMetaError(localMetaError('no response from Meta', e))}`)
+    }
+    const json = (await res.json().catch(() => ({}))) as { data?: unknown }
+    if (!res.ok) throw new Error(`FB 查最近 Reel 列表失败: ${describeMetaError(metaErrorFrom(res.status, json))}`)
+    if (!Array.isArray(json.data)) throw new Error('FB 最近 Reel 列表没有 data,当查询出错处理')
+    const rows = json.data as Array<Record<string, unknown>>
+    const hit = rows.find((r) => typeof r['description'] === 'string' && (r['description'] as string).includes(tag))
     if (!hit) return null
     const videoId = String(hit['id'])
-    const readback = await readVideoStateOnce(videoId, accessToken)
+    const read = await readVideo(videoId, accessToken, 'published,permalink_url')
+    if (!read.ok) throw new Error(`FB 回读公开状态失败: ${describeMetaError(read.error)}`)
     return {
       platform: 'facebook',
       page_id: pageId,
       post_id: videoId,
       video_id: videoId,
       published_at: toUtcPublishedAt(typeof hit['updated_time'] === 'string' ? (hit['updated_time'] as string) : undefined),
-      permalink: typeof readback['permalink_url'] === 'string' ? (readback['permalink_url'] as string) : undefined,
-      video_state: videoStateFromReadback(readback) ?? undefined,
+      permalink: typeof read.fields['permalink_url'] === 'string' ? (read.fields['permalink_url'] as string) : undefined,
+      video_state: reelStateFrom(read.fields) ?? undefined,
+    }
+  },
+
+  // 中断恢复:按本地锚里的视频号直接读这条视频(不扫列表),核对属于本页 + 描述里有本工单零宽标记。绝不上传。
+  async recoverStarted({ target, videoId, idempotencyTag }): Promise<StartedVideoCheck> {
+    let accessToken: string
+    let pageId: string
+    try {
+      ({ accessToken, pageId } = await resolveToken(target))
+    } catch (e) {
+      return { kind: 'lookup_failed', reason: describeMetaError(localMetaError('page key or page name unavailable', e)) }
+    }
+    // Same fields the go-public step reads (promote/meta-port.ts), proven on drafts in production.
+    const read = await readVideo(videoId, accessToken, 'published,from,description,updated_time,permalink_url')
+    if (!read.ok) return { kind: 'lookup_failed', reason: describeMetaError(read.error) }
+    const verdict = judgeStartedVideo({ videoId, fields: read.fields, pageId, tag: encodeIdemTag(idempotencyTag) })
+    if (verdict.kind !== 'confirmed') return verdict
+    return {
+      kind: 'confirmed',
+      ref: {
+        platform: 'facebook',
+        page_id: pageId,
+        post_id: videoId,
+        video_id: videoId,
+        published_at: toUtcPublishedAt(verdict.updatedTime),
+        permalink: verdict.permalink,
+        video_state: verdict.state,
+      },
     }
   },
 }
 
 /** Map a Graph video read to a receipt state. Missing `published` is not a confirmation. */
 export function videoStateFromReadback(body: Record<string, unknown>): 'DRAFT' | 'PUBLISHED' | null {
-  if (body['published'] === true) return 'PUBLISHED'
-  if (body['published'] === false) return 'DRAFT'
-  return null
+  return reelStateFrom(body)
 }
 
-async function readVideoStateOnce(videoId: string, accessToken: string): Promise<Record<string, unknown>> {
-  const info = await fetch(`${GRAPH}/${videoId}?fields=published,permalink_url&access_token=${accessToken}`)
-  const body = (await info.json().catch(() => ({}))) as Record<string, unknown>
-  if (!info.ok) throw new Error(`FB 回读公开状态失败 ${info.status}: ${JSON.stringify({ published: body['published'] ?? null })}`)
-  return body
+type VideoRead = { ok: true; fields: Record<string, unknown> } | { ok: false; error: MetaGraphError }
+
+/** One read of the video object. Keeps Meta's code / subcode / message on failure; never the request URL. */
+async function readVideo(videoId: string, accessToken: string, fields: string): Promise<VideoRead> {
+  let res: Response
+  try {
+    res = await fetch(`${GRAPH}/${videoId}?fields=${fields}&access_token=${accessToken}`)
+  } catch (e) {
+    return { ok: false, error: localMetaError('no response from Meta', e) }
+  }
+  const body = (await res.json().catch(() => ({}))) as unknown
+  if (!res.ok) return { ok: false, error: metaErrorFrom(res.status, body) }
+  const rec = body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : {}
+  return { ok: true, fields: rec }
 }
 
-/** Live finishes must read published=true. A draft request may come back already live. */
+const FINISH_READBACK_TRIES = 3
+
+/**
+ * After finish, read the state back up to three times (drafts too: a fresh upload can lag or a read can fail once).
+ * Draft requests accept DRAFT or PUBLISHED; live requests only PUBLISHED. Failure throws with Meta's error kept.
+ */
 async function confirmFinishState(
   videoId: string,
   accessToken: string,
   draft: boolean,
+  delayMs: number = READBACK_DELAY_MS,
 ): Promise<{ video_state: 'DRAFT' | 'PUBLISHED'; permalink?: string }> {
-  const confirmed = draft
-    ? await readVideoStateOnce(videoId, accessToken)
-    : await readBackPublished(videoId, accessToken)
-  const video_state = videoStateFromReadback(confirmed)
-  if (!video_state || (!draft && video_state !== 'PUBLISHED')) {
-    throw new Error(`FB 未确认 Reel 已公开: ${JSON.stringify({ published: confirmed['published'] ?? null })}`)
+  let lastFields: Record<string, unknown> | null = null
+  let lastError: MetaGraphError | null = null
+  for (let attempt = 0; attempt < FINISH_READBACK_TRIES; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, delayMs))
+    const read = await readVideo(videoId, accessToken, 'published,permalink_url')
+    if (!read.ok) {
+      lastError = read.error
+      continue
+    }
+    lastFields = read.fields
+    const state = reelStateFrom(read.fields)
+    if (state === 'PUBLISHED' || (draft && state === 'DRAFT')) break
   }
-  const permalink = typeof confirmed['permalink_url'] === 'string' ? confirmed['permalink_url'] : undefined
-  return { video_state, permalink }
+  const verdict = judgeFinishReadback(lastFields, draft, lastError, FINISH_READBACK_TRIES)
+  if (verdict.kind !== 'confirmed') throw new Error(verdict.reason)
+  return { video_state: verdict.state, permalink: verdict.permalink }
 }
 
 // 回读重试间隔:测试环境(VITEST)下置 0,免得单测白等 1.5s。

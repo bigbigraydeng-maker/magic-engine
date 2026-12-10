@@ -59,7 +59,11 @@ const TONE_CLASS: Record<HeadroomText['tone'], { box: string; sub: string }> = {
   red: { box: 'border-red-200 bg-red-50 text-red-900', sub: 'text-red-800' },
 }
 
-export default function ScorecardSection({ scorecard, clientId }: { scorecard: AdsScorecard | { error: string } | undefined; clientId: string }) {
+export default function ScorecardSection({ scorecard, clientId, onGoConfirm }: {
+  scorecard: AdsScorecard | { error: string } | undefined
+  clientId: string
+  onGoConfirm?: (runId: string | null) => void
+}) {
   const facts = useBudgetFacts(clientId)
   const text = facts.headroom ? headroomText(facts.headroom, facts.readAtIso) : null
   return (
@@ -72,7 +76,7 @@ export default function ScorecardSection({ scorecard, clientId }: { scorecard: A
           ))}
         </div>
       )}
-      <ScorecardPanel scorecard={scorecard} clientId={clientId} stoppedUnitIds={facts.stoppedIds ?? undefined} />
+      <ScorecardPanel scorecard={scorecard} clientId={clientId} stoppedUnitIds={facts.stoppedIds ?? undefined} onGoConfirm={onGoConfirm} />
     </>
   )
 }

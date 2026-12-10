@@ -33,6 +33,7 @@ import { isPlaybackGoal, PLAYBACK_REQUIRED_PLATFORMS } from '@/lib/ads-strategy/
 import { lockPlacements, targetingPlacement } from '@/lib/ads-strategy/placement-lock'
 import { partnerPagePublishRefusal } from '@/lib/ads-strategy/partner-page'
 import { reelsLeadPublishRefusal } from '@/lib/ads-strategy/reels-lead'
+import { PAGE_LIKES_CTA_TYPE, pageLikesPublishRefusal } from '@/lib/ads-strategy/page-likes'
 import { assertOwnedByAccount } from './owned-ad-object'
 import { readExistingAdSetSpend } from './existing-adset-spend'
 
@@ -262,6 +263,17 @@ function creativeSpec(d: AdDraft, c: AdDraftCreative): Record<string, string> {
       break
     case 'reels_lead':
       storySpec.video_data = leadFormVideoData(d, c)
+      break
+    case 'page_likes':
+      // 主页涨粉：视频 + 「赞主页」按钮，按钮指向发广告的这个主页。不带任何外链。
+      storySpec.video_data = {
+        video_id: c.videoId,
+        message: c.primaryText,
+        title: c.headline,
+        ...(c.description ? { link_description: c.description } : {}),
+        ...thumbnailFields(c),
+        call_to_action: { type: PAGE_LIKES_CTA_TYPE, value: { page: d.pageId } },
+      }
       break
     case 'partner_page':
     case 'lead_form': {
@@ -546,6 +558,8 @@ export async function publishDraftPaused(
   if (partnerRefusal) return { ok: false, step: 'creative', error: partnerRefusal, orphans: [] }
   const reelsRefusal = reelsLeadPublishRefusal(d)
   if (reelsRefusal) return { ok: false, step: reelsRefusal.step, error: reelsRefusal.error, orphans: [] }
+  const likesRefusal = pageLikesPublishRefusal(d)
+  if (likesRefusal) return { ok: false, step: likesRefusal.step, error: likesRefusal.error, orphans: [] }
   const refused = refuseBadPlacements(d)
   if (refused) return refused
   const run = newRun(accessToken, opts)

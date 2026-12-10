@@ -59,8 +59,9 @@ export async function getItinerary(
 /**
  * 该客户当年的下一个报价编号。
  *
- * 取当年最大序号 +1。并发下有撞号可能，但 (client_id, quote_ref) 上有唯一约束
- * 会挡住，且实际只有个位数顾问在用 —— 不值得为此上一张序列表。
+ * 取当年最大序号 +1。并发下有撞号可能；编号只是显示用、顾问可在页面上改，
+ * 且同一编号本就允许多张单共用（改版单，见 20261208120000 迁移），
+ * 实际只有个位数顾问在用 —— 不值得为此上一张序列表。
  */
 export async function nextQuoteRef(clientId: string): Promise<string> {
   const year = new Date().getFullYear()
@@ -144,8 +145,42 @@ export async function saveItinerary(
     .select('*')
     .single()
 
-  if (error) throw new Error(`保存行程单失败：${error.message}`)
+  if (error) {
+    if (error.code === UNIQUE_VIOLATION) {
+      throw new Error(await duplicateQuoteRefMessage(clientId, id, payload.meta.quoteRef))
+    }
+    throw new Error(`保存行程单失败：${error.message}`)
+  }
   return data as TailorMadeRecord
+}
+
+const UNIQUE_VIOLATION = '23505'
+
+/**
+ * 报价编号撞了另一张单时给顾问看的话。
+ *
+ * 编辑页每停 1.5 秒自动保存一次：编号一撞，之后每次保存都失败，
+ * 顾问只看到一行英文的数据库报错，不知道是编号的事，也不知道之后改的都没存上。
+ * 这里点名撞的是哪张单、该怎么改。查不到那张单时也照样给出改法，不能再退回英文报错。
+ */
+export async function duplicateQuoteRefMessage(
+  clientId: string,
+  id: string,
+  quoteRef: string,
+): Promise<string> {
+  const { data } = await supabaseAdmin
+    .from(TABLE)
+    .select('trip_title, end_client_name')
+    .eq('client_id', clientId)
+    .eq('quote_ref', quoteRef)
+    .neq('id', id)
+    .limit(1)
+
+  const other = data?.[0] as { trip_title?: string; end_client_name?: string } | undefined
+  const title = other?.trip_title?.trim()
+  const who = other?.end_client_name?.trim()
+  const which = title ? `另一张行程单「${title}」${who ? `（客人：${who}）` : ''}` : '另一张行程单'
+  return `没保存上：报价编号「${quoteRef}」已经被${which}用了。请把编号改成不重复的（比如在后面加 -v2），改好后会自动保存；改好之前别关页面，不然这期间的改动会丢。`
 }
 
 /**

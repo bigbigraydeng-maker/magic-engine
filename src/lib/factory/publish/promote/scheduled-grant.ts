@@ -16,6 +16,12 @@ export interface ScheduledGrant {
   authorized_by: string       // approver email (global admin)
   authorized_at: string       // ISO
   catalog_version_at_approval: number | null
+  /**
+   * Set only when the week card's 「同意这一周」 approved this film (PM 2026-12-07 「跟」): that click also nodded
+   * YouTube for this film, so once Facebook really goes public at its hour, YouTube follows (its own checks still
+   * decide). Bound to the week card run that was clicked. Absent = YouTube does not follow.
+   */
+  youtube_follows?: { week_card_run_id: string }
   attempt_id?: string
   claimed_at?: string
   executed_by?: string
@@ -35,6 +41,12 @@ function isNonEmptyString(v: unknown): v is string {
 
 function isStatus(v: unknown): v is ScheduledGrantStatus {
   return typeof v === 'string' && (STATUSES as readonly string[]).includes(v)
+}
+
+function readFollows(v: unknown): { week_card_run_id: string } | null {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return null
+  const run = (v as Record<string, unknown>).week_card_run_id
+  return isNonEmptyString(run) ? { week_card_run_id: run } : null
 }
 
 /** Reads the grant stored under SCHEDULED_GRANT_KEY in a traffic-row payload; null when absent or malformed. */
@@ -61,6 +73,8 @@ export function readGrant(payload: Record<string, unknown>): ScheduledGrant | nu
     authorized_at: r.authorized_at,
     catalog_version_at_approval: typeof cv === 'number' ? cv : null,
   }
+  const follows = readFollows(r.youtube_follows)
+  if (follows) grant.youtube_follows = follows
   if (typeof r.attempt_id === 'string') grant.attempt_id = r.attempt_id
   if (typeof r.claimed_at === 'string') grant.claimed_at = r.claimed_at
   if (typeof r.executed_by === 'string') grant.executed_by = r.executed_by

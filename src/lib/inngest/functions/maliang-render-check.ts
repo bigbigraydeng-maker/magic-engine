@@ -65,7 +65,7 @@ function isWorkOrderReady(data: MaliangRenderReadyData): data is WorkOrderReady 
 export interface MaliangDeps {
   supabase: SupabaseClient
   check: typeof runNineGridCheck
-  /** v2 review (shots, audio, identifiable faces) for externally uploaded finished videos. Absent: those videos get the v1 check, and the consent gate treats them as faces-unchecked (blocked). */
+  /** v2 review (shots, audio, identifiable faces) for every work order. The YouTube gates read its shots and transcript. Absent: work orders get the v1 check, and the consent gate treats external uploads as faces-unchecked (blocked). */
   checkV2?: typeof runReviewCheckV2
   apiKey: () => string | undefined
   /** Template-render reviews only. A hung model must not leave the order unmarked. */
@@ -338,11 +338,14 @@ async function runWorkOrderReview(
   return verdictReceipt(requestId, data.client_id, data.work_order_id, check)
 }
 
-/** External uploads get the v2 check when available; everything else stays on v1. */
+/**
+ * Every work order gets the v2 check when available. v2 keeps the v1 frame verdict and adds
+ * shots and the audio transcript, which the YouTube title and price gates need.
+ */
 export function workOrderCheck(deps: Pick<MaliangDeps, 'check' | 'checkV2' | 'apiKey'>, ctx: WorkOrderReviewContext, videoUrl: string): Promise<MaliangCheck> {
   const apiKey = deps.apiKey()
   const allowedHosts = allowedVideoHosts()
-  if (ctx.external && deps.checkV2) {
+  if (deps.checkV2) {
     return deps.checkV2({ videoUrl, input: ctx.input, apiKey }, { allowedHosts })
   }
   return deps.check({ videoUrl, input: ctx.input, apiKey, allowedHosts })

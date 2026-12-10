@@ -440,6 +440,67 @@ const ADS_SWAP_CREATIVE: ActionDefinition<'ads.swap_creative'> = {
   allowedPurposes: ['growth'],
 }
 
+/**
+ * 撤回一次已经做成的暂停广告组 / 减广告组预算 / 减系列预算，原样恢复到改之前。
+ *
+ * PM 2026-12-06 回「允许」：撤回可以把减掉的预算原样加回去，哪怕超过单次 20%、
+ * 哪怕「在投计划不在这里加预算」——三个条件缺一不可：只恢复到改之前那个数、
+ * 必须 PM 本人点确认卡、改完之后有人动过就不撤。
+ *
+ * 🔴 `spendIncrease: true`：恢复预算 / 重开广告组会让花费变多，走内核加钱闸（只有 PM 本人签的放行才执行）。
+ * 🔴 `human_only`：不走自治信封（信封的 ±20% 和 72 小时正是这次要破例的两条），每一次都要人点头。
+ *    「只恢复到原值」「有人动过不撤」由 capability 执行前对照源记录和平台实时值把关。
+ * 🔴 hold 步在写平台之前：先把同一类动作对这个客户改成要人批，后面失败也只会更严。
+ */
+const ADS_UNDO_AUTO_ACTION: ActionDefinition<'ads.undo_auto_action'> = {
+  actionKey: 'ads.undo_auto_action',
+  version: 1,
+  title: '撤回一次暂停或减预算（原样恢复到改之前，只有 PM 本人能批）',
+  inputSchema: {
+    type: 'object',
+    required: ['cycle_date', 'ad_account_id', 'source_run_id'],
+    properties: {
+      cycle_date: { type: 'string' },
+      ad_account_id: { type: 'string' },
+      source_run_id: { type: 'string' },
+      adset_id: { type: 'string' },
+      campaign_id: { type: 'string' },
+      expected_now_cents: { type: 'number' },
+      restore_cents: { type: 'number' },
+      restore_status: { type: 'string' },
+    },
+    additionalProperties: false,
+  },
+  outputSchema: {
+    type: 'object',
+    required: ['applied'],
+    properties: { applied: { type: 'boolean' } },
+    additionalProperties: true,
+  },
+  capability: 'ads.undo_auto_action',
+  risk: 'high',
+  sideEffect: 'outward',
+  reversible: true,
+  spendIncrease: true,
+  outwardAuthorization: {
+    declaredIn: 'docs/ledger/2026-12-06-ads-undo-auto-action.md',
+    approval: { mode: 'human_only' },
+    rollback: 'provider_native',
+  },
+  idempotency: { keyFields: ['source_run_id'], scope: 'client' },
+  costModel: {
+    kind: 'fixed',
+    estimate: () => 0,
+    stepCeilingUsd: zeroCeilings(['snapshot_pre', 'hold', 'apply', 'readback']),
+  },
+  providerIdempotency: 'unsupported',
+  retryPolicy: { maxAttempts: 1, backoff: 'fixed', baseMs: 0 },
+  verification: { method: 'ads_readback_integrity', delayMs: 600_000 },
+  requiredCapabilityTier: 'paid_client',
+  steps: ['snapshot_pre', 'hold', 'apply', 'readback'],
+  allowedPurposes: ['maintenance'],
+}
+
 export const ADS_ACTION_DEFINITIONS = {
   'ads.pause_unit': ADS_PAUSE_UNIT,
   'ads.pause_campaign': ADS_PAUSE_CAMPAIGN,
@@ -449,4 +510,5 @@ export const ADS_ACTION_DEFINITIONS = {
   'ads.budget_move_plan': ADS_BUDGET_MOVE_PLAN,
   'ads.add_retargeting_adset': ADS_ADD_RETARGETING_ADSET,
   'ads.swap_creative': ADS_SWAP_CREATIVE,
+  'ads.undo_auto_action': ADS_UNDO_AUTO_ACTION,
 } as const

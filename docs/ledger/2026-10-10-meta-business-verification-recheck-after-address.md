@@ -9,6 +9,8 @@ verify_by: 2026-10-16
 done_on: 2026-10-14
 done_ref: pr:2648
 verify_how: "0）10-14 已提交复审，10-16 看结果：页面是「通过」即成；仍被拒则上传 Spark 账单再提交。其余旧步骤备查：①打开 business.facebook.com/latest/settings/security_center/?business_id=（本公司的 Meta 业务编号，在 Meta 业务设置首页可见） 看「公司验证」是否还是审核中；②打开 app.companiesoffice.govt.nz/companies/app/ui/pages/companies/4002043/detail 确认注册地址已变成 Unit 10, 29 Mauranui Avenue, Epsom；③若认证仍未通过：向业务支持中心助手要人工（它 10-10 说「24 小时后再试」），并按它给的清单准备 PDF 重新提交（最新公司注册证书 + 90 天内显示新地址的账单/IRD 信函）"
+last_checked: 2026-12-09
+check_note: pr:2648 已合并（10-26）；hello@ 邮箱 10-13 后 Meta 只有一封安全码邮件，没有认证结果邮件；后续卡 12-01 whatsapp-tech-provider-prep 标题称 11-30 已通过，但今晚没能登录商务后台核「公司验证状态」，判不了
 ---
 10-10 事实（都是当天只读核实或与 Meta 助手对话所得）：公司注册处记录：注册办公室和送达地址仍是旧地址（Albany），**新地址（Unit 10, 29 Mauranui Avenue, Epsom）已于 10-09 提交，10-19 才生效**。；Meta：「Magic Engine」企业未通过认证，显示审核中，已超 14 个工作日。
 10-10 向 Meta 业务支持中心助手发了请求，助手回复：不建议撤回重提（会重新排队，且新地址 10-19 前文件日期会对不上）；转人工没接通（咨询量大），让 24 小时后再试，已留 hello@ 邮箱；没有开出任何案件编号。

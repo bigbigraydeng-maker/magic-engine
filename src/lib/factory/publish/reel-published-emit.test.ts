@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { from: vi.fn() } }))
 vi.mock('./facebook-reel-adapter', () => ({
-  facebookReelAdapter: { publish: vi.fn(), findExisting: vi.fn(async () => null) },
+  facebookReelAdapter: { publish: vi.fn(), findExisting: vi.fn(async () => null), recoverStarted: vi.fn() },
 }))
 vi.mock('@/lib/workflows/inngest-event', () => ({
   sendInngestEvent: vi.fn(async () => ({ event_ids: ['evt_reel_1'] })),
@@ -34,6 +34,7 @@ import { REEL_AUTO_CHECK_KEYS, REEL_HUMAN_CHECK_KEYS } from '@/lib/social/conten
 const mockFrom = vi.mocked(supabaseAdmin.from)
 const mockPublish = vi.mocked(facebookReelAdapter.publish)
 const mockFindExisting = vi.mocked(facebookReelAdapter.findExisting)
+const mockRecoverStarted = vi.mocked(facebookReelAdapter.recoverStarted!)
 const mockSend = vi.mocked(sendInngestEvent)
 const mockOutcome = vi.mocked(writeReadbackOutcome)
 
@@ -139,14 +140,19 @@ describe('发布信号 emit(只在真·PUBLISHED 喊)', () => {
 
   it('恢复已公开的 Reel 时，把 Graph 的 +0000 时间写成 Z 再发读数事件', async () => {
     installWorkerMocks({ provisional: true, platform: 'facebook', page_id: PAGE_ID, video_id: VIDEO_ID })
-    mockFindExisting.mockResolvedValue({
-      platform: 'facebook', page_id: PAGE_ID, post_id: VIDEO_ID, video_id: VIDEO_ID,
-      published_at: '2026-10-18T00:00:00+0000', permalink: 'https://facebook.com/reel/1', video_state: 'PUBLISHED',
+    // Recovery reads the anchored video by its own id (recoverStarted), not the page's Reel list.
+    mockRecoverStarted.mockResolvedValue({
+      kind: 'confirmed',
+      ref: {
+        platform: 'facebook', page_id: PAGE_ID, post_id: VIDEO_ID, video_id: VIDEO_ID,
+        published_at: '2026-10-18T00:00:00+0000', permalink: 'https://facebook.com/reel/1', video_state: 'PUBLISHED',
+      },
     } as never)
 
     const r = await runPublishWorker({ draft: false, workerId: 'test' })
     expect(r.result).toBe('published')
     expect(mockPublish).not.toHaveBeenCalled()
+    expect(mockFindExisting).not.toHaveBeenCalled()
     expect(mockSend).toHaveBeenCalledTimes(1)
     const evt = mockSend.mock.calls[0][0] as { data: Record<string, unknown> }
     expect(evt.data.published_at).toBe('2026-10-18T00:00:00.000Z')

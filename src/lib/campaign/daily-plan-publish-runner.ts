@@ -56,7 +56,7 @@ import {
   type PlanRow,
   type PublishCandidate,
 } from '@/lib/campaign/daily-plan-publish-effects'
-import { lookupWeekPackApproval, weekPackSkipReason } from '@/lib/social/weekly-plan/publish-gate'
+import { lookupWeekPackDecision, weekPackSkipReason } from '@/lib/social/weekly-plan/publish-gate'
 
 const UUID_LIKE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -71,17 +71,30 @@ export function isRefusal(value: unknown): value is PublishRefusal {
   return typeof value === 'object' && value !== null && (value as { refusal?: unknown }).refusal === true
 }
 
-async function liveWeekPackReason(clientId: string, dates: readonly string[]): Promise<string | null> {
-  if (dates.length === 0) return 'WEEK_PACK_MISSING'
+interface WeekPackGate {
+  reason: string | null
+  /** Dates that passed only because the client waived the weekly plan, with the recorded reason. */
+  waived: Array<{ date: string; basis: string }>
+}
+
+async function liveWeekPackGate(clientId: string, dates: readonly string[]): Promise<WeekPackGate> {
+  if (dates.length === 0) return { reason: 'WEEK_PACK_MISSING', waived: [] }
+  const waived: WeekPackGate['waived'] = []
   for (const date of dates) {
     try {
-      const reason = weekPackSkipReason(await lookupWeekPackApproval(supabaseAdmin, clientId, date))
-      if (reason) return reason
+      const decision = await lookupWeekPackDecision(supabaseAdmin, clientId, date)
+      const reason = weekPackSkipReason(decision.read)
+      if (reason) return { reason, waived: [] }
+      if (decision.read === 'waived') {
+        // A waiver with no recorded reason cannot be written on the receipt: refuse rather than send untraced.
+        if (!decision.basis) return { reason: 'WEEK_PACK_UNREADABLE', waived: [] }
+        waived.push({ date, basis: decision.basis })
+      }
     } catch {
-      return 'WEEK_PACK_UNREADABLE'
+      return { reason: 'WEEK_PACK_UNREADABLE', waived: [] }
     }
   }
-  return null
+  return { reason: null, waived }
 }
 
 function conflict(error: string, extra: Record<string, unknown> = {}): PublishRefusal {
@@ -450,10 +463,10 @@ export async function runDailyPlanPublish(input: RunDailyPlanPublishInput): Prom
     }
   }
 
-  if (pending.length > 0) {
-    const packReason = await liveWeekPackReason(clientId, pending.map(post => post.date))
-    if (packReason) return refuse(conflict(packReason))
-  }
+  const pack: WeekPackGate = pending.length > 0
+    ? await liveWeekPackGate(clientId, pending.map(post => post.date))
+    : { reason: null, waived: [] }
+  if (pack.reason) return refuse(conflict(pack.reason))
 
   const page = await resolvePageToken(clientId, command.page_id)
   if (isRefusal(page)) return refuse(page)
@@ -473,6 +486,12 @@ export async function runDailyPlanPublish(input: RunDailyPlanPublishInput): Prom
       })
 
   const merged = [...alreadyPublished, ...outcome.published]
+  const receiptAt = new Date().toISOString()
+  const sentNow = new Set(outcome.published.map(post => post.date))
+  const waivedAll = [
+    ...(previous?.week_pack_waived ?? []),
+    ...pack.waived.filter(entry => sentNow.has(entry.date)).map(entry => ({ ...entry, at: receiptAt })),
+  ]
   const receipt: CampaignDailyPublishMeta = {
     schema_version: 1,
     event_name: DAILY_PLAN_POST_PUBLISHED_EVENT,
@@ -486,7 +505,7 @@ export async function runDailyPlanPublish(input: RunDailyPlanPublishInput): Prom
     page_id: command.page_id,
     publishing_authorization: 'AUTHORIZED',
     approved_by_user_id: approvedByUserId,
-    created_at: new Date().toISOString(),
+    created_at: receiptAt,
     published: merged,
     failed: outcome.failed,
     event_ids: [...(previous?.event_ids ?? []), ...outcome.eventIds],
@@ -496,6 +515,7 @@ export async function runDailyPlanPublish(input: RunDailyPlanPublishInput): Prom
     // Preserve prior recalls so a re-publish doesn't lose the audit trail
     // (the recall entries live on the receipt, not on separate rows).
     ...(previous?.recalled ? { recalled: previous.recalled } : {}),
+    ...(waivedAll.length > 0 ? { week_pack_waived: waivedAll } : {}),
   }
 
   // Posts are already live at this point. If the receipt cannot be stored we

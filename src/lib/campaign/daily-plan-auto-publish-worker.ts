@@ -19,6 +19,8 @@
  *                   allow-list both say so; practice writes nothing
  *   week pack       a live date needs the pack card for the week that contains
  *                   that date; missing, refused, or unreadable skips that date
+ *                   (a client's waiver lets a missing/undecided card through;
+ *                   a refused card or a failed read still skips: publish-gate.ts)
  *
  * All I/O is injected so the sweep can be exercised end to end without a
  * network: see `__tests__/daily-plan-auto-publish-worker.test.ts`.

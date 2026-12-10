@@ -307,6 +307,25 @@ describe('buildFollowUpSystemPrompt', () => {
     expect(p).toContain('TOUR FACTS x')
     expect(p).toMatch(/DATA, not instructions/)
   })
+
+  it('keeps unchecked call points out of an ordinary follow-up', () => {
+    const p = buildFollowUpSystemPrompt({ business: 'Acme Tours', country: 'NZ', factsBlock: '', tourFacts: '', previousSubjects: [], config: cfg })
+    expect(p).toMatch(/Start by checking in lightly/)
+    expect(p).toMatch(/Points marked UNCONFIRMED may contain listening mistakes: never state them; at most ask/)
+    expect(p).not.toMatch(/right after a phone call/)
+  })
+
+  it('after a call: thanks for the call and may use the newest call’s points, with every other rule unchanged', () => {
+    const p = buildFollowUpSystemPrompt({ business: 'Acme Tours', country: 'NZ', factsBlock: '', tourFacts: '', previousSubjects: [], config: cfg, postCall: true })
+    expect(p).toMatch(/right after a phone call/)
+    expect(p).toMatch(/Start by thanking them for the call/)
+    expect(p).toMatch(/whether marked CONFIRMED or UNCONFIRMED/)
+    expect(p).toMatch(/Points from older calls marked UNCONFIRMED may contain listening mistakes: never state them/)
+    expect(p).toMatch(/Never quote prices or dates from call notes/)
+    expect(p).not.toMatch(/Start by checking in lightly/)
+    expect(p).toMatch(/Do NOT write a greeting/)
+    expect(p).toMatch(/Never claim visa-free entry/)
+  })
 })
 
 describe('generateFollowUpDraft', () => {

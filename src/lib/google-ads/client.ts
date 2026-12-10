@@ -124,6 +124,37 @@ function buildHeaders(creds: GoogleAdsCreds, accessToken: string): Record<string
 // ── Campaign operations ───────────────────────────────────────────────────────
 
 /**
+ * One-line summary of a Google Ads API error body. The body is pretty-printed
+ * JSON and the reason that matters (e.g. `authorizationError:
+ * USER_PERMISSION_DENIED`) sits after the generic "caller does not have
+ * permission" message, so a plain prefix slice cuts it off. Falls back to the
+ * first 300 characters when the body is not that shape.
+ */
+export function summarizeGoogleAdsError(body: string): string {
+  try {
+    const parsed = JSON.parse(body) as {
+      error?: {
+        status?: string
+        message?: string
+        details?: Array<{ errors?: Array<{ errorCode?: Record<string, unknown>; message?: string }> }>
+      }
+    }
+    const err = parsed.error
+    if (!err) return body.slice(0, 300)
+    const codes = (err.details ?? [])
+      .flatMap(d => d.errors ?? [])
+      .map(e => {
+        const code = Object.entries(e.errorCode ?? {}).map(([k, v]) => `${k}=${String(v)}`).join(',')
+        return [code, e.message].filter(Boolean).join(' — ')
+      })
+      .filter(Boolean)
+    return [err.status, err.message, ...codes].filter(Boolean).join(' | ').slice(0, 600)
+  } catch {
+    return body.slice(0, 300)
+  }
+}
+
+/**
  * List campaigns for a customer account using Google Ads Query Language (GAQL).
  * Returns up to `limit` campaigns, active/paused only (excludes REMOVED).
  */
@@ -162,7 +193,7 @@ export async function listCampaigns(
 
   if (!res.ok) {
     const body = await res.text().catch(() => '')
-    console.error(`[google-ads/client] listCampaigns HTTP ${res.status}:`, body.slice(0, 300))
+    console.error(`[google-ads/client] listCampaigns HTTP ${res.status}:`, summarizeGoogleAdsError(body))
     return []
   }
 
@@ -225,7 +256,7 @@ export async function getCampaign(
 
   if (!res.ok) {
     const body = await res.text().catch(() => '')
-    console.error(`[google-ads/client] getCampaign HTTP ${res.status}:`, body.slice(0, 300))
+    console.error(`[google-ads/client] getCampaign HTTP ${res.status}:`, summarizeGoogleAdsError(body))
     return null
   }
 
@@ -288,7 +319,7 @@ export async function setCampaignStatus(
 
   if (!res.ok) {
     const body = await res.text().catch(() => '')
-    console.error(`[google-ads/client] setCampaignStatus HTTP ${res.status}:`, body.slice(0, 300))
+    console.error(`[google-ads/client] setCampaignStatus HTTP ${res.status}:`, summarizeGoogleAdsError(body))
     return false
   }
 
@@ -330,7 +361,7 @@ export async function setCampaignBudget(
 
   if (!res.ok) {
     const body = await res.text().catch(() => '')
-    console.error(`[google-ads/client] setCampaignBudget HTTP ${res.status}:`, body.slice(0, 300))
+    console.error(`[google-ads/client] setCampaignBudget HTTP ${res.status}:`, summarizeGoogleAdsError(body))
     return false
   }
 
@@ -377,7 +408,7 @@ export async function addCampaignNegativeKeyword(
 
   if (!res.ok) {
     const body = await res.text().catch(() => '')
-    console.error(`[google-ads/client] addCampaignNegativeKeyword HTTP ${res.status}:`, body.slice(0, 300))
+    console.error(`[google-ads/client] addCampaignNegativeKeyword HTTP ${res.status}:`, summarizeGoogleAdsError(body))
     return null
   }
 
@@ -482,8 +513,8 @@ export async function fetchAccountInsightsResult(
 
   if (!res.ok) {
     const body = await res.text().catch(() => '')
-    console.error(`[google-ads/client] fetchAccountInsights HTTP ${res.status}:`, body.slice(0, 300))
-    return { ok: false, status: res.status, reason: body.replace(/\s+/g, ' ').trim().slice(0, 200) || 'empty error body' }
+    console.error(`[google-ads/client] fetchAccountInsights HTTP ${res.status}:`, summarizeGoogleAdsError(body))
+    return { ok: false, status: res.status, reason: summarizeGoogleAdsError(body).slice(0, 300) || 'empty error body' }
   }
 
   const json = (await res.json()) as {

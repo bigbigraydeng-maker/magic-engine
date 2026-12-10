@@ -101,6 +101,9 @@ let rpcCalls: Array<Record<string, unknown>> = []
 /** `clients.leads_config` 的假返回（view=priority 用它认「自己人」邮箱域名）。 */
 let clientsLeadsConfig: unknown = null
 let identityRows: Row[] = []
+/** `contact_stage_events` / `client_pipeline_stages` 的假返回；个别测试按需改。 */
+let stageEventRows: Row[] = []
+let stageRowsOverride: Row[] | null = null
 /** `ad_strategy_configs` 的假返回（合格客人阶段）；默认没设。 */
 let qualifiedConfig: { data: unknown; error: { message: string } | null } = { data: null, error: null }
 
@@ -142,6 +145,8 @@ function fakeDb(table: string) {
       rec.range = [from, to]
       return builder
     },
+    gte: () => builder,
+    limit: () => builder,
     maybeSingle: () =>
       Promise.resolve(
         table === 'clients' ? { data: { leads_config: clientsLeadsConfig }, error: null }
@@ -159,7 +164,8 @@ function fakeDb(table: string) {
           : CONTACTS
         return resolve({ data, count: null, error: null })
       }
-      if (table === 'client_pipeline_stages') return resolve({ data: STAGES, error: null })
+      if (table === 'client_pipeline_stages') return resolve({ data: stageRowsOverride ?? STAGES, error: null })
+      if (table === 'contact_stage_events') return resolve({ data: stageEventRows, error: null })
       if (table === 'contact_identities') return resolve({ data: identityRows, error: null })
       if (table === 'contact_touchpoints') {
         // 排序用的「最新触点」扫描没有 .in('contact_id', …)；取页用的有。
@@ -175,6 +181,21 @@ function fakeDb(table: string) {
   return builder
 }
 
+/** 把某张表的读取卡住不返回，用来看别的查询是不是已经发出。返回放行函数。 */
+function holdTable(held: string): () => void {
+  let release!: () => void
+  const ready = new Promise<void>((resolve) => { release = resolve })
+  ;(supabaseAdmin.from as ReturnType<typeof vi.fn>).mockImplementation((table: string) => {
+    const builder = fakeDb(table)
+    if (table === held) {
+      const then = builder.then as (resolve: (v: unknown) => unknown) => unknown
+      builder.then = (resolve: (v: unknown) => unknown) => ready.then(() => then(resolve))
+    }
+    return builder
+  })
+  return release
+}
+
 async function get(clientId: string, qs = '') {
   const req = new NextRequest(`http://localhost/api/clients/${clientId}/crm/contacts${qs}`)
   const res = await GET(req, { params: { id: clientId } })
@@ -183,6 +204,8 @@ async function get(clientId: string, qs = '') {
 
 beforeEach(() => {
   identityRows = []
+  stageEventRows = []
+  stageRowsOverride = null
   resetBriefCacheForTests()
   recorded = []
   scanRows = null
@@ -364,6 +387,21 @@ describe('GET contacts — 分页形状', () => {
       expect(touchIdx).toBeLessThan(rowsIdx)
       // 只读这一页的触点一次，不重复读
       expect(recorded.filter((r) => r.table === 'contact_touchpoints' && r.ins.some(([c]) => c === 'contact_id'))).toHaveLength(1)
+    })
+
+    it('这一页还在读时，「谁在看官网」已经发出查询（不排在最后）', async () => {
+      rpcRows = [{ id: 'a1', total: 3 }]
+      const release = holdTable('contacts')
+      const request = get('client-a', '?page=1&perPage=100')
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        const clicks = recorded.find((r) => r.table === 'crm_email_link_clicks')
+        expect(clicks?.eqs).toContainEqual(['client_id', 'client-a'])
+      } finally {
+        release()
+      }
+      expect((await request).status).toBe(200)
+      expect(recorded.filter((r) => r.table === 'crm_email_link_clicks')).toHaveLength(1)
     })
 
     it('函数还没装上（报错）→ 退回老路径，页面照样 200 且按触点排序', async () => {
@@ -604,6 +642,38 @@ describe('GET contacts — view=priority（WP3 R5 接线）', () => {
       expect(timing).toContain(`${step};dur=`)
     }
     expect(timing).not.toMatch(/cts|@/)
+  })
+
+  it('整批触点还没读完时，「谁在看官网」和今天的阶段变更已经发出查询（不排在名单后面）', async () => {
+    const release = holdTable('contact_touchpoints')
+    const request = get('cts', '?view=priority')
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      const clicks = recorded.find((r) => r.table === 'crm_email_link_clicks')
+      expect(clicks?.eqs).toContainEqual(['client_id', 'cts'])
+      const events = recorded.find((r) => r.table === 'contact_stage_events')
+      expect(events?.eqs).toContainEqual(['client_id', 'cts'])
+    } finally {
+      release()
+    }
+    expect((await request).status).toBe(200)
+    // 提前发出不等于多读一次。
+    for (const table of ['crm_email_link_clicks', 'contact_stage_events', 'client_pipeline_stages']) {
+      expect(recorded.filter((r) => r.table === table)).toHaveLength(1)
+    }
+    expect(recorded.filter((r) => r.table === 'clients' && r.columns === 'leads_config, country')).toHaveLength(1)
+  })
+
+  it('今天才被推进到「不再联系」阶段的人留在原位（提前读阶段变更不改结果）', async () => {
+    stageRowsOverride = [{ stage_key: 'quoted', label: '已付定金', marketing_action: 'suppress', is_terminal: false }]
+    const hotIds = async () => {
+      const { body } = await get('cts', '?view=priority&open=hot,cold')
+      const hot = (body.sections as Array<{ key: string; items: Array<{ contactId: string }> | null }>).find((s) => s.key === 'hot')
+      return (hot?.items ?? []).map((row) => row.contactId)
+    }
+    expect(await hotIds()).not.toContain('a1')
+    stageEventRows = [{ contact_id: 'a1', from_stage: null, created_at: new Date().toISOString() }]
+    expect(await hotIds()).toContain('a1')
   })
 
   it('联系人还在读取时，并行开始补全资料和摘要查询', async () => {

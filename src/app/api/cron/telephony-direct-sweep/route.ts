@@ -9,6 +9,7 @@ import { directFallbackEnabled, runDirectTelephonySweep } from '@/lib/telephony/
 import { processRawEvent } from '@/lib/telephony/voipline/process'
 import { supabaseTelephonyStore } from '@/lib/telephony/voipline/store'
 import { supabaseSweepDeps } from '@/lib/inngest/functions/telephony-analysis'
+import { announceCallAnalysed } from '@/lib/inngest/functions/crm-post-call-draft'
 import { runCallAnalysis } from '@/lib/telephony/transcribe/pipeline'
 import { supabaseAnalysisStore } from '@/lib/telephony/transcribe/store'
 import { deepseekAnalyzer, twilioTranscriber } from '@/lib/telephony/transcribe/vendors'
@@ -32,11 +33,15 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       store: supabaseTelephonyStore,
       processRaw: (id) => processRawEvent(supabaseTelephonyStore, id),
       analysisDeps: supabaseSweepDeps,
-      analyse: (c) =>
-        runCallAnalysis(
+      analyse: async (c) => {
+        const result = await runCallAnalysis(
           { store: supabaseAnalysisStore, transcribe: twilioTranscriber, analyze: deepseekAnalyzer, env: (n) => process.env[n] },
           { clientId: c.client_id, provider: c.provider, providerCallId: c.provider_call_id },
-        ),
+        )
+        // 分析做完：告诉 CRM（电话后自动起草用）。不抛错，不影响这一轮。
+        await announceCallAnalysed(result.status, c)
+        return result
+      },
     })
     const crm = receipt.crm
     const an = receipt.analysis
