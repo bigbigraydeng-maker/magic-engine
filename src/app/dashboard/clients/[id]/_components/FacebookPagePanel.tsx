@@ -20,6 +20,7 @@
  */
 
 import React, { useCallback, useEffect, useState } from 'react'
+import { InstagramViaMetaLine } from './InstagramViaMetaLine'
 
 interface Props {
   clientId: string
@@ -318,6 +319,11 @@ const META_RESULT: Record<string, { ok: boolean; text: string }> = {
     ok: false,
     text: '这个客户还没配好「发布到哪个 Facebook 主页」，所以没法发起发布授权。请先在「视频工厂配置」里把发布主页填好，再点「重新授权 Meta 发布权限」。',
   },
+  scopes_dropped: {
+    ok: false,
+    // 2026-12-11：重新授权给的权限比这个主页原来有的少 → 回调什么都没写，原来那份照常用。
+    text: '这次授权比原来少了权限，ME 没有换上这次的授权，原来的继续在用（私信、表单客人、评论回复、发帖都不受影响）。请用原来那个 Facebook 账号再点一次，授权页上的权限全部保持打开、CTS 这类主页保持勾上。',
+  },
   denied: { ok: false, text: '授权取消了，没有任何改动。要接私信的话再点一次。' },
   no_pages: {
     ok: false,
@@ -354,6 +360,7 @@ function ConnectMeta({
   verification: Verification | null
 }) {
   const [outcome, setOutcome] = useState<string | null>(null)
+  const [dropped, setDropped] = useState<string | null>(null)
   const canReauthPublish = Boolean(publishTargetPageId)
 
   // The callback hands its verdict back through the URL; read it once, then
@@ -363,7 +370,9 @@ function ConnectMeta({
     const meta = url.searchParams.get('meta')
     if (!meta) return
     setOutcome(meta)
+    setDropped(url.searchParams.get('dropped'))
     url.searchParams.delete('meta')
+    url.searchParams.delete('dropped')
     window.history.replaceState({}, '', url.toString())
   }, [])
 
@@ -392,8 +401,10 @@ function ConnectMeta({
           }`}
         >
           {result.text}
+          {outcome === 'scopes_dropped' && dropped && <span className="mt-1 block font-semibold">少了：{dropped.split(',').join('、')}</span>}
         </div>
       )}
+      {(outcome === 'publish_ready' || outcome === 'connected') && <InstagramViaMetaLine clientId={clientId} />}
 
       {(showInboxButton || showPublishButton) && (
         <div className="flex flex-wrap items-center gap-2">

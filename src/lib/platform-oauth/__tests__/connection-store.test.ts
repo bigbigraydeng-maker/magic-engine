@@ -24,6 +24,7 @@ import {
   listSocialConnectionFacts,
   confirmSocialConnectionWrite,
   getConnectionById,
+  readConnectionScopes,
   revokeConnection,
 } from '../connection-store'
 import { PLATFORM_PROVIDERS, CONNECTION_STATUS } from '../vocabulary'
@@ -109,6 +110,39 @@ describe('listSocialConnectionFacts', () => {
     chain.in.mockResolvedValue({ data: null, error: { message: 'private database detail' } })
     mocks.from.mockReturnValue(chain)
     await expect(listSocialConnectionFacts('client-xyz')).rejects.toThrow('Social connection facts unavailable')
+  })
+})
+
+describe('readConnectionScopes', () => {
+  const key = { clientId: 'client-xyz', provider: 'meta', accountId: '1616575215312482' }
+  function readChain(result: unknown) {
+    const chain = { select: vi.fn(), eq: vi.fn(), neq: vi.fn() }
+    chain.select.mockReturnValue(chain)
+    chain.eq.mockReturnValue(chain)
+    chain.neq.mockResolvedValue(result)
+    mocks.from.mockReturnValue(chain)
+    return chain
+  }
+  it('reads only the scopes column of this exact, not-revoked connection', async () => {
+    const chain = readChain({ data: [{ scopes: ['pages_show_list', 'leads_retrieval'] }], error: null })
+    expect(await readConnectionScopes(key)).toEqual(['pages_show_list', 'leads_retrieval'])
+    expect(chain.select).toHaveBeenCalledWith('scopes')
+    expect(chain.eq).toHaveBeenCalledWith('client_id', 'client-xyz')
+    expect(chain.eq).toHaveBeenCalledWith('provider', 'meta')
+    expect(chain.eq).toHaveBeenCalledWith('account_id', '1616575215312482')
+    expect(chain.neq).toHaveBeenCalledWith('status', CONNECTION_STATUS.REVOKED)
+  })
+  it('returns null when there is no live connection (a first connect)', async () => {
+    readChain({ data: [], error: null })
+    expect(await readConnectionScopes(key)).toBeNull()
+  })
+  it.each([
+    ['a read error', { data: null, error: { message: 'x' } }],
+    ['scopes it cannot read', { data: [{ scopes: 'pages_show_list' }], error: null }],
+    ['two live rows', { data: [{ scopes: [] }, { scopes: [] }], error: null }],
+  ])('throws on %s so the callback never overwrites blind', async (_label, result) => {
+    readChain(result)
+    await expect(readConnectionScopes(key)).rejects.toThrow()
   })
 })
 

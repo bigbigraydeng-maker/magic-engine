@@ -6,6 +6,8 @@
  * Every function returns a `LiteResult`; nothing throws for expected outcomes.
  */
 import {
+  BLOCKED_ASSET_LIST_UNREADABLE,
+  DROPPED_AT_AUTHORIZE_REASON,
   MISSED_BEFORE_AUTHORIZE_REASON,
   SYSTEM_AUTHORIZER_EMAIL,
   SYSTEM_AUTHORIZER_USER_ID,
@@ -21,6 +23,11 @@ export interface LiteServicePorts {
   adminEmails: { has(email: string): boolean }
   /** Re-download the file and compare its hash. Injected: the service never touches the network. */
   checkFile(item: LiteItem): Promise<LiteFileCheck>
+  /**
+   * Items whose picture (or the original photo it was made from) is on the client's blocked-asset list, with the
+   * problem codes to add; 'unreadable' when the list or the library cannot be read (nothing may then go ahead).
+   */
+  blockedItems(clientId: string, items: LiteItem[]): Promise<ReadonlyMap<string, string[]> | 'unreadable'>
   sendEvent(event: { id: string; name: string; data: Record<string, unknown> }): Promise<void>
 }
 
@@ -163,6 +170,19 @@ function uniqueInOrder(codes: string[]): string[] {
   return out
 }
 
+/** The blocked-asset lookup; a thrown error counts as unreadable (fail closed). */
+async function readBlockedItems(
+  ports: LiteServicePorts,
+  clientId: string,
+  items: LiteItem[],
+): Promise<ReadonlyMap<string, string[]> | 'unreadable'> {
+  try {
+    return await ports.blockedItems(clientId, items)
+  } catch {
+    return 'unreadable'
+  }
+}
+
 /** Load the pack and its items, or a 404 when either is missing. */
 async function loadPackAndItems(
   ports: LiteServicePorts,
@@ -201,10 +221,11 @@ async function buildPreviewItems(
   pageId: string | null | undefined,
   now: Date,
   lifetimeDays: number,
+  blocked: ReadonlyMap<string, string[]>,
 ): Promise<{ previewItems: LitePreviewItem[]; allProblems: string[] }> {
   const checked = await mapWithLimit(items, PREVIEW_CHECK_CONCURRENCY, async (item) => ({
     item,
-    problems: await itemProblems(ports, item, pageId, now, lifetimeDays),
+    problems: [...(await itemProblems(ports, item, pageId, now, lifetimeDays)), ...(blocked.get(item.item_id) ?? [])],
   }))
   const previewItems: LitePreviewItem[] = checked.map(({ item, problems }) => ({
     item_id: item.item_id,
@@ -264,6 +285,7 @@ async function previewCore(input: {
 
   const registration = await input.ports.store.getClientRegistration(input.clientId)
   const state = packState(pack, input.now)
+  const blocked = await readBlockedItems(input.ports, input.clientId, items)
 
   const { previewItems, allProblems } = await buildPreviewItems(
     input.ports,
@@ -271,8 +293,10 @@ async function previewCore(input: {
     registration?.facebook_page_id ?? null,
     input.now,
     lifetime.value,
+    blocked === 'unreadable' ? new Map() : blocked,
   )
   const blocking = packBlocking(allProblems, registration?.client_status, state)
+  if (blocked === 'unreadable') blocking.push(BLOCKED_ASSET_LIST_UNREADABLE)
 
   const expiresAt = new Date(input.now.getTime() + lifetime.value * DAY_MS).toISOString()
 
@@ -485,6 +509,8 @@ export type LiteSystemAuthorizeOutcome =
       missed_count: number
       /** The items recorded as missed because their time passed before the week was authorised. */
       missed_item_ids: string[]
+      /** The items left out because a check failed on them (recorded as missed; the rest of the week goes). */
+      dropped: LitePreviewItem[]
       first_slot: string
       last_slot: string
     }
@@ -495,13 +521,13 @@ export type LiteSystemAuthorizeOutcome =
  * If settling fails the item is put back to pending, so it is never left claimed (a claim left behind would later
  * read as "not sure whether it was sent").
  */
-async function markOverdueMissed(ports: LiteServicePorts, itemIds: string[], now: Date): Promise<string[]> {
+async function markItemsMissed(ports: LiteServicePorts, itemIds: string[], reasonCode: string, now: Date): Promise<string[]> {
   const missed: string[] = []
   for (const itemId of itemIds) {
     const claimed = await ports.store.claimItem(itemId, now)
     if (claimed === null) continue
     try {
-      if (await ports.store.settleItem({ itemId, to: 'MISSED', reasonCode: MISSED_BEFORE_AUTHORIZE_REASON, now })) missed.push(itemId)
+      if (await ports.store.settleItem({ itemId, to: 'MISSED', reasonCode, now })) missed.push(itemId)
     } catch (error: unknown) {
       await ports.store.settleItem({ itemId, to: 'PENDING', reasonCode: null, now }).catch(() => false)
       throw error
@@ -524,10 +550,11 @@ function switchBasis(input: SystemAuthorizeSwitch): string | null {
 
 /**
  * The system authoriser (a client that switched on automatic Story authorisation). Runs the very same preview
- * checks a person sees. One difference: items whose time already passed are left out — recorded as missed, never
- * sent late — instead of holding the whole week back. Anything else that blocks a person blocks the system too;
- * then it returns the preview (overdue items left out) so the caller can say what is stuck. Recorded under the
- * system identity, never a person's. The client's switch and the kill switch are required inputs: off = refused.
+ * checks a person sees. One difference: one item never holds the whole week back. Items whose time already passed,
+ * and items with a failed check (a picture on the client's blocked list included), are left out —
+ * recorded as missed, never sent — and the rest is authorised. Only pack-wide problems or nothing left to send hold
+ * the week; then it returns the preview so the caller can say what is stuck. Recorded under the system identity,
+ * never a person's. The client's switch and the kill switch are required inputs: off = refused.
  */
 export async function authorizeLitePackAsSystem(input: {
   ports: LiteServicePorts
@@ -550,7 +577,10 @@ export async function authorizeLitePackAsSystem(input: {
   }
 
   // Status is not part of the content hash, so the preview's hash still holds after this.
-  const missed = await markOverdueMissed(input.ports, verdict.overdueItemIds, input.now)
+  const missed = await markItemsMissed(input.ports, verdict.overdueItemIds, MISSED_BEFORE_AUTHORIZE_REASON, input.now)
+  const droppedIds = await markItemsMissed(input.ports, verdict.droppedItems.map((item) => item.item_id), DROPPED_AT_AUTHORIZE_REASON, input.now)
+  // An item that could not be set aside (someone else touched it) must not go out unnoticed: stop, try next sweep.
+  if (droppedIds.length !== verdict.droppedItems.length) return fail(409, 'DROPPED_ITEM_NOT_SET_ASIDE')
   const written = await writeAuthorization({
     ports: input.ports,
     packId: input.packId,
@@ -572,6 +602,7 @@ export async function authorizeLitePackAsSystem(input: {
     item_count: slots.length,
     missed_count: missed.length,
     missed_item_ids: missed,
+    dropped: verdict.droppedItems,
     first_slot: slots[0],
     last_slot: slots[slots.length - 1],
   })
