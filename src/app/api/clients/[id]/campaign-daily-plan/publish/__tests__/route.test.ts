@@ -21,6 +21,11 @@ vi.mock('@/lib/meta/first-comment', async importOriginal => ({
   ...(await importOriginal<typeof import('@/lib/meta/first-comment')>()),
   ensureFacebookFirstComment: vi.fn(),
 }))
+// The weekly-plan gate has its own tests (publish-gate.test.ts); here it is a switch the route must obey.
+vi.mock('@/lib/social/weekly-plan/publish-gate', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/lib/social/weekly-plan/publish-gate')>()),
+  lookupWeekPackDecision: vi.fn(),
+}))
 
 import { POST } from '../route'
 import { requirePaidClientAccess } from '@/lib/auth/client-access'
@@ -30,6 +35,7 @@ import { listFreshClaims } from '@/lib/campaign/daily-plan-auto-publish-worker-s
 import { getMetaTokenForClient, getStoredPageToken } from '@/lib/meta/token-manager'
 import { getPageAccessToken, publishPagePhotoPost } from '@/lib/meta/page-posts'
 import { ensureFacebookFirstComment } from '@/lib/meta/first-comment'
+import { lookupWeekPackDecision } from '@/lib/social/weekly-plan/publish-gate'
 import {
   CampaignDailyPublishMetaSchema,
   DailyPlanPostPublishedEventSchema,
@@ -46,6 +52,7 @@ const mockGetStoredPageToken = vi.mocked(getStoredPageToken)
 const mockGetPageToken = vi.mocked(getPageAccessToken)
 const mockPublish = vi.mocked(publishPagePhotoPost)
 const mockFirstComment = vi.mocked(ensureFacebookFirstComment)
+const mockWeekPack = vi.mocked(lookupWeekPackDecision)
 
 const CLIENT_ID = 'c0000000-0000-0000-0000-000000000000'
 const CAMPAIGN_ID = 'a0000000-0000-0000-0000-000000000001'
@@ -267,6 +274,7 @@ beforeEach(() => {
   allow()
   mockFirstComment.mockResolvedValue('comment_1')
   mockFreshClaims.mockResolvedValue([])
+  mockWeekPack.mockResolvedValue({ read: 'approved', basis: null })
 })
 
 afterEach(() => {
@@ -1374,3 +1382,121 @@ describe('publish bridge — never races the unattended publisher', () => {
   })
 })
 
+describe('publish bridge — weekly plan gate and the client waiver', () => {
+  it('🔴 no approved weekly plan and no waiver: refused before token lookup or Facebook', async () => {
+    stubTables()
+    armProvider()
+    mockWeekPack.mockResolvedValue({ read: 'missing', basis: null })
+
+    const response = await POST(request({ no_publish: false }), params)
+
+    expect(response.status).toBe(409)
+    expect((await response.json()).error).toBe('WEEK_PACK_MISSING')
+    expect(mockGetStoredPageToken).not.toHaveBeenCalled()
+    expect(mockPublish).not.toHaveBeenCalled()
+    expect(updateSpy).not.toHaveBeenCalled()
+  })
+
+  it('sent under the waiver: the receipt names every such date and the basis', async () => {
+    stubTables()
+    armProvider()
+    mockWeekPack.mockResolvedValue({ read: 'waived', basis: 'PM asked for this on 2026-12-09' })
+
+    const response = await POST(request({ no_publish: false }), params)
+    const json = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(mockPublish).toHaveBeenCalledTimes(2)
+    expect(json.receipt.week_pack_waived.map((entry: { date: string }) => entry.date)).toEqual(DATES)
+    expect(json.receipt.week_pack_waived[0]).toMatchObject({ basis: 'PM asked for this on 2026-12-09' })
+    expect(CampaignDailyPublishMetaSchema.safeParse(json.receipt).success).toBe(true)
+    const written = updateSpy.mock.calls[0][0] as { plan_data: { publish_meta: { week_pack_waived: unknown[] } } }
+    expect(written.plan_data.publish_meta.week_pack_waived).toHaveLength(2)
+  })
+
+  it('🔴 only dates that actually went out are written as sent under the waiver', async () => {
+    stubTables()
+    armProvider()
+    mockWeekPack.mockResolvedValue({ read: 'waived', basis: 'PM asked for this on 2026-12-09' })
+    mockPublish.mockReset()
+    mockPublish
+      .mockRejectedValueOnce(new Error('publishPagePhotoPost: image url unreachable'))
+      .mockResolvedValueOnce({
+        postId: `${PAGE_ID}_1750000093`,
+        postIdSource: 'post_id',
+        permalink: `https://www.facebook.com/${PAGE_ID}_1750000093`,
+        raw: { post_id: `${PAGE_ID}_1750000093` },
+      } as never)
+
+    const json = await (await POST(request({ no_publish: false }), params)).json()
+
+    expect(json.status).toBe('PARTIAL')
+    expect(json.receipt.week_pack_waived.map((entry: { date: string }) => entry.date)).toEqual([DATES[1]])
+  })
+
+  it('approved plan: the receipt carries no waiver entry', async () => {
+    stubTables()
+    armProvider()
+
+    const json = await (await POST(request({ no_publish: false }), params)).json()
+
+    expect(json.status).toBe('PUBLISHED')
+    expect(json.receipt).not.toHaveProperty('week_pack_waived')
+  })
+
+  it('🔴 a waived read with no recorded reason is refused rather than sent untraced', async () => {
+    stubTables()
+    armProvider()
+    mockWeekPack.mockResolvedValue({ read: 'waived', basis: null })
+
+    const response = await POST(request({ no_publish: false }), params)
+
+    expect(response.status).toBe(409)
+    expect((await response.json()).error).toBe('WEEK_PACK_UNREADABLE')
+    expect(mockPublish).not.toHaveBeenCalled()
+  })
+
+  it('a waiver entry from an earlier run is kept on the next receipt', async () => {
+    const earlier = { date: DATES[0], basis: 'PM asked for this on 2026-12-09', at: '2026-09-02T00:00:00.000Z' }
+    stubTables({
+      plan: planData({
+        publish_meta: {
+          schema_version: 1,
+          event_name: 'daily_plan.post.published',
+          status: 'PARTIAL',
+          request_id: '30000000-0000-0000-0000-000000000001',
+          client_id: CLIENT_ID,
+          campaign_id: CAMPAIGN_ID,
+          plan_id: PLAN_ID,
+          plan_revision: PLAN_REVISION,
+          review_revision: REVIEW_REVISION,
+          page_id: PAGE_ID,
+          publishing_authorization: 'AUTHORIZED',
+          approved_by_user_id: USER_ID,
+          created_at: '2026-09-02T00:00:00.000Z',
+          published: [{
+            date: DATES[0],
+            idempotency_key: keyFor(DATES[0]),
+            post_id: `${PAGE_ID}_1750000001`,
+            post_id_source: 'post_id',
+            page_id: PAGE_ID,
+            published_at: '2026-09-02T00:00:00.000Z',
+            permalink: `https://www.facebook.com/${PAGE_ID}_1750000001`,
+            provider_response: { id: 'photo_0' },
+          }],
+          failed: [],
+          event_ids: [],
+          week_pack_waived: [earlier],
+        },
+      }),
+    })
+    armProvider()
+    mockWeekPack.mockResolvedValue({ read: 'waived', basis: 'PM asked for this on 2026-12-09' })
+
+    const json = await (await POST(request({ no_publish: false }), params)).json()
+
+    expect(mockPublish).toHaveBeenCalledTimes(1)
+    expect(json.receipt.week_pack_waived.map((entry: { date: string }) => entry.date)).toEqual(DATES)
+    expect(json.receipt.week_pack_waived[0]).toEqual(earlier)
+  })
+})
