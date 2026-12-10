@@ -4,6 +4,7 @@
  * the sweep itself so the sweep stays testable without a database.
  */
 import { supabaseAdmin } from '@/lib/supabase'
+import { publishTimesFor } from './daily-plan-post-times'
 import { isGlobalAdminEmail } from '@/lib/auth/whitelist'
 import { sendInngestEvent } from '@/lib/workflows/inngest-event'
 import { runDailyPlanPublish } from './daily-plan-publish-runner'
@@ -66,21 +67,6 @@ function postIdsOf(list: unknown): Record<string, string> {
   return out
 }
 
-/**
- * Each dated Post's own send time, wherever one is written; absent = the 08:00 default. A malformed value is kept
- * as written (the sweep refuses that date rather than guessing 08:00).
- */
-function publishTimesOf(bundles: unknown): Record<string, string> {
-  const out: Record<string, string> = {}
-  if (!Array.isArray(bundles)) return out
-  for (const bundle of bundles) {
-    if (!isRecord(bundle) || typeof bundle.date !== 'string' || !isRecord(bundle.post)) continue
-    const time = bundle.post.publish_time
-    if (time !== undefined && time !== null) out[bundle.date] = typeof time === 'string' ? time : JSON.stringify(time)
-  }
-  return out
-}
-
 function datesOf(list: unknown): string[] {
   if (!Array.isArray(list)) return []
   return list
@@ -116,7 +102,7 @@ export async function loadPlanState(planId: string, clientId: string): Promise<P
     receiptRecalledAt: latestRecalledAt(publishMeta.recalled),
     receiptUnknownFailedDates: unknownFailedDates(publishMeta.failed),
     publishedPostIds: postIdsOf(publishMeta.published),
-    publishTimes: publishTimesOf(planData.bundles),
+    publishTimes: publishTimesFor(planData),
   }
 }
 

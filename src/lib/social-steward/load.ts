@@ -12,15 +12,17 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { loadHandledWeekPacks } from '@/lib/pm-todo/week-pack-items'
-import { addCalendarDays, cadenceFromConfig, isoDate, targetWeek } from '@/lib/social/week-pack/cadence'
+import { addCalendarDays, cadenceFromConfig, isoDate, nzDateKey, targetWeek } from '@/lib/social/week-pack/cadence'
 import { weekPackSubject } from '@/lib/social/week-pack/facts'
 import { loadTargetWeekReels } from '@/lib/social/week-pack/load'
 import { reelTitle } from '@/lib/social/week-pack/manifest'
 import { reelCardMode, weeklyPackApprovalEnabled, type WeekPackEnv } from '@/lib/social/week-pack/switches'
 import { receiptText } from '@/lib/youtube-publish/receipt-text'
+import { readImagePostAutoAuthorize } from '@/lib/campaign/daily-plan-auto-authorize-rules'
+import { AUTO_PUBLISH_RUN_JOB, imagePostIssues } from '@/lib/campaign/daily-plan-auto-authorize-notice'
 import { filmFrom, type FilmReceipt } from './films'
-import { reviewHref, weekCardHref } from './links'
-import type { StewardClientFacts, StewardHourRun, StewardInput, StewardWeekCard, StewardYouTube } from './types'
+import { imagePostsHref, reviewHref, weekCardHref } from './links'
+import type { StewardClientFacts, StewardHourRun, StewardImagePosts, StewardInput, StewardWeekCard, StewardYouTube } from './types'
 
 /** 等审的片最多数到这么多，再多就写「50 条以上」。 */
 export const REVIEW_COUNT_CAP = 50
@@ -28,6 +30,8 @@ const RECEIPT_READ_CAP = 500
 const RECEIPT_COLUMNS = 'work_order_id, stage, status, reason, video_id, detail, created_at'
 /** 到点公开在傍晚，总管第二天早上推：往回看 24 小时正好盖住昨天那一次。 */
 export const HOUR_RUN_WINDOW_MS = 24 * 60 * 60 * 1000
+/** 图文每小时那一轮在 :20 跑，总管 07:25 推：往回看 2 小时取最近跑完的一轮（07:20 那轮没跑完就用 06:20 的）。 */
+export const IMAGE_RUN_WINDOW_MS = 2 * 60 * 60 * 1000
 
 interface ClientConfig {
   channelBound: boolean
@@ -161,6 +165,23 @@ async function readYouTube(db: SupabaseClient, input: StewardInput, channelBound
   return { state: 'on', connected: input.youtube_connected, card_mode: reelCardMode(env), films, truncated: reels.truncated, hour_runs: hourRuns }
 }
 
+/** 图文常设授权开着时：最近一轮每小时自动发布里要人动手的。没跑过、读不到 = 'unread'，不当成没事。 */
+async function readImagePosts(db: SupabaseClient, clientId: string, config: unknown, now: Date): Promise<StewardImagePosts> {
+  if (!readImagePostAutoAuthorize(config).enabled) return { state: 'off' }
+  const { data, error } = await db
+    .from('cron_run_logs')
+    .select('summary, started_at, finished_at')
+    .eq('job_name', AUTO_PUBLISH_RUN_JOB)
+    .gte('started_at', new Date(now.getTime() - IMAGE_RUN_WINDOW_MS).toISOString())
+    .order('started_at', { ascending: false })
+    .limit(3)
+  if (error) throw new Error(`image_post_run_read_failed: ${error.message}`)
+  const row = (Array.isArray(data) ? data : []).map(rec).find((r) => typeof r?.['finished_at'] === 'string') ?? null
+  if (!row) throw new Error('image_post_run_missing')
+  const found = imagePostIssues(row['summary'], clientId, nzDateKey(now.toISOString()))
+  return { state: 'on', practice: found.practice, issues: found.issues, href: imagePostsHref(clientId) }
+}
+
 async function orUnread<T>(label: string, read: () => Promise<T | 'unread'>): Promise<T | 'unread'> {
   try {
     return await read()
@@ -173,10 +194,11 @@ async function orUnread<T>(label: string, read: () => Promise<T | 'unread'>): Pr
 /** 一个客户今天早上的事实。永远不抛：读不到的那块是 'unread'。 */
 export async function loadStewardFacts(db: SupabaseClient, input: StewardInput, now: Date, env: WeekPackEnv): Promise<StewardClientFacts> {
   const config = await orUnread('client', () => readClientConfig(db, input.client_id))
-  const [review, weekCard, youtube] = await Promise.all([
+  const [review, weekCard, youtube, imagePosts] = await Promise.all([
     orUnread('review', () => readReview(db, input.client_id)),
     config === 'unread' ? Promise.resolve('unread' as const) : orUnread('week_card', () => readWeekCard(db, input.client_id, config.config, now, env)),
     config === 'unread' ? Promise.resolve('unread' as const) : orUnread('youtube', () => readYouTube(db, input, config.channelBound, now, env)),
+    config === 'unread' ? Promise.resolve('unread' as const) : orUnread('image_posts', () => readImagePosts(db, input.client_id, config.config, now)),
   ])
   return {
     client_id: input.client_id,
@@ -184,6 +206,7 @@ export async function loadStewardFacts(db: SupabaseClient, input: StewardInput, 
     review,
     week_card: weekCard,
     youtube,
+    image_posts: imagePosts,
     selftest_line: input.selftest_line,
   }
 }

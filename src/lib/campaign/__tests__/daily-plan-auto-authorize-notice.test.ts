@@ -1,95 +1,79 @@
 /**
- * What a person hears about the standing authorisation (daily-plan-auto-authorize-notice.ts) and how it is sent
- * (daily-plan-auto-authorize-notify.ts, with fakes). No repeats without a store: granted = once per grant, stuck =
- * once a day at the 09:xx NZ run.
+ * What a client's image posts need from a person, read from one hourly run's log (daily-plan-auto-authorize-notice.ts).
+ * Nothing is pushed hourly any more; the 07:25 steward message lists these.
  */
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
+import { imagePostIssues } from '../daily-plan-auto-authorize-notice'
 
-vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { from: vi.fn() } }))
+const TODAY = '2026-12-11'
 
-import { grantedNotice, hasNotice, stuckDigest, type NoticeWords } from '../daily-plan-auto-authorize-notice'
-import { notifyAutoAuthorize } from '../daily-plan-auto-authorize-notify'
-import type { AutoAuthorizePlanRecord, AutoAuthorizeSummary } from '../daily-plan-auto-authorize'
-
-const NINE_TWENTY_NZ = new Date('2026-12-10T20:20:00Z') // 09:20 on 12-11 in NZ (summer time)
-const TEN_TWENTY_NZ = new Date('2026-12-10T21:20:00Z')
-const WORDS: NoticeWords = { clientName: id => (id === 'c1' ? 'Client One' : 'Client Two'), postsHref: id => `https://app.test/${id}/posts`, live: true }
-
-function summary(records: AutoAuthorizePlanRecord[]): AutoAuthorizeSummary {
-  return { killed: false, clients: 2, records, quiet: { ALREADY_AUTHORIZED: 3, REVOKED: 1 } }
+function runLog(opts: { authorize?: unknown[]; sweep?: unknown[] }) {
+  return {
+    authorizations: 2,
+    records: opts.sweep ?? [],
+    auto_authorize: { ran: true, killed: false, clients: 2, counts: {}, quiet: { ALREADY_AUTHORIZED: 3 }, records: opts.authorize ?? [] },
+  }
 }
 
-const GRANTED: AutoAuthorizePlanRecord = { client_id: 'c1', plan_id: 'p1', result: 'authorized', dates: ['2026-12-14', '2026-12-15'] }
-const STALE: AutoAuthorizePlanRecord = { client_id: 'c1', plan_id: 'p2', result: 'skipped', reason: 'QUEUE_RECEIPT_STALE', dates: ['2026-12-16'] }
-const RACE: AutoAuthorizePlanRecord = { client_id: 'c2', plan_id: 'p3', result: 'skipped', reason: 'REVOKED_MEANWHILE (ROLLBACK_FAILED)', dates: ['2026-12-16'] }
-const BROKEN: AutoAuthorizePlanRecord = { client_id: 'c2', plan_id: '*', result: 'error', reason: 'plans unreadable' }
-
-describe('grantedNotice', () => {
-  it('names the client, the dates and where to stop it; nothing when nothing was granted', () => {
-    const another: AutoAuthorizePlanRecord = { client_id: 'c1', plan_id: 'p7', result: 'authorized', dates: ['2026-12-14'] }
-    const text = grantedNotice(summary([GRANTED, another, STALE]), WORDS)
-    expect(text).toContain('放行了 2 份方案')
-    expect(text).toContain('Client One（2 份）：12-14 2 条、12-15 1 条')
-    expect(text).toContain('https://app.test/c1/posts')
-    expect(text).toContain('停止自动发布')
-    expect(text).not.toContain('演练')
-    expect(grantedNotice(summary([STALE]), WORDS)).toBeNull()
+describe('imagePostIssues', () => {
+  it('lists plans the system could not grant, in plain words with what to do, for this client only', () => {
+    const out = imagePostIssues(runLog({
+      authorize: [
+        { client_id: 'c1', plan_id: 'p1', result: 'skipped', reason: 'PLAN_NOT_REVIEWED', dates: ['2026-12-12', '2026-12-13'] },
+        { client_id: 'c1', plan_id: 'p2', result: 'authorized', dates: ['2026-12-12'] },
+        { client_id: 'c2', plan_id: 'p9', result: 'skipped', reason: 'PLAN_NOT_REVIEWED', dates: ['2026-12-12'] },
+      ],
+    }), 'c1', TODAY)
+    expect(out.issues).toEqual([
+      { plan_id: 'p1', dates: ['2026-12-12', '2026-12-13'], what: '这份方案还没开始审', how: '在图文帖子页把帖子审完，下个整点系统会自己放行' },
+    ])
+    expect(out.practice).toBe(false)
   })
 
-  it('🔴 says so when the global real-publish switch is off: a granted date is only rehearsed', () => {
-    expect(grantedNotice(summary([GRANTED]), { ...WORDS, live: false })).toContain('到点只演练，不会真发')
-  })
-})
-
-describe('stuckDigest', () => {
-  it('only in the 09:xx NZ run: once a day, never once an hour', () => {
-    expect(stuckDigest(summary([STALE]), WORDS, NINE_TWENTY_NZ)).not.toBeNull()
-    expect(stuckDigest(summary([STALE]), WORDS, TEN_TWENTY_NZ)).toBeNull()
-  })
-
-  it('lists what is stuck and what to do, grouped by client; errors included, transient races left out', () => {
-    const text = stuckDigest(summary([GRANTED, STALE, RACE, BROKEN]), WORDS, NINE_TWENTY_NZ) ?? ''
-    expect(text).toContain('有 2 份方案系统放不了行')
-    expect(text).toContain('Client One（1 份）')
-    expect(text).toContain('方案（12-16）：审核后来改过')
-    expect(text).toContain('重新点一次「发布准备」')
-    expect(text).toContain('Client Two（1 份）')
-    expect(text).toContain('整个客户：系统出错了：plans unreadable')
-    expect(text).not.toContain('REVOKED_MEANWHILE')
+  it('leaves out skips the next run clears by itself; an error is listed with its reason', () => {
+    const out = imagePostIssues(runLog({
+      authorize: [
+        { client_id: 'c1', plan_id: 'p1', result: 'skipped', reason: 'GRANT_CHANGED_MEANWHILE' },
+        { client_id: 'c1', plan_id: 'p2', result: 'skipped', reason: 'PUBLISH_QUEUE_CONFLICT: x' },
+        { client_id: 'c1', plan_id: '*', result: 'error', reason: 'CLIENTS_UNREADABLE' },
+      ],
+    }), 'c1', TODAY)
+    expect(out.issues).toHaveLength(1)
+    expect(out.issues[0]).toMatchObject({ plan_id: '*', what: '系统出错了：CLIENTS_UNREADABLE' })
   })
 
-  it('🔴 a plan nobody has started reviewing is listed too, not passed over', () => {
-    const unreviewed: AutoAuthorizePlanRecord = { client_id: 'c1', plan_id: 'p8', result: 'skipped', reason: 'PLAN_NOT_REVIEWED', dates: ['2026-12-12', '2026-12-13'] }
-    expect(stuckDigest(summary([unreviewed]), WORDS, NINE_TWENTY_NZ)).toContain('方案（12-12、12-13）：这份方案还没开始审')
+  it('🔴 lists dates stopped from today on, one line per plan and reason; dates already past are history', () => {
+    const out = imagePostIssues(runLog({
+      sweep: [
+        { client_id: 'c1', plan_id: 'p1', date: '2026-12-11', mode: 'live', result: 'blocked', reason: 'POST_TIME_TOO_CLOSE' },
+        { client_id: 'c1', plan_id: 'p1', date: '2026-12-12', mode: 'live', result: 'blocked', reason: 'POST_TIME_TOO_CLOSE' },
+        { client_id: 'c1', plan_id: 'p2', date: '2026-12-10', mode: 'live', result: 'blocked', reason: 'ASSET_BLOCKED' },
+        { client_id: 'c1', plan_id: 'p3', date: '2026-12-12', mode: 'live', result: 'unknown_outcome' },
+        { client_id: 'c1', plan_id: 'p4', date: '2026-12-12', mode: 'live', result: 'published' },
+      ],
+    }), 'c1', TODAY)
+    expect(out.issues).toEqual([
+      expect.objectContaining({ plan_id: 'p1', dates: ['2026-12-11', '2026-12-12'], what: expect.stringContaining('太近') }),
+      expect.objectContaining({ plan_id: 'p3', dates: ['2026-12-12'], what: '发没发出去不确定，系统不会重发' }),
+    ])
   })
 
-  it('🔴 an unknown reason still shows up (never silently dropped)', () => {
-    const odd: AutoAuthorizePlanRecord = { client_id: 'c1', plan_id: 'p9', result: 'skipped', reason: 'SOMETHING_NEW', dates: ['2026-12-20'] }
-    expect(stuckDigest(summary([odd]), WORDS, NINE_TWENTY_NZ)).toContain('SOMETHING_NEW')
+  it('an unknown stop reason is still listed, with its code, never dropped', () => {
+    const out = imagePostIssues(runLog({
+      sweep: [{ client_id: 'c1', plan_id: 'p1', date: '2026-12-12', mode: 'live', result: 'blocked', reason: 'PRICE_FACT_UNVERIFIED' }],
+    }), 'c1', TODAY)
+    expect(out.issues[0].what).toBe('被发布前的检查拦下（PRICE_FACT_UNVERIFIED）')
   })
 
-  it('nothing stuck → no message, even in the digest hour', () => {
-    expect(stuckDigest(summary([GRANTED, RACE]), WORDS, NINE_TWENTY_NZ)).toBeNull()
-    expect(hasNotice(summary([RACE]), NINE_TWENTY_NZ)).toBe(false)
-    expect(hasNotice(summary([GRANTED]), TEN_TWENTY_NZ)).toBe(true)
-  })
-})
-
-describe('notifyAutoAuthorize', () => {
-  it('a quiet hour reads nothing and sends nothing', async () => {
-    const deps = { clientNames: vi.fn(async () => new Map<string, string>()), send: vi.fn(async () => 'sent'), live: true }
-    expect(await notifyAutoAuthorize(summary([STALE]), TEN_TWENTY_NZ, deps)).toEqual({ granted: null, digest: null })
-    expect(deps.clientNames).not.toHaveBeenCalled()
-    expect(deps.send).not.toHaveBeenCalled()
+  it('🔴 says when the dates were only rehearsed (the global real-publish switch is off)', () => {
+    const out = imagePostIssues(runLog({
+      sweep: [{ client_id: 'c1', plan_id: 'p1', date: '2026-12-12', mode: 'practice', result: 'would_publish' }],
+    }), 'c1', TODAY)
+    expect(out).toEqual({ practice: true, issues: [] })
   })
 
-  it('sends each message once and reports its delivery; unreadable names and a throwing sender never throw', async () => {
-    const send = vi.fn(async (text: string) => (text.includes('每日检查') ? 'no_chat_ids' : 'sent'))
-    const deps = { clientNames: vi.fn(async () => { throw new Error('db down') }), send, live: true }
-    expect(await notifyAutoAuthorize(summary([GRANTED, STALE]), NINE_TWENTY_NZ, deps)).toEqual({ granted: 'sent', digest: 'no_chat_ids' })
-    expect(send).toHaveBeenCalledTimes(2)
-    expect(send.mock.calls[0][0]).toContain('一个客户')
-    const throwing = { ...deps, clientNames: async () => new Map([['c1', 'Client One']]), send: async () => { throw new Error('boom') } }
-    expect(await notifyAutoAuthorize(summary([GRANTED]), TEN_TWENTY_NZ, throwing)).toEqual({ granted: 'send_failed', digest: null })
+  it('an empty or malformed log has nothing to list (the caller says "unread" when there is no log at all)', () => {
+    expect(imagePostIssues(null, 'c1', TODAY)).toEqual({ practice: false, issues: [] })
+    expect(imagePostIssues({ records: 'x', auto_authorize: [] }, 'c1', TODAY)).toEqual({ practice: false, issues: [] })
   })
 })

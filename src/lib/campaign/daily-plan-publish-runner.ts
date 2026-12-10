@@ -46,10 +46,12 @@ import {
   parsePublishTime,
   partitionByIdempotency,
   publishIdempotencyKey,
+  resolvePublishSchedule,
   resolvePublishStatus,
   type CampaignDailyPublishCommand,
   type CampaignDailyPublishMeta,
 } from '@/lib/campaign/daily-plan-publish'
+import { bookedSlots, findSpacingClashes, publishTimeFor, readMinGapMinutes } from '@/lib/campaign/daily-plan-post-times'
 import {
   errorMessage,
   persistReceipt,
@@ -211,8 +213,10 @@ async function buildCandidates(
   for (const entry of selected) {
     const post = bundleByDate.get(entry.date)?.post
     const asset = assetById.get(entry.image_asset_id)
-    // A send time that cannot be read is refused, never guessed (absent = 08:00).
-    if (post && parsePublishTime(post.publish_time) === null) {
+    // The Post's own time, else the plan's schedule sheet (daily-plan-post-times.ts). A send time that cannot be
+    // read is refused, never guessed (absent = 08:00).
+    const publishTime = publishTimeFor(row.planData, entry.date)
+    if (post && parsePublishTime(publishTime) === null) {
       badTimes.push(entry.date)
       continue
     }
@@ -267,7 +271,7 @@ async function buildCandidates(
       judgedText: [message, firstComment.text].join('\n\n'),
       imageUrl: asset.storage_url as string,
       imageSource: (asset.source as string | null) ?? null,
-      ...(typeof post.publish_time === 'string' ? { publishTime: post.publish_time } : {}),
+      ...(publishTime !== undefined ? { publishTime } : {}),
       imageParentAssetId: posterParentIds([asset as GateAssetRow])[0] ?? null,
       ...posterImageFacts(asset as GateAssetRow, parentSources),
     })
@@ -383,21 +387,61 @@ async function findPriceFactBlocks(
  * The client's blocked-asset list (publish-blocklist.ts) against the pending Posts: the image itself and, for an
  * AI poster, the photo it was made from. A read error throws (500): a failed read is never "nothing blocked".
  */
-async function findBlockedAssetPosts(clientId: string, posts: PublishCandidate[]): Promise<PublishRefusal | null> {
+function findBlockedAssetPosts(calendarConfig: unknown, posts: PublishCandidate[]): PublishRefusal | null {
   if (posts.length === 0) return null
-  const { data, error } = await supabaseAdmin
-    .from('clients')
-    .select('publishing_calendar_config')
-    .eq('id', clientId)
-    .maybeSingle()
-  if (error) throw error
-  const list = readBlockedAssetIds((data as { publishing_calendar_config?: unknown } | null)?.publishing_calendar_config)
+  const list = readBlockedAssetIds(calendarConfig)
   if (!list.readable) return conflict('BLOCKED_ASSET_LIST_UNREADABLE', { hint: '客户设置里的素材黑名单写法不对（要完整素材编号的列表），改好前不发。' })
   const blocked = posts
     .map(post => ({ date: post.date, asset_id: hitsBlockedAsset(list.ids, [post.image_asset_id, post.imageParentAssetId]) }))
     .filter((hit): hit is { date: string; asset_id: string } => hit.asset_id !== null)
   if (blocked.length === 0) return null
   return conflict('ASSET_BLOCKED', { blocked, hint: '这些日期用了客户黑名单里的图（或用它做的海报），换图后重新审。' })
+}
+
+/** The client's publishing settings. A read error throws (500): a failed read is never "no settings". */
+async function readCalendarConfig(clientId: string): Promise<unknown> {
+  const { data, error } = await supabaseAdmin
+    .from('clients')
+    .select('publishing_calendar_config')
+    .eq('id', clientId)
+    .maybeSingle()
+  if (error) throw error
+  return (data as { publishing_calendar_config?: unknown } | null)?.publishing_calendar_config ?? null
+}
+
+/**
+ * Pending Posts against every image post the client already sent or booked (all plans): one closer than the
+ * client's minimum gap is refused for its date (daily-plan-post-times.ts). An unreadable receipt refuses the batch.
+ */
+async function findSpacingBlocks(
+  clientId: string,
+  planId: string,
+  posts: PublishCandidate[],
+  calendarConfig: unknown,
+  offsetDays: number,
+  now: Date,
+): Promise<PublishRefusal | null> {
+  if (posts.length === 0) return null
+  const { data, error } = await supabaseAdmin
+    .from('social_plans')
+    .select('id, publish_meta:plan_data->publish_meta')
+    .eq('client_id', clientId)
+    .contains('plan_data', { plan_kind: CAMPAIGN_DAILY_PLAN_KIND })
+  if (error) throw error
+  const booked = bookedSlots(((data ?? []) as Array<{ id: string; publish_meta: unknown }>).map(row => ({ id: row.id, publishMeta: row.publish_meta })))
+  if (booked === null) return conflict('PUBLISHED_POSTS_UNREADABLE', { hint: '这个客户有一份方案的发布记录读不懂，看不出别的图文排在几点，这次不发。' })
+  const gapMinutes = readMinGapMinutes(calendarConfig)
+  const candidates = posts.map(post => {
+    const slot = resolvePublishSchedule(post.date, now, offsetDays, post.publishTime)
+    return { date: post.date, at: slot.publishNow ? now : slot.scheduledPublishTime }
+  })
+  const clashes = findSpacingClashes(planId, candidates, booked, gapMinutes)
+  if (clashes.length === 0) return null
+  return conflict('POST_TIME_TOO_CLOSE', {
+    blocked: clashes,
+    gap_minutes: gapMinutes,
+    hint: `这些日期的图文离这个客户另一条图文不到 ${gapMinutes} 分钟，当天不发（不挪时间）；改发布时间后再发。`,
+  })
 }
 
 export interface RunDailyPlanPublishInput {
@@ -451,8 +495,13 @@ export async function runDailyPlanPublish(input: RunDailyPlanPublishInput): Prom
   const { pending, skipped } = partitionByIdempotency(candidates, alreadyPublished)
 
   // 黑名单素材：客户设置里列出的图（或海报用的原图）一律不发。名单读不懂就整单不发，不猜。
-  const assetBlock = await findBlockedAssetPosts(clientId, pending)
+  const calendarConfig = pending.length > 0 ? await readCalendarConfig(clientId) : null
+  const assetBlock = findBlockedAssetPosts(calendarConfig, pending)
   if (assetBlock !== null) return refuse(assetBlock)
+
+  // 同一客户两条图文之间至少隔客户设置的时间（默认 3 小时）：太近的那条当天不发，不挪时间、不猜。手动发和自动发都走这里。
+  const spacingBlock = await findSpacingBlocks(clientId, row.id, pending, calendarConfig, command.date_offset_days, input.now ?? new Date())
+  if (spacingBlock !== null) return refuse(spacingBlock)
 
   // 真价只配真画面 —— 东西出去前的最后一道闸，且必须在任何 token 查询 / provider
   // 调用之前。dry run 也要过：审核者得在授权前就看到哪几条被拦了，而不是授权后

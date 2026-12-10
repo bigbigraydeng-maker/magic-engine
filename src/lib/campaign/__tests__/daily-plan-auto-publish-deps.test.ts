@@ -67,6 +67,6 @@ describe('loadPlanState', () => {
       error: null,
     }) as never)
     const state = await loadPlanState('plan-1', CLIENT)
-    expect(state?.publishTimes).toEqual({ '2026-12-14': '18:00', '2026-12-15': '8am', '2026-12-16': '8' })
+    expect(state?.publishTimes).toEqual({ '2026-12-14': '18:00', '2026-12-15': '8am', '2026-12-16': 'unreadable' })
   })
 })

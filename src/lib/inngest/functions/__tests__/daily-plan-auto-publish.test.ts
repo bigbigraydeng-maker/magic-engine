@@ -10,8 +10,8 @@ import { CLOUD_FN_PREFIX } from '../../client'
 import { CRON_REGISTRY } from '@/lib/cron/registry'
 import type { AutoPublishWorkerDeps, SweepSummary } from '@/lib/campaign/daily-plan-auto-publish-worker'
 import type { AutoAuthorizeSummary } from '@/lib/campaign/daily-plan-auto-authorize'
-import type { AutoAuthorizeStepResult, NoticeStepResult } from '../daily-plan-auto-publish'
-import type { AutoAuthorizeNotices } from '@/lib/campaign/daily-plan-auto-authorize-notify'
+import type { AutoAuthorizeStepResult } from '../daily-plan-auto-publish'
+import { AUTO_PUBLISH_RUN_JOB } from '@/lib/campaign/daily-plan-auto-authorize-notice'
 
 vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { from: vi.fn() } }))
 vi.mock('@/lib/workflows/inngest-event', () => ({ sendInngestEvent: vi.fn() }))
@@ -43,25 +43,21 @@ const emptyDeps = (listLive: () => Promise<never[]>): AutoPublishWorkerDeps => (
 
 const NO_AUTO: AutoAuthorizeSummary = { quiet: {}, killed: false, clients: 0, records: [] }
 
-const QUIET_NOTICES: AutoAuthorizeNotices = { granted: null, digest: null }
-
 function build(
   listLive: () => Promise<never[]>,
   runAutoAuthorize: () => Promise<AutoAuthorizeSummary> = async () => NO_AUTO,
-  notifyAutoAuthorize: () => Promise<AutoAuthorizeNotices> = async () => QUIET_NOTICES,
 ) {
   const startRun = vi.fn(async () => 'run-1')
   const finishRun = vi.fn(
     async (_input: {
-      runId: string; startedAt: number; summary?: SweepSummary; autoAuthorize?: AutoAuthorizeStepResult; notices?: NoticeStepResult; error?: string
+      runId: string; startedAt: number; summary?: SweepSummary; autoAuthorize?: AutoAuthorizeStepResult; error?: string
     }) => undefined,
   )
   const autoAuthorize = vi.fn(runAutoAuthorize)
-  const notify = vi.fn(notifyAutoAuthorize)
   const fn = createDailyPlanAutoPublishFunction({
-    buildDeps: () => emptyDeps(listLive), runAutoAuthorize: autoAuthorize, notifyAutoAuthorize: notify, startRun, finishRun,
+    buildDeps: () => emptyDeps(listLive), runAutoAuthorize: autoAuthorize, startRun, finishRun,
   })
-  return { fn, startRun, finishRun, autoAuthorize, notify }
+  return { fn, startRun, finishRun, autoAuthorize }
 }
 
 describe('daily-plan-auto-publish function', () => {
@@ -87,7 +83,7 @@ describe('daily-plan-auto-publish function', () => {
     const out = await handlerOf(fn)({ step })
 
     expect(startRun).toHaveBeenCalledTimes(1)
-    expect(step.run.mock.calls.map(c => c[0])).toEqual(['start-run', 'auto-authorize', 'auto-authorize-notify', 'sweep', 'finish-run'])
+    expect(step.run.mock.calls.map(c => c[0])).toEqual(['start-run', 'auto-authorize', 'sweep', 'finish-run'])
     expect(finishRun).toHaveBeenCalledTimes(1)
     expect(finishRun.mock.calls[0][0]).toMatchObject({ runId: 'run-1' })
     expect(finishRun.mock.calls[0][0].summary).toMatchObject({ authorizations: 0, records: [] })
@@ -115,25 +111,12 @@ describe('daily-plan-auto-publish function', () => {
     expect(finishRun.mock.calls[0][0].autoAuthorize).toEqual({ ok: false, error: 'clients unreadable' })
   })
 
-  it('the notices go in their own step after the standing authorisation; nothing to notify about when it failed', async () => {
-    const { fn, notify } = build(async () => [], async () => {
-      throw new Error('clients unreadable')
-    })
+  it('🔴 the hourly run pushes nothing: no notice step (the 07:25 steward message reads this run log instead)', async () => {
+    const { fn } = build(async () => [])
     const step = fakeStep()
     await handlerOf(fn)({ step })
-    expect(notify).not.toHaveBeenCalled()
-    expect(step.run.mock.calls.map(c => c[0])).toEqual(['start-run', 'auto-authorize', 'sweep', 'finish-run'])
-  })
-
-  it('🔴 a notice that throws is logged; the sweep still runs and the run is not failed for it', async () => {
-    const listLive = vi.fn(async () => [] as never[])
-    const { fn, finishRun } = build(listLive, async () => NO_AUTO, async () => {
-      throw new Error('telegram down')
-    })
-    await handlerOf(fn)({ step: fakeStep() })
-    expect(listLive).toHaveBeenCalledTimes(1)
-    expect(finishRun.mock.calls[0][0].notices).toEqual({ error: 'telegram down' })
-    expect(autoAuthorizeLog({ ok: true, summary: NO_AUTO }, { error: 'telegram down' })).toMatchObject({ errors: 0, log: { notices: { error: 'telegram down' } } })
+    expect(step.run.mock.calls.map(c => c[0])).not.toContain('auto-authorize-notify')
+    expect(DAILY_PLAN_AUTO_PUBLISH_JOB).toBe(AUTO_PUBLISH_RUN_JOB)
   })
 
   it('the standing authorisation summary reaches the run log', async () => {

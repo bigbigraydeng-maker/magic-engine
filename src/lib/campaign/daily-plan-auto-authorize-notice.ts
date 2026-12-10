@@ -1,25 +1,15 @@
 /**
- * What a person hears about the clients' standing authorisation for image posts (pure: the hourly function sends it).
+ * Image posts on a client's standing authorisation: what a person has to act on (pure).
  *
- * Two messages. Neither needs a store to avoid repeats:
- * - granted: sent in the run that grants. A grant is written once per plan and review, so it is news exactly once.
- * - stuck digest: sent once a day, in the run of the NZ morning hour. It lists every plan with dates to come that the
- *   system could not grant. A plan stuck for a week shows up once a day, never once an hour.
- * Routine states (already granted, revoked by a person, nothing left to send) never reach these messages: the
- * orchestrator only counts them. Skips the next hourly run resolves by itself are left out as well.
+ * Read from the hourly run's log (`cron_run_logs.summary` of `daily-plan-auto-publish`). Nothing is pushed from the
+ * hourly run: the social line sends one message a day (the 07:25 steward message, social-steward/), and this feeds
+ * its image-post block. Only what needs a person is listed: plans the system could not grant, and dates to come that
+ * were stopped. Routine states (granted, already sent, revoked by a person) and skips the next run clears by itself
+ * are left out.
  */
-import type { AutoAuthorizePlanRecord, AutoAuthorizeSummary } from './daily-plan-auto-authorize'
 
-/** The NZ hour whose run sends the daily stuck digest (the function runs at minute 20 of every hour). */
-export const STUCK_DIGEST_HOUR_NZ = 9
-
-export interface NoticeWords {
-  clientName(clientId: string): string
-  /** The page with the client's image posts, the publish panel and its stop button. */
-  postsHref(clientId: string): string
-  /** The global real-publish switch. Off means a granted date is only rehearsed. */
-  live: boolean
-}
+/** The hourly run's job name in `cron_run_logs` (the Inngest function logs under it). */
+export const AUTO_PUBLISH_RUN_JOB = 'daily-plan-auto-publish'
 
 /** Skips that sort themselves out within the hour (someone changed the plan or the grant meanwhile). */
 const TRANSIENT = [
@@ -27,101 +17,111 @@ const TRANSIENT = [
   'PLAN_REVISION_MISMATCH', 'REVIEW_REVISION_MISMATCH', 'PUBLISH_QUEUE_CONFLICT',
 ]
 
-const STUCK_WORDS: Record<string, { what: string; how: string }> = {
+interface Words { what: string; how: string }
+
+const GRANT_WORDS: Record<string, Words> = {
   QUEUE_RECEIPT_STALE: {
     what: '审核后来改过，原来那份「发布准备」是人点的，系统不会盖掉人的记录',
     how: '打开图文帖子页，重新点一次「发布准备」，下个整点系统会自己放行',
   },
-  QUEUE_RECEIPT_INVALID: {
-    what: '这份方案的「发布准备」记录读不出来',
-    how: '打开图文帖子页重新点一次「发布准备」；还不行就找开发',
+  QUEUE_RECEIPT_INVALID: { what: '这份方案的「发布准备」记录读不出来', how: '打开图文帖子页重新点一次「发布准备」；还不行就找开发' },
+  POSTS_NOT_READY_FOR_PUBLISH_QUEUE: { what: '还有帖子没审完，或者审了要改', how: '在图文帖子页把没过的帖子审完，下个整点系统会自己放行' },
+  PLAN_NOT_REVIEWED: { what: '这份方案还没开始审', how: '在图文帖子页把帖子审完，下个整点系统会自己放行' },
+  PLAN_UNREADABLE: { what: '这份方案的记录读不全（发布记录写坏了或缺推广编号）', how: '找开发看一下这份方案；在那之前它不会自动发' },
+}
+
+const STOP_WORDS: Record<string, Words> = {
+  POST_TIME_TOO_CLOSE: {
+    what: '离这个客户另一条图文太近（不到客户设置的间隔，默认 3 小时），这一天不发，也不会自动挪时间',
+    how: '把这一条的发布时间改开，下个整点会再试',
   },
-  POSTS_NOT_READY_FOR_PUBLISH_QUEUE: {
-    what: '还有帖子没审完，或者审了要改',
-    how: '在图文帖子页把没过的帖子审完，下个整点系统会自己放行',
-  },
-  PLAN_NOT_REVIEWED: {
-    what: '这份方案还没开始审',
-    how: '在图文帖子页把帖子审完，下个整点系统会自己放行',
-  },
-  PLAN_UNREADABLE: {
-    what: '这份方案的记录读不全（发布记录写坏了或缺推广编号）',
-    how: '找开发看一下这份方案；在那之前它不会自动发',
-  },
+  PUBLISH_TIME_INVALID: { what: '发布时间写法不对，或是夏令时那天不存在的钟点', how: '改成正确的时间（24 小时制，新西兰时间），下个整点会再试' },
+  ASSET_BLOCKED: { what: '用了客户黑名单里的图（或用它做的海报）', how: '换图后重新审' },
+  BLOCKED_ASSET_LIST_UNREADABLE: { what: '客户设置里的素材黑名单写法不对，读懂之前图文一律不发', how: '找开发把黑名单改成完整素材编号的列表' },
+  PUBLISHED_POSTS_UNREADABLE: { what: '有一份方案的发布记录读不懂，看不出别的图文排在几点', how: '找开发查那份发布记录' },
+  MISSED_WINDOW: { what: '到点时没发出去，过了时间系统不补发', how: '要补就在图文帖子页手动发' },
+  RECEIPT_FAILED_UNKNOWN: { what: '发没发出去不确定，系统不会重发', how: '去 Facebook 主页看这一天有没有这条；没有就在图文帖子页手动发' },
 }
 
-const FALLBACK = { how: '系统每个整点会自己再试；明天早上还在这张单上，就找开发看一下' }
+const FALLBACK_HOW = '系统每个整点会自己再试；明天早上还在，就找开发看一下'
 
-/** NZ wall-clock hour of `now`. */
-function nzHour(now: Date): number {
-  return Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Pacific/Auckland', hour: '2-digit', hourCycle: 'h23' }).format(now))
+/** One thing a person has to act on: a plan (or the whole client), its dates, what happened and what to do. */
+export interface ImagePostIssue {
+  /** '*' = the whole client */
+  plan_id: string
+  dates: string[]
+  what: string
+  how: string
 }
 
-/** "12-14、12-15" from ISO dates. */
-function shortDates(dates: readonly string[] | undefined): string {
-  if (!dates || dates.length === 0) return '日期未知'
-  return dates.map(date => date.slice(5)).join('、')
+export interface ImagePostIssues {
+  /** The client's dates were only rehearsed this run (the global real-publish switch is off). */
+  practice: boolean
+  issues: ImagePostIssue[]
 }
 
-function byClient(records: readonly AutoAuthorizePlanRecord[]): Map<string, AutoAuthorizePlanRecord[]> {
-  const groups = new Map<string, AutoAuthorizePlanRecord[]>()
-  for (const rec of records) groups.set(rec.client_id, [...(groups.get(rec.client_id) ?? []), rec])
-  return groups
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** "12-14 3 条、12-15 1 条": how many granted Posts fall on each date, earliest first. */
-function postsPerDate(recs: readonly AutoAuthorizePlanRecord[]): string {
-  const counts = new Map<string, number>()
-  for (const rec of recs) for (const date of rec.dates ?? []) counts.set(date, (counts.get(date) ?? 0) + 1)
-  return [...counts.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, n]) => `${date.slice(5)} ${n} 条`).join('、')
+const str = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
+const codeOf = (reason: string | undefined): string => (reason ?? '').split(':')[0].trim()
+const errorWords = (reason: string | undefined): Words => ({ what: `系统出错了：${(reason ?? '未知').slice(0, 120)}`, how: FALLBACK_HOW })
+
+function rowsFor(list: unknown, clientId: string): Record<string, unknown>[] {
+  return Array.isArray(list) ? list.filter((row): row is Record<string, unknown> => isRecord(row) && row.client_id === clientId) : []
 }
 
-/** The message for plans the system granted in this run, or null when it granted none. */
-export function grantedNotice(summary: AutoAuthorizeSummary, words: NoticeWords): string | null {
-  const granted = summary.records.filter(rec => rec.result === 'authorized')
-  if (granted.length === 0) return null
-  const lines = [`图文自动发布：系统按客户的常设授权放行了 ${granted.length} 份方案，到点自动发（每条按它自己写的时间，没写就是新西兰早上 8 点）。`]
-  for (const [clientId, recs] of byClient(granted)) {
-    lines.push('', `${words.clientName(clientId)}（${recs.length} 份）：${postsPerDate(recs)}`)
-    lines.push(`不想发哪一份：打开 ${words.postsHref(clientId)} 点「停止自动发布」。`)
+function grantIssue(row: Record<string, unknown>): ImagePostIssue | null {
+  const result = str(row.result)
+  const reason = str(row.reason)
+  if (result !== 'error' && (result !== 'skipped' || reason === undefined || TRANSIENT.some(code => reason.startsWith(code)))) return null
+  const words = (result === 'skipped' ? GRANT_WORDS[codeOf(reason)] : undefined) ?? errorWords(reason)
+  const dates = Array.isArray(row.dates) ? row.dates.filter((date): date is string => typeof date === 'string') : []
+  return { plan_id: str(row.plan_id) ?? '*', dates, ...words }
+}
+
+function stopWords(result: string, reason: string | undefined): Words {
+  const code = result === 'missed_window' ? 'MISSED_WINDOW' : result === 'unknown_outcome' ? 'RECEIPT_FAILED_UNKNOWN' : codeOf(reason)
+  const known = STOP_WORDS[code]
+  if (known) return known
+  if (result === 'error') return errorWords(reason)
+  return { what: `被发布前的检查拦下（${code || '原因未写'}）`, how: '打开图文帖子页看这一天的原因' }
+}
+
+const STOPPED = ['blocked', 'error', 'missed_window', 'unknown_outcome']
+
+/** Stopped dates from today on, one issue per plan and reason. */
+function sweepIssues(rows: Record<string, unknown>[], today: string): ImagePostIssue[] {
+  const groups = new Map<string, ImagePostIssue>()
+  for (const row of rows) {
+    const result = str(row.result) ?? ''
+    const date = str(row.date)
+    if (!STOPPED.includes(result) || date === undefined) continue
+    if (date !== '*' && date < today) continue
+    const reason = str(row.reason)
+    const planId = str(row.plan_id) ?? '*'
+    const key = `${planId}|${result}|${codeOf(reason)}`
+    const group = groups.get(key) ?? { plan_id: planId, dates: [], ...stopWords(result, reason) }
+    if (date !== '*' && !group.dates.includes(date)) group.dates.push(date)
+    groups.set(key, group)
   }
-  if (!words.live) lines.push('', '注意：正式发布总开关现在是关的，到点只演练，不会真发。')
-  return lines.join('\n')
+  return [...groups.values()]
 }
 
-/** True for a record a person has to act on (or at least know about) before its dates come. */
-function isStuck(rec: AutoAuthorizePlanRecord): boolean {
-  if (rec.result === 'error') return true
-  if (rec.result !== 'skipped' || rec.reason === undefined) return false
-  const reason = rec.reason
-  return !TRANSIENT.some(code => reason.startsWith(code))
-}
-
-function stuckLine(rec: AutoAuthorizePlanRecord): string[] {
-  const code = (rec.reason ?? '').split(':')[0].trim()
-  const known = STUCK_WORDS[code]
-  const scope = rec.plan_id === '*' ? '整个客户' : `方案（${shortDates(rec.dates)}）`
-  const what = known?.what ?? `系统出错了：${(rec.reason ?? '未知').slice(0, 120)}`
-  return [`· ${scope}：${what}`, `  怎么办：${(known ?? FALLBACK).how}`]
-}
-
-/** The daily list of plans the system could not grant; null outside the digest hour or when none are stuck. */
-export function stuckDigest(summary: AutoAuthorizeSummary, words: NoticeWords, now: Date): string | null {
-  if (nzHour(now) !== STUCK_DIGEST_HOUR_NZ) return null
-  const stuck = summary.records.filter(isStuck)
-  if (stuck.length === 0) return null
-  const lines = [`图文自动发布 · 每日检查：有 ${stuck.length} 份方案系统放不了行，到日子不会自动发。`]
-  for (const [clientId, recs] of byClient(stuck)) {
-    lines.push('', `${words.clientName(clientId)}（${recs.length} 份）`)
-    for (const rec of recs) lines.push(...stuckLine(rec))
-    lines.push(`打开：${words.postsHref(clientId)}`)
+/**
+ * What one client's image posts need from a person, from one hourly run's log summary (the `summary` column).
+ * `today` is the NZ date (YYYY-MM-DD); stopped dates before it are history, not to-dos.
+ */
+export function imagePostIssues(runSummary: unknown, clientId: string, today: string): ImagePostIssues {
+  const summary = isRecord(runSummary) ? runSummary : {}
+  const authorize = isRecord(summary.auto_authorize) ? summary.auto_authorize : {}
+  const sweep = rowsFor(summary.records, clientId)
+  const grants = rowsFor(authorize.records, clientId)
+    .map(grantIssue)
+    .filter((issue): issue is ImagePostIssue => issue !== null)
+  return {
+    practice: sweep.some(row => row.mode === 'practice'),
+    issues: [...grants, ...sweepIssues(sweep, today)],
   }
-  return lines.join('\n')
-}
-
-const PROBE: NoticeWords = { clientName: () => '', postsHref: () => '', live: true }
-
-/** True when this run has something to say (lets the sender skip reading client names on a quiet hour). */
-export function hasNotice(summary: AutoAuthorizeSummary, now: Date): boolean {
-  return grantedNotice(summary, PROBE) !== null || stuckDigest(summary, PROBE, now) !== null
 }
