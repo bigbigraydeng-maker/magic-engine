@@ -59,6 +59,7 @@
 
 - 爆款配方：`src/lib/factory/recipe.ts`、`viral-structure.ts`；做片前必须出配方对账表（CLAUDE.md §8）。
 - 内容安全：`src/lib/content/content-guard.ts`、`src/lib/factory/content-quality-guard.ts`。
+- 客户专属画面红线：审某个客户的片子前，先读 `docs/clients/<客户>/review-visual-redlines.md`（如果有这个文件），逐镜对照。例如 CTS 的奇异鸟不能有翅膀。
 - 竖版安全区 y=270~1248、字幕短句大字、logo 水印、首评放链接带追踪参数：手册第二、三、四、八条。
 - 效果判断：`src/lib/flywheel/tune/social-post-evaluator.ts`（重复 / 调整 / 停）——**现状结论不落库**，唯一调用方是只读接口 `tune-suggestions/route.ts`。
 
