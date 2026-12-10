@@ -8,7 +8,10 @@
 
 import { WEEKDAY_ZH, nzCalendar, nzDateKey } from '@/lib/social/week-pack/cadence'
 import { reviewHref } from './links'
-import type { StewardClientFacts, StewardFilm, StewardFilmState, StewardWeekCard, StewardYouTube } from './types'
+import type { StewardClientFacts, StewardFilm, StewardFilmState, StewardImagePosts, StewardWeekCard, StewardYouTube } from './types'
+
+/** 图文要人动手的最多列这么多件，再多写「还有 N 件」。 */
+export const IMAGE_ISSUE_CAP = 8
 
 /** Telegram 一条最多 4096 字，留点余量。 */
 export const STEWARD_MESSAGE_MAX = 3900
@@ -52,6 +55,10 @@ function clientTodos(f: StewardClientFacts, now: Date, tag: string): Todo[] {
   if (card !== 'unread' && card.state === 'open' && cardDue(card, today)) {
     const when = today === card.approve_on ? '今天该点了' : `${weekday(card.approve_on)} ${mmdd(card.approve_on)} 就该点了，还没点`
     todos.push({ text: `点周卡${tag}：${weekSpan(card)}的周卡${when}`, href: card.href })
+  }
+  const images = f.image_posts
+  if (images !== undefined && images !== 'unread' && images.state === 'on' && images.issues.length > 0) {
+    todos.push({ text: `图文${tag}：${images.issues.length} 件要你处理（系统放不了行或被拦下，到日子不会自动发）`, href: images.href })
   }
   const stale = staleLinks(f.youtube, now)
   if (stale.length > 0) {
@@ -122,6 +129,25 @@ function youtubeLines(y: StewardYouTube | 'unread'): string[] {
   return lines
 }
 
+/** 图文常设授权：没开不说；开着就说这一轮有没有要人动手的，只演练也照实说。 */
+function imagePostLines(images: StewardImagePosts | 'unread' | undefined): string[] {
+  if (images === undefined || (images !== 'unread' && images.state === 'off')) return []
+  if (images === 'unread') return ['图文：今天读不到自动发布最近一轮的检查结果，不代表没事']
+  const lines: string[] = []
+  if (images.practice) lines.push('图文：常设授权开着，但真发总开关没开，到点只演练、不会发')
+  if (images.issues.length === 0) {
+    if (!images.practice) lines.push('图文：自动发布没有放不了行或被拦下的')
+    return lines
+  }
+  lines.push(`图文（要你处理的 ${images.issues.length} 件）：`)
+  for (const issue of images.issues.slice(0, IMAGE_ISSUE_CAP)) {
+    const scope = issue.plan_id === '*' ? '整个客户' : issue.dates.length > 0 ? issue.dates.map(mmdd).join('、') : '一份方案'
+    lines.push(`· ${scope}：${issue.what}——${issue.how}`)
+  }
+  if (images.issues.length > IMAGE_ISSUE_CAP) lines.push(`· 还有 ${images.issues.length - IMAGE_ISSUE_CAP} 件，打开图文帖子页看`)
+  return lines
+}
+
 function clientSection(f: StewardClientFacts, now: Date, many: boolean): string[] {
   const today = nzDateKey(now.toISOString())
   const lines = many ? [`【${f.client_name}】`] : []
@@ -130,6 +156,7 @@ function clientSection(f: StewardClientFacts, now: Date, many: boolean): string[
   const card = weekCardLine(f.week_card, today)
   if (card) lines.push(card)
   lines.push(...youtubeLines(f.youtube))
+  lines.push(...imagePostLines(f.image_posts))
   lines.push(`自测：${f.selftest_line}`)
   return lines
 }

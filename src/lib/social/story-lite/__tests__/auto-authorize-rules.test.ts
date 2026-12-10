@@ -4,6 +4,8 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  ASSET_BLOCKED_PROBLEM,
+  BLOCKED_ASSET_LIST_UNREADABLE,
   ERROR_MARKER_PREFIX,
   EXPIRY_MARGIN_MINUTES,
   HOLD_MARKER_PREFIX,
@@ -195,7 +197,7 @@ function item(index: number, status: LitePreviewItem['status'], problems: string
 describe('systemVerdict — a passed slot no longer holds the whole week back', () => {
   it('a clean week: nothing blocks, every slot is sendable', () => {
     const verdict = systemVerdict({ items: [item(1, 'PENDING', []), item(2, 'PENDING', [])], blocking: [] }, NOW)
-    expect(verdict).toEqual({ blocking: [], overdueItemIds: [], sendableSlots: [at(1), at(2)], listedItems: expect.any(Array) })
+    expect(verdict).toEqual({ blocking: [], overdueItemIds: [], droppedItems: [], sendableSlots: [at(1), at(2)], listedItems: expect.any(Array) })
   })
 
   it('passed pending items are left out (to be recorded as missed); the rest goes ahead', () => {
@@ -213,13 +215,46 @@ describe('systemVerdict — a passed slot no longer holds the whole week back', 
     expect(verdict.overdueItemIds).toEqual([])
   })
 
-  it('every other check still blocks, exactly as for a person', () => {
+  it('🔴 a pending item with a failed check is left out on its own; the rest goes ahead', () => {
     const verdict = systemVerdict({
-      items: [item(-1, 'PENDING', ['SLOT_IN_PAST']), item(1, 'PENDING', ['PRICE_IN_TEXT']), item(2, 'SENT', ['NOT_PENDING'])],
+      items: [item(1, 'PENDING', ['PRICE_IN_TEXT']), item(2, 'PENDING', ['FILE_CHANGED']), item(3, 'PENDING', [])],
+      blocking: ['PRICE_IN_TEXT', 'FILE_CHANGED'],
+    }, NOW)
+    expect(verdict.blocking).toEqual([])
+    expect(verdict.droppedItems.map((i) => i.item_id)).toEqual(['item-1', 'item-2'])
+    expect(verdict.sendableSlots).toEqual([at(3)])
+  })
+
+  it('🔴 a picture on the blocked list drops that item only', () => {
+    const verdict = systemVerdict({ items: [item(1, 'PENDING', [ASSET_BLOCKED_PROBLEM]), item(2, 'PENDING', [])], blocking: [ASSET_BLOCKED_PROBLEM] }, NOW)
+    expect(verdict.blocking).toEqual([])
+    expect(verdict.droppedItems.map((i) => [i.item_id, i.problems])).toEqual([['item-1', [ASSET_BLOCKED_PROBLEM]]])
+    expect(verdict.sendableSlots).toEqual([at(2)])
+  })
+
+  it('🔴 a blocked list that cannot be read holds the whole week', () => {
+    const verdict = systemVerdict({ items: [item(1, 'PENDING', []), item(2, 'PENDING', [])], blocking: [BLOCKED_ASSET_LIST_UNREADABLE] }, NOW)
+    expect(verdict.blocking).toEqual([BLOCKED_ASSET_LIST_UNREADABLE])
+  })
+
+  it('a file that could not be opened just now stays in (the sender checks it again before sending)', () => {
+    const verdict = systemVerdict({ items: [item(1, 'PENDING', ['FILE_UNREACHABLE']), item(2, 'PENDING', ['FILE_UNREACHABLE', 'PRICE_IN_TEXT'])], blocking: [] }, NOW)
+    expect(verdict.sendableSlots).toEqual([at(1)])
+    expect(verdict.droppedItems.map((i) => i.item_id)).toEqual(['item-2'])
+  })
+
+  it('🔴 pack-wide problems and an item that is not pending still hold the week', () => {
+    const verdict = systemVerdict({
+      items: [item(-1, 'PENDING', ['SLOT_IN_PAST']), item(1, 'PENDING', ['PRICE_IN_TEXT']), item(2, 'SENT', ['NOT_PENDING']), item(3, 'PENDING', [])],
       blocking: ['SLOT_IN_PAST', 'PRICE_IN_TEXT', 'NOT_PENDING', 'CLIENT_NOT_ACTIVE'],
     }, NOW)
-    expect(verdict.blocking).toEqual(['PRICE_IN_TEXT', 'NOT_PENDING', 'CLIENT_NOT_ACTIVE'])
-    expect(verdict.listedItems.map((i) => i.item_id)).toEqual(['item-1', 'item-2'])
+    expect(verdict.blocking).toEqual(['CLIENT_NOT_ACTIVE', 'NOT_PENDING'])
+    expect(verdict.listedItems.map((i) => i.item_id)).toEqual(['item-1', 'item-2', 'item-3'])
+  })
+
+  it('🔴 every pending item failing is a hold (nothing is dropped, nothing sent)', () => {
+    const verdict = systemVerdict({ items: [item(1, 'PENDING', ['PRICE_IN_TEXT'])], blocking: ['PRICE_IN_TEXT'] }, NOW)
+    expect(verdict.blocking).toEqual([NOTHING_TO_SEND])
   })
 
   it('nothing left to send is a hold of its own', () => {
@@ -236,11 +271,11 @@ describe('systemVerdict — a passed slot no longer holds the whole week back', 
     expect(verdict.sendableSlots).toEqual([minutesAgo(5), at(1)])
   })
 
-  it('within the grace, the item\'s other problems still hold the week, listed without "time passed"', () => {
+  it('within the grace, an item with another problem is dropped for that problem, listed without "time passed"', () => {
     const justPassed = { ...item(0, 'PENDING', ['SLOT_IN_PAST', 'PRICE_IN_TEXT']), item_id: 'just', slot_at: minutesAgo(5) }
-    const verdict = systemVerdict({ items: [justPassed], blocking: ['SLOT_IN_PAST', 'PRICE_IN_TEXT'] }, NOW)
-    expect(verdict.blocking).toEqual(['PRICE_IN_TEXT'])
-    expect(verdict.listedItems[0].problems).toEqual(['PRICE_IN_TEXT'])
+    const verdict = systemVerdict({ items: [justPassed, item(1, 'PENDING', [])], blocking: ['SLOT_IN_PAST', 'PRICE_IN_TEXT'] }, NOW)
+    expect(verdict.blocking).toEqual([])
+    expect(verdict.droppedItems.map((i) => [i.item_id, i.problems])).toEqual([['just', ['PRICE_IN_TEXT']]])
   })
 })
 

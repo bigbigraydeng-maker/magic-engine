@@ -127,6 +127,20 @@ export function isLiveFor(switches: AutoPublishSwitches, clientId: string): bool
   return switches.clientIds.includes(clientId.toLowerCase())
 }
 
+/**
+ * Whether one grant publishes for real. The global `live` switch is never bypassed. A person's grant also needs
+ * the client on the allow-list; the system's standing grant needs the client's own standing switch instead — that
+ * switch is the per-client opt-in, so it replaces the allow-list for system grants only, never for a person's.
+ */
+export function grantIsLive(
+  switches: AutoPublishSwitches,
+  clientId: string,
+  grant: { systemGrant: boolean; standingOn: boolean },
+): boolean {
+  if (!switches.live) return false
+  return grant.systemGrant ? grant.standingOn : isLiveFor(switches, clientId)
+}
+
 // ─── Recall evidence ──────────────────────────────────────────────────────────
 
 /** The three independent sources of "this date was recalled" evidence. */

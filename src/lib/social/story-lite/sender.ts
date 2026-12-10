@@ -26,6 +26,8 @@ export interface SenderDeps {
   config: SweepConfig
   /** Re-download the media and compare its sha256. */
   checkFile(item: LiteItem): Promise<LiteFileCheck>
+  /** Items whose picture (or its original photo) is on the client's blocked-asset list; 'unreadable' = send nothing. */
+  blockedItems(clientId: string, items: LiteItem[]): Promise<ReadonlyMap<string, string[]> | 'unreadable'>
   /** The Facebook Page token for (client, page); null when none can be found. */
   getPageToken(clientId: string, pageId: string): Promise<string | null>
   /** Send one story. Throws PagePublishError on failure. */
@@ -140,11 +142,18 @@ function timingDecision(item: LiteItem, now: Date, config: SweepConfig): Decisio
   return null
 }
 
+/** The client's blocked-asset list as of this sweep, read once per pack. */
+type BlockedLookup = ReadonlyMap<string, string[]> | 'unreadable'
+
+/** Pre-send problems the sender retries (item back to PENDING) instead of settling for good. */
+const RETRY_AT_SEND = new Set(['FILE_UNREACHABLE', 'BLOCKED_ASSET_LIST_UNREADABLE'])
+
 /** The pre-send checks, in a fixed order; the first failure wins. Null means "all clear". */
 async function checkItem(
   deps: SenderDeps,
   item: LiteItem,
   registration: { facebook_page_id: string | null; client_status: string | null } | null,
+  blocked: BlockedLookup,
 ): Promise<string | null> {
   if (registration === null || registration.client_status !== 'active') return 'CLIENT_NOT_ACTIVE'
   if (registration.facebook_page_id !== item.account_id) return 'ACCOUNT_MISMATCH'
@@ -152,6 +161,9 @@ async function checkItem(
   if (item.authorized_fingerprint === null || item.authorized_fingerprint !== computeItemFingerprint(item)) {
     return 'FINGERPRINT_CHANGED'
   }
+  // Re-read every sweep: a picture blocked after the week was authorised still never goes out.
+  if (blocked === 'unreadable') return 'BLOCKED_ASSET_LIST_UNREADABLE'
+  if ((blocked.get(item.item_id) ?? []).length > 0) return 'ASSET_BLOCKED'
 
   let fileResult: LiteFileCheck
   try {
@@ -241,15 +253,16 @@ async function sendClaimed(
   pack: LitePack,
   item: LiteItem,
   registration: { facebook_page_id: string | null; client_status: string | null } | null,
+  blocked: BlockedLookup,
 ): Promise<SweepRecord> {
   const claimed = await deps.store.claimItem(item.item_id, deps.now)
   if (claimed === null) return record(item, 'LOST_CLAIM', null, 'LIVE')
 
   if (!(await packStillLive(deps, pack))) return releaseNotLive(deps, claimed)
 
-  const reason = await checkItem(deps, claimed, registration)
+  const reason = await checkItem(deps, claimed, registration, blocked)
   if (reason !== null) {
-    if (reason === 'FILE_UNREACHABLE') {
+    if (RETRY_AT_SEND.has(reason)) {
       await settle(deps, claimed, 'PENDING', reason)
       const rec = record(claimed, 'RETRY_LATER', reason, 'LIVE')
       await emitBestEffort(deps, claimed, 'RETRY_LATER', reason, 'LIVE', null)
@@ -333,6 +346,7 @@ async function evaluateItem(
   pack: LitePack,
   item: LiteItem,
   registration: { facebook_page_id: string | null; client_status: string | null } | null,
+  blocked: BlockedLookup,
 ): Promise<SweepRecord | null> {
   if (item.status !== 'PENDING') return null
 
@@ -341,20 +355,31 @@ async function evaluateItem(
   if (timing !== null) return settleTiming(deps, item, timing, live)
 
   if (!live) {
-    const reason = await checkItem(deps, item, registration)
+    const reason = await checkItem(deps, item, registration, blocked)
     return runRehearsal(deps, item, reason)
   }
 
-  return sendClaimed(deps, pack, item, registration)
+  return sendClaimed(deps, pack, item, registration, blocked)
+}
+
+/** The blocked-asset lookup for one pack; a thrown error counts as unreadable (nothing is sent). */
+async function readBlocked(deps: SenderDeps, clientId: string, items: LiteItem[]): Promise<BlockedLookup> {
+  try {
+    return await deps.blockedItems(clientId, items)
+  } catch {
+    return 'unreadable'
+  }
 }
 
 /** One pack: fetch its items and registration, then evaluate each PENDING item. */
 async function sweepPack(deps: SenderDeps, pack: LitePack): Promise<SweepRecord[]> {
   const items = await deps.store.getItems(pack.id, pack.client_id)
   const registration = await deps.store.getClientRegistration(pack.client_id)
+  const pending = items.filter((item) => item.status === 'PENDING')
+  const blocked: BlockedLookup = pending.length > 0 ? await readBlocked(deps, pack.client_id, pending) : new Map()
   const records: SweepRecord[] = []
   for (const item of items) {
-    const rec = await evaluateItem(deps, pack, item, registration)
+    const rec = await evaluateItem(deps, pack, item, registration, blocked)
     if (rec !== null) records.push(rec)
   }
   return records

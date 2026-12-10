@@ -160,4 +160,36 @@ describe('社媒总管消息', () => {
     expect(out.length).toBeLessThanOrEqual(STEWARD_MESSAGE_MAX)
     expect(out.endsWith('（太长，后面省略；全文在运行记录里）')).toBe(true)
   })
+
+  describe('图文常设授权', () => {
+    const IMG = `${APP}/dashboard/clients/client-a/daily-plan`
+    const issue = (over: Record<string, unknown> = {}) => ({ plan_id: 'p1', dates: ['2026-12-12'], what: '离这个客户另一条图文太近', how: '把这一条的发布时间改开', ...over })
+
+    it('没开就一个字不提', () => {
+      expect(buildStewardMessage([facts({ image_posts: { state: 'off' } })], SAT, 'x')).not.toContain('图文')
+      expect(buildStewardMessage([facts()], SAT, 'x')).not.toContain('图文')
+    })
+
+    it('🔴 有要人动手的：进「要你做」带直达链接，下面逐件写日子、原因和怎么办', () => {
+      const text = buildStewardMessage([facts({ image_posts: { state: 'on', practice: false, issues: [issue(), issue({ plan_id: '*', dates: [], what: '系统出错了：X', how: '找开发' })], href: IMG } })], SAT, 'x')
+      expect(text).toContain(`图文：2 件要你处理（系统放不了行或被拦下，到日子不会自动发） → ${IMG}`)
+      expect(lines(text)).toContain('· 12-12：离这个客户另一条图文太近——把这一条的发布时间改开')
+      expect(lines(text)).toContain('· 整个客户：系统出错了：X——找开发')
+    })
+
+    it('🔴 只演练要照实说；读不到要照实说；没事就一句', () => {
+      expect(buildStewardMessage([facts({ image_posts: { state: 'on', practice: true, issues: [], href: IMG } })], SAT, 'x'))
+        .toContain('图文：常设授权开着，但真发总开关没开，到点只演练、不会发')
+      expect(buildStewardMessage([facts({ image_posts: 'unread' })], SAT, 'x')).toContain('图文：今天读不到自动发布最近一轮的检查结果，不代表没事')
+      expect(buildStewardMessage([facts({ image_posts: { state: 'on', practice: false, issues: [], href: IMG } })], SAT, 'x'))
+        .toContain('图文：自动发布没有放不了行或被拦下的')
+    })
+
+    it('件数多时只列前 8 件，写明还有几件', () => {
+      const many = Array.from({ length: 11 }, (_, i) => issue({ plan_id: `p${i}` }))
+      const text = buildStewardMessage([facts({ image_posts: { state: 'on', practice: false, issues: many, href: IMG } })], SAT, 'x')
+      expect(text).toContain('· 还有 3 件，打开图文帖子页看')
+    })
+  })
 })
+

@@ -129,6 +129,7 @@ function makeDeps(now: Date, runPublish: Script, extra: { receiptRecalled?: stri
     finishAttempt,
     runPublish: sent,
     readWeekPackApproval: async () => 'approved',
+    readStandingAuthorization: async () => false,
     emit: async () => undefined,
   }
   return { deps, sent, liveCalls: () => sent.mock.calls.filter(c => c[0].command.no_publish === false).length }
