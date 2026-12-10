@@ -6,7 +6,7 @@ owner: agent
 decided_on: 2026-12-07
 source: issue:3089
 verify_by: 2026-12-14
-verify_how: 看 #3089 12-08 之后的巡检评论：不再把「出片机不领单 / 质检表 0 行 / 视觉接口空请求返回码」当问题复述；若还在复述，按 notes 里的口径回帖一次
+verify_how: 看 issue 3089 12-08 之后的巡检评论：不再把「出片机不领单 / 质检表 0 行 / 视觉接口空请求返回码」当问题复述；若还在复述，按 notes 里的口径回帖一次
 done_on: 2026-12-07
 done_ref: doc:docs/ledger/notes/2026-12-07-factory-patrol-3089-verification.md
 ---
