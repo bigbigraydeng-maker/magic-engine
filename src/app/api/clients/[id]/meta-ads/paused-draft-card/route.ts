@@ -49,6 +49,7 @@ export async function POST(
       accountLabel: context.accountLabel,
       review: context.review,
       readSpend: readSpend.read,
+      askerIsOperator: true,
       resolveDeps: () => draftBuildDeps(id, ads),
     })
     if (!asked.built) return NextResponse.json({ ...asked.card, waitingReason: asked.waitingReason })

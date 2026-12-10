@@ -161,31 +161,40 @@ export async function issuePausedDraftCardOrBuild(
   args: Parameters<typeof issuePausedDraftCard>[0] & {
     resolveDeps: () => Promise<CreateDraftDeps | null>
     createPaused?: CreatePaused
+    /** False for the client's own staff: their ask still waits for an operator. */
+    askerIsOperator: boolean
   },
 ): Promise<PausedDraftIssueOrBuild> {
   const card = await issuePausedDraftCard(args)
   if (card.status !== 'waiting') return { card, built: null, waitingReason: null }
+  if (!args.askerIsOperator) return { card, built: null, waitingReason: '客户自己的账号申请的草稿，仍要我们的人点。' }
   const now = args.now ?? args.kernel.now()
   const hold = await holdForRun(args.kernel.supabase, args.clientId, card.runId)
   const rule = await pausedDraftStandingRule(args.kernel.supabase, args.clientId, hold.payload.draft, now)
   if (!rule.ok) return { card, built: null, waitingReason: rule.reason }
   if (hold.payload.status !== 'holding') return { card, built: finished(hold.payload), waitingReason: null }
   const ctx: BuildCtx = { ...args, runId: card.runId }
-  try {
-    const built = await confirmAndBuild(ctx, hold, () => confirmByStandingRule(args.kernel, {
-      clientId: args.clientId,
-      runId: card.runId,
-      expectedDecisionId: card.expectedDecisionId,
-      fingerprint: card.fingerprint,
-      ruleNote: rule.note,
-      now,
-    }))
-    return { card: built.card ?? card, built, waitingReason: null }
-  } catch (error) {
-    // A red hard check, an expired or changed card: nothing was built; the card waits for a person.
-    if (error instanceof ConfirmationCardError) return { card, built: null, waitingReason: error.message }
-    throw error
+  const miss: { reason: string | null } = { reason: null }
+  // Only errors before the approval mean "nothing built". Anything after it propagates.
+  const confirm: ConfirmCard = async () => {
+    try {
+      return await confirmByStandingRule(args.kernel, {
+        clientId: args.clientId,
+        runId: card.runId,
+        expectedDecisionId: card.expectedDecisionId,
+        fingerprint: card.fingerprint,
+        ruleNote: rule.note,
+        now,
+      })
+    } catch (error) {
+      if (!(error instanceof ConfirmationCardError)) throw error
+      miss.reason = error.message
+      return null
+    }
   }
+  const built = await confirmAndBuild(ctx, hold, confirm)
+  if (miss.reason !== null) return { card, built: null, waitingReason: miss.reason }
+  return { card: built.card ?? card, built, waitingReason: null }
 }
 
 async function draftShownOnCard(args: Parameters<typeof issuePausedDraftCard>[0]): Promise<AdDraft> {

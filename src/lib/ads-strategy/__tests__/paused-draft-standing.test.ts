@@ -77,7 +77,7 @@ function outcome(status: CreateDraftOutcome['status']): CreateDraftOutcome {
   return { actionId: 'action-1', status, summary: 'summary', findings: [], readback: '回读记下了' }
 }
 
-function ask(f: ReturnType<typeof fixture>, item = draft(), review = REVIEW) {
+function ask(f: ReturnType<typeof fixture>, item = draft(), review = REVIEW, askerIsOperator = true) {
   const createPaused = vi.fn(async (_d: AdDraft, _deps: CreateDraftDeps) => outcome('awaiting_approval'))
   const resolveDeps = vi.fn(async (): Promise<CreateDraftDeps | null> => ({
     supabase: f.supabase,
@@ -93,6 +93,7 @@ function ask(f: ReturnType<typeof fixture>, item = draft(), review = REVIEW) {
     review,
     resolveDeps,
     createPaused,
+    askerIsOperator,
   })
   return { run, createPaused, resolveDeps }
 }
@@ -145,6 +146,35 @@ describe('paused draft builds under the client frame, no click', () => {
     expect(createPaused).not.toHaveBeenCalled()
     expect(result.built).toBeNull()
     expect(result.card.status).toBe('waiting')
+  })
+
+  it("keeps waiting when the client's own staff asked, even with the frame on", async () => {
+    const f = fixture('auto_approve')
+    const { run, createPaused } = ask(f, draft(), REVIEW, false)
+    const result = await run()
+    expect(createPaused).not.toHaveBeenCalled()
+    expect(result.built).toBeNull()
+    expect(result.card.status).toBe('waiting')
+  })
+
+  it('does not report "nothing built" when recording fails after Meta was written', async () => {
+    const f = fixture('auto_approve')
+    let failWrites = false
+    const realFrom = f.supabase.from.bind(f.supabase)
+    vi.spyOn(f.supabase, 'from').mockImplementation(((table: string) => {
+      if (!failWrites || table !== 'flywheel_actions') return realFrom(table)
+      const chain: Record<string, unknown> = {}
+      chain.eq = () => chain
+      chain.then = (resolve: (v: unknown) => unknown) => resolve({ data: null, error: { message: 'db down' } })
+      return { update: () => chain }
+    }) as typeof f.supabase.from)
+    const { run, createPaused } = ask(f)
+    createPaused.mockImplementationOnce(async () => {
+      failWrites = true
+      return outcome('awaiting_approval')
+    })
+    await expect(run()).rejects.toBeInstanceOf(ConfirmationCardError)
+    expect(createPaused).toHaveBeenCalledTimes(1)
   })
 
   it('only a brand-new paused campaign qualifies; adding into live ones still needs a person', () => {

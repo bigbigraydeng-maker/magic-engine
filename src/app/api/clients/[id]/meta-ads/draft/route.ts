@@ -101,6 +101,7 @@ export async function POST(
           draft,
           accountLabel: context.accountLabel,
           review: context.review,
+          askerIsOperator: access.role === 'admin',
           resolveDeps: () => draftBuildDeps(clientId, {
             adAccountId,
             country: (client as { country?: string | null }).country ?? null,
