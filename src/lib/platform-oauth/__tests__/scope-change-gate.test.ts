@@ -44,7 +44,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { MICROSOFT_MAIL_SCOPES } from '@/lib/microsoft/mail-oauth'
 import { COMBINED_GOOGLE_SCOPES, GSC_SCOPES } from '@/lib/google-oauth/client'
-import { META_PAGE_SCOPES } from '@/lib/meta-oauth/client'
+import { META_CONSENT_SCOPES, META_INSTAGRAM_SCOPES, META_PAGE_SCOPES } from '@/lib/meta-oauth/client'
 import { INSTAGRAM_PUBLISH_SCOPES, INSTAGRAM_SCOPES } from '@/lib/instagram-oauth/identity'
 import { TIKTOK_SCOPES } from '@/lib/tiktok-oauth/client'
 import { YOUTUBE_PUBLISH_SCOPES } from '@/lib/youtube-publish/client'
@@ -91,9 +91,30 @@ describe('授权权限清单变更闸门（改了就来读文件头注）', () =
     ])
   })
 
+  // 2026-12-11（PM「接 IG」）：经主页授权给绑在主页上的 IG 专业号发内容，授权页上多要两条。
+  // 文件头三件事：① Meta 刷新不重放权限（SCOPE_REPLAYED_ON_REFRESH 里 META 是 null），加这两条不会弄死
+  //   任何已有连接；老连接没有它们，只影响以后的 IG 跟发，设置页 Facebook 卡上那行 IG 会写「缺权限」。
+  //   要接 IG 的客户（目前只有 CTS）由 PM 本人点一次「重新授权 Facebook 发布主页」，写在改动单正文里。
+  // ② / ③ META 的心跳口径不变（HEARTBEAT_POLICY 里已写明为什么没有）。
+  // 另外：重新授权给的比原来少就不换上（scope-drop.ts），所以加请求不会顺手把这一行弄弱。
+  it('Facebook 授权页另外请求的 Instagram 两条，以及实际请求的整份清单', () => {
+    expect([...META_INSTAGRAM_SCOPES]).toEqual(['instagram_basic', 'instagram_content_publish'])
+    expect([...META_CONSENT_SCOPES]).toEqual([...META_PAGE_SCOPES, 'instagram_basic', 'instagram_content_publish'])
+  })
+
   it('Instagram 默认仅读取基本资料;发布开关打开时才多要发布权限', () => {
     expect([...INSTAGRAM_SCOPES]).toEqual(['instagram_business_basic'])
     expect([...INSTAGRAM_PUBLISH_SCOPES]).toEqual(['instagram_business_basic', 'instagram_business_content_publish'])
+  })
+
+  // 这两条 10 月就进了主干、一直没钉（本测试在主干上一直是红的），2026-12-11 接 IG 时顺手补钉，只改测试。
+  // 一条是建表单广告前查的 Meta 权限，一条不是授权权限（素材的授权用途），按文字钉住内容。
+  it('广告计划草稿查的 Meta 权限、素材库的授权用途，内容没有被悄悄改动', () => {
+    const read = (rel: string) => readFileSync(join(process.cwd(), rel), 'utf8')
+    expect(read('src/lib/ads-strategy/plan-seed/eligibility.ts'))
+      .toContain("const REQUIRED_SCOPES = ['leads_retrieval', 'pages_manage_ads']")
+    expect(read('src/lib/factory/clip-library.ts'))
+      .toContain("export const REQUIRED_LICENSE_SCOPES = ['commercial_use', 'modification', 'online_distribution'] as const")
   })
 
   it('TikTok 授权的清单没有被悄悄改动', () => {
@@ -118,9 +139,13 @@ describe('授权权限清单变更闸门（改了就来读文件头注）', () =
  */
 const PINNED_SCOPE_CONSTANTS = [
   'src/app/api/clients/[id]/comment-autoreply-probe/route.ts:REQUIRED_SCOPES',
+  'src/lib/ads-strategy/plan-seed/eligibility.ts:REQUIRED_SCOPES',
+  'src/lib/factory/clip-library.ts:REQUIRED_LICENSE_SCOPES',
   'src/lib/google-oauth/client.ts:COMBINED_GOOGLE_SCOPES',
   'src/lib/google-oauth/client.ts:GSC_SCOPES',
   'src/lib/meta-oauth/client.ts:META_PAGE_SCOPES',
+  'src/lib/meta-oauth/client.ts:META_INSTAGRAM_SCOPES',
+  'src/lib/meta-oauth/client.ts:META_CONSENT_SCOPES',
   'src/lib/microsoft/mail-oauth.ts:MICROSOFT_MAIL_SCOPES',
   'src/lib/tiktok-oauth/client.ts:TIKTOK_SCOPES',
   'src/lib/instagram-oauth/identity.ts:INSTAGRAM_SCOPES',
