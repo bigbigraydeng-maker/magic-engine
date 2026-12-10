@@ -9,6 +9,8 @@ done_ref: pr:2655
 source: session:f53ba28d
 verify_by: 2026-10-20
 verify_how: PM 回合并并同意应用后，应用到生产库，回读核对两列、三条约束、部分唯一索引、不可改触发器、两个函数的执行权限只给 service_role，旧的建订单函数仍是一个且签名未变；之后用 CTS 真数据跑只读预览，不写库
+last_checked: 2026-12-10
+check_note: 生产库订单表今晚读到 origin_kind 和 evidence_ref 两列，41 单里 14 单已填来源（公司确认 13、客人自述 1），14 单有凭证号，说明列在真数据上用起来了；三条约束、唯一索引、触发器和函数权限用只读接口读不到，判不了
 ---
 迁移文件在本 PR 的 supabase/migrations 目录，文件名带 crm_booking_origin_evidence，设计稿 docs/specs/2026-10-12-crm-order-record-design-v0.md（PM 2026-10-13 批准 v1.2，不要金额）。
 本机沙盘：订单与付款自己的测试 282 项全过（原 278 项 + 新函数的权限检查自动覆盖 4 项，函数个数断言 17 改为 19），新增 45 项全过；另做了 9 个故意破坏的探针都被测试抓到。
