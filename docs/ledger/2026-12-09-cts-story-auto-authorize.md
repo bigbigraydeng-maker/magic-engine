@@ -5,7 +5,7 @@ status: done
 owner: agent
 decided_on: 2026-12-09
 done_on: 2026-12-09
-done_ref: pr:4147
+done_ref: pr:4160
 source: session:2567514d
 verify_by: 2026-12-15
 verify_how: 看四件事。①改动单合并并上线，且 CTS 的 publishing_calendar_config.story_auto_authorize 已写成 enabled=true、basis 是 PM 原话；任一没做 = 盖章「还没开」，不翻 failed。②下一个 CTS Story 周包（12/14–12/20 那周）生成后 20 分钟内，story_packs 那一行 authorized_by_email = system:story-auto-authorize；或者没授权，但 Telegram 收到一条「没有自动授权」并写明卡在哪，story-lite-publish 运行记录 summary.auto_authorize 里是 HELD。③授权后的条目到点 SENT 且有回执，Story 核查员的记录写「正常」。④别的客户没有一个周包被系统授权；Reel、图文、周卡的授权没变。四件都对才 verified。
