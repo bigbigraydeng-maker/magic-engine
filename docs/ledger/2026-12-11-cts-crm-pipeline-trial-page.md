@@ -4,7 +4,7 @@ title: CTS CRM 加一个只读试用页「客人跟进一览」（分栏 + 时�
 status: done
 owner: agent
 decided_on: 2026-12-11
-source: pr:PRNUM
+source: pr:4187
 verify_by: 2026-12-18
 verify_how: 用 CTS 员工账号打开 CRM 下的 /crm/pipeline-trial（完整地址在备注文件），能看到各栏人数和超时数、点一栏出名单、「打开客人记录」进现有客人页；现有 CRM 顶栏没有多出入口。12-18 前问 PM：CTS 试用后的意见，决定要不要转正、做第二刀。
 ---
