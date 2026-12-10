@@ -728,6 +728,20 @@ export function maxFlashesPerSecond(
   return worst;
 }
 
+/**
+ * Frame intervals during which the music is ducked under the voiceover: one per caption.
+ * The last interval runs to the end of the reel, so the music stays low through the tail and the
+ * fade-out instead of jumping back to full volume once the voice stops.
+ */
+export function narrationDuckIntervals(props: MontageReelProps, totalFrames: number): Array<[number, number]> {
+  const out = props.words.map((w): [number, number] => [montageFrameOf(props.beats, w.at), montageFrameOf(props.beats, w.at + w.beats)]);
+  if (out.length > 0) {
+    const last = out[out.length - 1];
+    last[1] = Math.max(last[1], totalFrames);
+  }
+  return out;
+}
+
 /** Build the deterministic list of montage segments. */
 export function buildMontageSegments(props: MontageReelProps): MontageSegment[] {
   const out: MontageSegment[] = [];
