@@ -79,6 +79,9 @@ export interface PickupConfig {
   neverCalledDays: number
   /** not_reached waits this long after the last call, so a same-day retry by staff is not overtaken. */
   afterLastCallMinutes: number
+  /** A guest whose staff note asks for the catalogue is handed to the AI after the send ("AI 跟进中", back to staff on
+   *  any reply), like not_reached. Unset / false: catalogue only, the guest stays with staff. */
+  catalogueAskToAi?: boolean
 }
 
 export const DEFAULT_PICKUP_CONFIG: PickupConfig = { neverCalledDays: 7, afterLastCallMinutes: 60 }

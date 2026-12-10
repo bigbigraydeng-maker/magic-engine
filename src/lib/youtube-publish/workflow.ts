@@ -38,21 +38,31 @@ export interface StagingEventData {
   contentPostId?: string
 }
 
+/** Receipt label for a go-public that rode on the week card's 「同意这一周」 (PM 2026-12-07 「跟」), not a click on the film. */
+export const WEEK_CARD_BASIS = 'week_card' as const
+
 export interface PublicAuthorizedEventData {
   clientId: string
   nonce: string
   /** Labels every receipt of this public step with the film; set by the go-public path (click already verified). */
   workOrderId?: string
+  /** Set by the go-public path when the authorization is the week card's nod; written into every receipt. */
+  basis?: typeof WEEK_CARD_BASIS
 }
 
-/** A person confirmed going public for this film. `nonce` is that click's request id (uuid). */
+/**
+ * Going public on YouTube for this film. Either a person confirmed going public for it (`nonce` = that click's
+ * request id), or — with `weekCard` — its scheduled Facebook go-public just ran under the week card's nod
+ * (`nonce` = that run's id, `clickedBy` = who clicked the week card, `clickedAt` = the run's claim time).
+ */
 export interface GoPublicEventData {
   clientId: string
   nonce: string
   workOrderId: string
   clickedBy: string
-  /** ISO time of the click; the one-time grant is dated from it. */
+  /** ISO time of the click (or of the scheduled run's claim); the one-time grant is dated from it. */
   clickedAt: string
+  weekCard?: { cardRunId: string; approvedAt: string }
 }
 
 export type PublicStepMode = 'dry_run' | 'execute'
@@ -73,7 +83,8 @@ export interface StagingDeps {
   fetchImpl?: typeof fetch
 }
 
-const notPassing = (gates: GateWithNote[]) => gates
+/** Gates that do not pass with evidence (a `pass` without evidence counts as not passing). */
+export const notPassing = (gates: GateWithNote[]) => gates
   .filter((g) => g.status !== 'pass' || !g.evidence?.trim())
   .map((g) => ({ id: g.id, reason: g.status === 'pass' ? 'pass without evidence' : g.status }))
 
@@ -202,6 +213,7 @@ export async function runPublicStep(
     const row: ReceiptRow = {
       requestId, clientId: ev.clientId, stage: 'public_step', noPublish: true, authorizationNonce: ev.nonce,
       ...(ev.workOrderId ? { workOrderId: ev.workOrderId } : {}), ...r,
+      ...(ev.basis ? { detail: { ...r.detail, authorizationBasis: ev.basis } } : {}),
     }
     await deps.saveReceipt(row)
     return row
@@ -257,16 +269,18 @@ export interface GoPublicDeps {
 }
 
 /**
- * One confirmed click -> verified against the Facebook record -> still within the grant's life -> this film's
+ * One confirmed click (or one week-card scheduled run, see GoPublicEventData) -> verified against the Facebook record -> still within the grant's life -> this film's
  * private upload (made at review approval and linked to its documentary in Studio since) -> one-time grant bound to
  * that video and dated at the click -> public step in execute mode. A click never uploads: a film with no private
  * copy yet gets a `not_staged` receipt, because the documentary link can only be made between upload and public.
  */
 export async function runGoPublic(ev: GoPublicEventData, deps: GoPublicDeps): Promise<ReceiptRow> {
+  const basis = ev.weekCard ? { authorizationBasis: WEEK_CARD_BASIS, weekCardRunId: ev.weekCard.cardRunId } : null
   const stopped = async (r: Partial<ReceiptRow> & Pick<ReceiptRow, 'status' | 'reason' | 'channelId'>) => {
     const row: ReceiptRow = {
       requestId: randomUUID(), clientId: ev.clientId, stage: 'public_step', noPublish: true,
       workOrderId: ev.workOrderId, authorizationNonce: ev.nonce, authorizedBy: ev.clickedBy, ...r,
+      ...(basis ? { detail: { ...r.detail, ...basis } } : {}),
     }
     await deps.saveReceipt(row)
     return row
@@ -294,5 +308,5 @@ export async function runGoPublic(ev: GoPublicEventData, deps: GoPublicDeps): Pr
   } catch (err) {
     return stopped({ status: 'failed', reason: 'go_public_error', channelId: 'unknown', detail: { error: errText(err) } })
   }
-  return deps.publicStep({ clientId: ev.clientId, nonce: ev.nonce, workOrderId: ev.workOrderId })
+  return deps.publicStep({ clientId: ev.clientId, nonce: ev.nonce, workOrderId: ev.workOrderId, ...(ev.weekCard ? { basis: WEEK_CARD_BASIS } : {}) })
 }

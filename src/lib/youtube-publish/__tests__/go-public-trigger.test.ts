@@ -114,17 +114,62 @@ describe('createPromoteYouTube (the port the promote action calls)', () => {
     expect(h.send).toHaveBeenCalledWith(expect.objectContaining({ id: `youtube-go-public:${click.nonce}`, data: click }))
   })
 
-  it('scheduledRan never queues', async () => {
+  it('scheduledRan without the week card\'s nod never queues (only the "did not follow" receipt)', async () => {
     const h = harness({ connected: true, channelId: CH })
-    await createPromoteYouTube(h.deps).scheduledRan({ clientId: 'c1', workOrderId: click.workOrderId, requestId: 'r', by: 'a@b.c', at: click.clickedAt })
+    await createPromoteYouTube(h.deps).scheduledRan({ clientId: 'c1', workOrderId: click.workOrderId, requestId: 'r', by: 'a@b.c', at: click.clickedAt, weekCard: null })
     expect(h.send).not.toHaveBeenCalled()
+    expect(h.receipts).toEqual([expect.objectContaining({ reason: 'scheduled_no_click' })])
   })
 
   it('neither method rejects, whatever breaks underneath', async () => {
     const h = harness(new Error('db'), { receiptFails: true })
     const port = createPromoteYouTube(h.deps)
     await expect(port.personConfirmed({ clientId: 'c1', workOrderId: click.workOrderId, requestId: click.nonce, by: 'a', at: click.clickedAt })).resolves.toBeUndefined()
-    await expect(port.scheduledRan({ clientId: 'c1', workOrderId: click.workOrderId, requestId: 'r', by: 'a', at: click.clickedAt })).resolves.toBeUndefined()
+    await expect(port.scheduledRan({ clientId: 'c1', workOrderId: click.workOrderId, requestId: 'r', by: 'a', at: click.clickedAt, weekCard: null })).resolves.toBeUndefined()
+    await expect(port.scheduledRan({ clientId: 'c1', workOrderId: click.workOrderId, requestId: click.nonce, by: 'a', at: click.clickedAt, weekCard: nod })).resolves.toBeUndefined()
+  })
+})
+
+const nod = { weekCardRunId: 'week-card-run-1', approvedBy: 'pm@example.com', approvedAt: '2026-12-04T03:00:00.000Z' }
+
+describe('scheduledRan under the week card\'s nod (PM 2026-12-07 「跟」)', () => {
+  const run = { clientId: 'c1', workOrderId: click.workOrderId, requestId: click.nonce, by: 'pm@example.com', at: '2026-12-14T05:00:00.000Z', weekCard: nod }
+
+  it('queues ONE go-public whose id is the run id, from the week card clicker, dated at the run, labelled week card', async () => {
+    const h = harness({ connected: true, channelId: CH })
+    await createPromoteYouTube(h.deps).scheduledRan(run)
+    expect(h.send).toHaveBeenCalledTimes(1)
+    expect(h.send).toHaveBeenCalledWith({
+      id: `youtube-go-public:${click.nonce}`,
+      name: 'youtube.go_public.requested',
+      data: {
+        clientId: 'c1', nonce: click.nonce, workOrderId: click.workOrderId, clickedBy: 'pm@example.com', clickedAt: run.at,
+        weekCard: { cardRunId: 'week-card-run-1', approvedAt: nod.approvedAt },
+      },
+    })
+    expect(h.receipts).toEqual([])
+  })
+
+  it('YouTube disconnected at the hour: not queued; the receipt is labelled as the week card run', async () => {
+    const h = harness({ connected: false, channelId: CH })
+    await createPromoteYouTube(h.deps).scheduledRan(run)
+    expect(h.send).not.toHaveBeenCalled()
+    expect(h.receipts).toEqual([expect.objectContaining({ reason: 'outlet_not_connected', authorizedBy: 'pm@example.com' })])
+    expect(h.receipts[0].detail).toEqual({ authorizationBasis: 'week_card', weekCardRunId: 'week-card-run-1' })
+  })
+
+  it('a queue failure keeps the week card label in its receipt', async () => {
+    const h = harness({ connected: true, channelId: CH }, { sendFails: true })
+    await createPromoteYouTube(h.deps).scheduledRan(run)
+    expect(h.receipts[0].detail).toMatchObject({ authorizationBasis: 'week_card', step: 'queue' })
+    expect(receiptText({ stage: 'public_step', status: 'failed', reason: 'queue_failed', detail: h.receipts[0].detail ?? null })).toContain('到点 YouTube 没排上')
+  })
+
+  it('a client with no channel bound: nothing queued, nothing written', async () => {
+    const h = harness({ connected: false, channelId: null })
+    await createPromoteYouTube(h.deps).scheduledRan(run)
+    expect(h.send).not.toHaveBeenCalled()
+    expect(h.receipts).toEqual([])
   })
 })
 
@@ -151,7 +196,7 @@ describe('receiptText', () => {
 
   it('names every blocking gate in plain words', () => {
     expect(r({ reason: 'gates_not_passed', detail: { blockingGates: [{ id: 'no_price_on_screen' }, { id: 'linked_long_video_saved' }] } }))
-      .toBe('七项检查没全过：画面上没有价格、已挂关联长视频，没发')
+      .toBe('七项检查有 2 项没过：「画面上没有价格」「已挂关联长视频」，没发')
   })
 
   it('explains a failed private upload with its own reason', () => {
@@ -166,7 +211,7 @@ describe('receiptText', () => {
 
   it('a gate check made before any upload says nothing was uploaded and Facebook is unaffected', () => {
     expect(r({ stage: 'staging', reason: 'gates_not_passed', detail: { preflight: true, blockingGates: [{ id: 'no_price_on_screen' }] } }))
-      .toBe('上传前检查没过：画面上没有价格，YouTube 没传也没发；Facebook 照常')
+      .toBe('上传前检查有 1 项没过：「画面上没有价格」，YouTube 没传也没发；Facebook 照常')
   })
 
   it('a film matching no documentary says why and which places have one', () => {
@@ -201,7 +246,7 @@ describe('receiptText', () => {
 
   it('a pre-upload gate failure on a film that also matches no documentary says both', () => {
     expect(r({ stage: 'staging', reason: 'gates_not_passed', detail: { preflight: true, blockingGates: [{ id: 'no_price_on_screen' }], documentary: { kind: 'none', reason: 'no_place_in_title' } } }))
-      .toBe('上传前检查没过：画面上没有价格（也对不上纪录片），YouTube 没传也没发；Facebook 照常')
+      .toBe('上传前检查有 1 项没过：「画面上没有价格」（也对不上纪录片），YouTube 没传也没发；Facebook 照常')
   })
 
   it('a click the background job could not find in the Facebook record says so, nothing uploaded', () => {

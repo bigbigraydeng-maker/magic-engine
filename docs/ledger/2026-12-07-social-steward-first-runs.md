@@ -11,3 +11,4 @@ verify_how: 三件都看到才算成。①cron_run_logs 里 job_name=social-line
 改动单 PR 4111（https://github.com/bigbigraydeng-maker/magic-engine/pull/4111）；设计说明 docs/specs/2026-12-07-social-steward-and-documentary-link-window.md。
 为什么是 12-10：PM 12-11 第一次在周卡上点公开，前一天要确认三件都在自己跑。
 按 §11：频率 高 / IMPACT 高 / 收入 中 → P0。
+搬到新版要带走什么：doc:docs/ledger/notes/2026-12-07-social-steward-first-runs--carry-to-new-me.md

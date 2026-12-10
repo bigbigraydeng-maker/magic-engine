@@ -95,6 +95,7 @@ function fromDiagnosis(d: Diagnosis, source: CandidateSource, units: readonly Sc
     suggestion: d.manualTask?.how ?? menu.suggestion,
     spend: unitSpend(units, targets),
     href: d.manualTask?.href ?? null,
+    ...(d.autoPauseEligible === undefined ? {} : { autoPauseEligible: d.autoPauseEligible }),
   }
 }
 

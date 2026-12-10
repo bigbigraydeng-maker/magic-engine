@@ -6,6 +6,7 @@
  *   - 几条片等审：content_work_orders 里状态是 in_review 的条数（跟审核页同一个口径）
  *   - 下一张周卡：复用今日待办的读法（loadHandledWeekPacks），点过同意 / 选了先不发 / 还开着
  *   - 周卡上的片：复用周卡自己的片单（loadTargetWeekReels），再读这些片的 YouTube 回执
+ *   - 昨天到点的片：过去 24 小时「到点自动公开」那类 YouTube 回执，YouTube 跟没跟、为什么
  * 授权通没通不在这里读：用社媒自测四平台体检里 YouTube 那个词（连接表整轮只读一次）。
  */
 
@@ -14,15 +15,19 @@ import { loadHandledWeekPacks } from '@/lib/pm-todo/week-pack-items'
 import { addCalendarDays, cadenceFromConfig, isoDate, targetWeek } from '@/lib/social/week-pack/cadence'
 import { weekPackSubject } from '@/lib/social/week-pack/facts'
 import { loadTargetWeekReels } from '@/lib/social/week-pack/load'
+import { reelTitle } from '@/lib/social/week-pack/manifest'
 import { reelCardMode, weeklyPackApprovalEnabled, type WeekPackEnv } from '@/lib/social/week-pack/switches'
+import { receiptText } from '@/lib/youtube-publish/receipt-text'
 import { filmFrom, type FilmReceipt } from './films'
 import { reviewHref, weekCardHref } from './links'
-import type { StewardClientFacts, StewardInput, StewardWeekCard, StewardYouTube } from './types'
+import type { StewardClientFacts, StewardHourRun, StewardInput, StewardWeekCard, StewardYouTube } from './types'
 
 /** 等审的片最多数到这么多，再多就写「50 条以上」。 */
 export const REVIEW_COUNT_CAP = 50
 const RECEIPT_READ_CAP = 500
 const RECEIPT_COLUMNS = 'work_order_id, stage, status, reason, video_id, detail, created_at'
+/** 到点公开在傍晚，总管第二天早上推：往回看 24 小时正好盖住昨天那一次。 */
+export const HOUR_RUN_WINDOW_MS = 24 * 60 * 60 * 1000
 
 interface ClientConfig {
   channelBound: boolean
@@ -97,6 +102,52 @@ async function readFilmReceipts(db: SupabaseClient, clientId: string, ids: strin
   return byFilm
 }
 
+/** 只看「到点自动公开」那一类 YouTube 回执：周卡点过头的（标着 week_card），或没点头、到点没跟的。 */
+function isHourRun(row: Record<string, unknown>): boolean {
+  if (row['stage'] !== 'public_step') return false
+  return rec(row['detail'])?.['authorizationBasis'] === 'week_card' || row['reason'] === 'scheduled_no_click'
+}
+
+/** 过去 24 小时到点自动公开的片，YouTube 跟没跟、为什么（每条片只取最新一条）。 */
+async function readHourRuns(db: SupabaseClient, clientId: string, now: Date): Promise<StewardHourRun[]> {
+  const since = new Date(now.getTime() - HOUR_RUN_WINDOW_MS).toISOString()
+  const { data, error } = await db
+    .from('youtube_publish_receipts')
+    .select(RECEIPT_COLUMNS)
+    .eq('client_id', clientId)
+    .eq('stage', 'public_step')
+    .gte('created_at', since)
+    .order('created_at', { ascending: false })
+    .limit(RECEIPT_READ_CAP)
+  if (error) throw new Error(`youtube_hour_runs_read_failed: ${error.message}`)
+  const newest = new Map<string, Record<string, unknown>>()
+  for (const row of (Array.isArray(data) ? data : []) as Array<Record<string, unknown>>) {
+    const id = row['work_order_id']
+    if (typeof id === 'string' && isHourRun(row) && !newest.has(id)) newest.set(id, row)
+  }
+  if (newest.size === 0) return []
+  const titles = await readCardTitles(db, clientId, [...newest.keys()])
+  return [...newest.entries()].map(([id, row]) => ({
+    work_order_id: id,
+    title: titles.get(id) ?? null,
+    followed: row['status'] === 'published',
+    text: receiptText({ stage: 'public_step', status: String(row['status']), reason: typeof row['reason'] === 'string' ? row['reason'] : null, detail: rec(row['detail']) }),
+    at: String(row['created_at']),
+  }))
+}
+
+/** 片名跟周卡上写的一样（同一个 reelTitle），PM 才认得出是哪条。 */
+async function readCardTitles(db: SupabaseClient, clientId: string, ids: string[]): Promise<Map<string, string>> {
+  const { data, error } = await db.from('content_work_orders').select('id, angle').eq('client_id', clientId).in('id', ids)
+  if (error) return new Map() // 片名只是方便认出是哪条，读不到不影响结果那句话
+  const out = new Map<string, string>()
+  for (const row of (Array.isArray(data) ? data : []) as Array<Record<string, unknown>>) {
+    const title = reelTitle(row['angle'])
+    if (typeof row['id'] === 'string' && title) out.set(row['id'], title)
+  }
+  return out
+}
+
 /** 周卡上每条片在 YouTube 走到哪了。没绑频道 = 这个客户没开 YouTube。 */
 async function readYouTube(db: SupabaseClient, input: StewardInput, channelBound: boolean, now: Date, env: WeekPackEnv): Promise<StewardYouTube | 'unread'> {
   if (!channelBound) return { state: 'no_channel' }
@@ -106,7 +157,8 @@ async function readYouTube(db: SupabaseClient, input: StewardInput, channelBound
   const films = reels.items.map((r) =>
     filmFrom({ work_order_id: r.work_order_id, title: r.title, scheduled_on: r.scheduled_at_iso?.slice(0, 10) ?? null }, receipts.get(r.work_order_id) ?? []),
   )
-  return { state: 'on', connected: input.youtube_connected, card_mode: reelCardMode(env), films, truncated: reels.truncated }
+  const hourRuns = await orUnread('youtube_hour_runs', () => readHourRuns(db, input.client_id, now))
+  return { state: 'on', connected: input.youtube_connected, card_mode: reelCardMode(env), films, truncated: reels.truncated, hour_runs: hourRuns }
 }
 
 async function orUnread<T>(label: string, read: () => Promise<T | 'unread'>): Promise<T | 'unread'> {

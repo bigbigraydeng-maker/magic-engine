@@ -279,6 +279,10 @@ describe('🔴 批准人来源：approveRun / approveAndRun 的生产调用点�
     'src/lib/kernel/runner.ts': /approveRun\(deps, runId, approvedByUser, options\)/,
     // 12-06 撤回自动处理：email 只来自登录会话（emailOf(access)），批准前还要 isSpendApproverEmail。
     'src/lib/action-submission/undo-auto-action.ts': /approveAndRun\(kernel, pending\.id, email, \{ expectedDecisionId: args\.expectedDecisionId \}\)/,
+    // 12-10 建暂停草稿免点（PM「今后把需要我点的这个环节删除掉」）：批准人是代码里的常量 STANDING_CONFIRMER，
+    // 不来自请求；只批 governance.p0_confirmation 卡。两种卡能走到这一处：主题 meta-paused-draft:（不花钱），
+    // 以及 12-10 23:58 PM「直接投」之后的 go-live:<草稿>（花钱）——后者必须先过审核回执 reviewedLaunchBlock，见下一条测试。
+    'src/lib/confirmation-card/standing-confirm.ts': /approveRun\(deps, run\.id, STANDING_CONFIRMER, \{/,
   }
 
   it('仓库里调 approveRun / approveAndRun 的生产文件恰好是登记过的这几个，且实参形状没变', async () => {
@@ -296,5 +300,20 @@ describe('🔴 批准人来源：approveRun / approveAndRun 的生产调用点�
     for (const [file, shape] of Object.entries(ALLOWED)) {
       expect(readFileSync(file, 'utf8'), file).toMatch(shape)
     }
+  })
+
+  it('常设授权确认开投卡（花钱）只有一条路，且批准前必须先过审核回执、主题必须是这条草稿自己的开投卡', async () => {
+    const { readFileSync } = await import('node:fs')
+    const src = readFileSync('src/lib/confirmation-card/standing-confirm.ts', 'utf8')
+    const goLive = src.slice(src.indexOf('export async function confirmGoLiveByReviewReceipt'))
+    expect(goLive.length).toBeGreaterThan(0)
+    const subject = goLive.indexOf('goLiveSubjectKey(args.draftActionId)')
+    const review = goLive.indexOf('await reviewedLaunchBlock(')
+    const approve = goLive.indexOf('approveUnderStanding(')
+    expect(subject).toBeGreaterThan(-1)
+    expect(review).toBeGreaterThan(subject)
+    expect(approve).toBeGreaterThan(review)
+    // The paused-draft path must keep refusing go-live subjects.
+    expect(src).not.toMatch(/meta-paused-draft:[^\n]*go-live:/)
   })
 })

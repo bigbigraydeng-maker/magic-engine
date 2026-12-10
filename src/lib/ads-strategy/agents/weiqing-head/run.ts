@@ -2,9 +2,11 @@
  * 卫青 · 主脑：一轮怎么跑（编排，依赖全部注入，测试用假的）。
  *
  * 开记录 → 【每个配置了的客户：读数 → 算进度 → 拼候选 → 排先后（模型，失败走固定规则）→ 拼消息】
+ * → 在客户框里动手（框放行才做，只停组 / 减预算，经注入的口子交给内核；演练只挑不交）
  * → 推给 ME 自己人（演练不推）→ 写回执（cron_run_logs.summary，job = ads-weiqing-head）。
  *
- * 🔴 只提议，不动手：这里没有任何写广告、调内核、调广告平台的口子；记录的执行状态恒为 proposal_only_not_executed。
+ * 🔴 主脑这边不碰内核、不碰广告平台、不写库：动手的口子由 Inngest 那一层注入（deps.act），没注入就一件都不做。
+ * 🔴 挑和交分开两步、每件各一步：重跑时已经交过的那件直接拿回旧结果，不会再交一次。
  * 🔴 推送跟决定分两步：Telegram 重试不会再调一次模型、不会再花一次钱。
  * 🔴 某个客户读数抛错不拖累别的客户；那家客户照样给 PM 推一行「今天没跑成」，运行记录记失败。
  */
@@ -16,7 +18,10 @@ import { nzToday } from '../../promo-window'
 import { buildCandidates } from './candidates'
 import { WEIQING_HEAD_CLIENTS, type HeadClientConfig } from './client-config'
 import type { HeadFacts } from './facts'
-import { buildMessage } from './message'
+import { buildMessage, withActSection } from './message'
+import { dryRunOutcomes, executionOf, planForDraft, submitOne, submitRequestFor, type ActOutcome, type HeadActDeps, type HeadActRecord } from './act'
+import type { ActPlan } from './act-plan'
+import { actFooter, actLines } from './act-message'
 import { buildProgress } from './progress'
 import { rankCandidates, type ModelCaller } from './rank'
 import type { HeadClientRecord, HeadDelivery, HeadReceipt, RankOutcome } from './types'
@@ -48,6 +53,7 @@ export async function decideFromFacts(args: DecideArgs): Promise<HeadDraft> {
     spend: facts.spend,
     adsetSpend: facts.adsetSpend,
     adsetTypes: facts.adsetTypes,
+    pageLikes: facts.pageLikes ?? null,
     currency: facts.currency,
     qualified: facts.patrol.qualified,
     patrolDate: facts.patrol.date,
@@ -68,7 +74,7 @@ export async function decideFromFacts(args: DecideArgs): Promise<HeadDraft> {
     : []
   const rank = usable ? await rankCandidates(progress, candidates, args.caller, args.noModelReason) : NO_RANK
   const message = buildMessage({ label: cfg.label, progress, candidates, rank, patrolUnusable: !usable })
-  return { client_id: cfg.clientId, label: cfg.label, progress, candidates, rank, message, execution: 'proposal_only_not_executed' }
+  return { client_id: cfg.clientId, label: cfg.label, progress, candidates, rank, message, execution: 'proposal_only_not_executed', act: null }
 }
 
 export interface HeadDeps {
@@ -82,6 +88,8 @@ export interface HeadDeps {
   now(): Date
   /** 默认 WEIQING_HEAD_CLIENTS；测试可换 */
   clients?: readonly HeadClientConfig[]
+  /** 在客户框里动手的口子（读广告组现状 + 交给内核）；不给 = 一件都不做 */
+  act?: HeadActDeps
 }
 
 export interface StepTools {
@@ -147,6 +155,46 @@ async function deliverAll(deps: HeadDeps, decided: Decided, dryRun: boolean, tod
   return { clients, errors }
 }
 
+async function planAll(deps: HeadDeps, decided: Decided, now: Date, today: string): Promise<Array<ActPlan | null>> {
+  const plans: Array<ActPlan | null> = []
+  for (const d of decided.drafts) plans.push(await planForDraft(d, deps.act, now, today))
+  return plans
+}
+
+/** 按挑好的交给内核（每件一步），再把动手那一段接进早报。 */
+async function actAll(
+  step: StepTools, deps: HeadDeps, decided: Decided, plans: ReadonlyArray<ActPlan | null>,
+  dryRun: boolean, ctx: { runLogId: string; today: string },
+): Promise<Decided> {
+  const drafts: HeadDraft[] = []
+  for (const [i, d] of decided.drafts.entries()) {
+    const plan = plans[i] ?? null
+    const act = deps.act
+    if (!plan || !act) { drafts.push(d); continue }
+    const outcomes: ActOutcome[] = dryRun ? dryRunOutcomes(plan) : []
+    if (!dryRun) {
+      for (const a of plan.actions) {
+        outcomes.push(await step.run(`act-${d.client_id}-${a.no}`, () => submitOne(act, submitRequestFor(d, a, ctx), a)))
+      }
+    }
+    const record: HeadActRecord = { mode: dryRun ? 'dry_run' : 'acted', blocked: plan.blocked, outcomes, skipped: plan.skipped }
+    drafts.push({
+      ...d,
+      act: record,
+      execution: executionOf(record),
+      message: withActSection(d.message, actLines(record, d.progress, d.rank.picks.length > 0), actFooter(record, d.client_id)),
+    })
+  }
+  return { drafts, errors: decided.errors }
+}
+
+/** 这一轮实际碰没碰东西，照实算。 */
+export function byDesignOf(clients: readonly HeadClientRecord[]): HeadReceipt['by_design'] {
+  const submitted = clients.some(c => c.act?.mode === 'acted' && c.act.outcomes.length > 0)
+  const proposalOnly = clients.every(c => c.execution === 'proposal_only_not_executed')
+  return { proposal_only: proposalOnly, no_kernel_actions: !submitted, no_ad_platform_calls: !submitted, no_customer_messages: true }
+}
+
 const DELIVERED: readonly HeadDelivery[] = ['sent', 'partial_sent', 'dry_run']
 
 /** 运行记录：读数抛错的客户和没推出去的早报都算失败，「自动任务体检」会把它放进今日待办。 */
@@ -175,7 +223,9 @@ export async function runHeadRound(step: StepTools, deps: HeadDeps, runId: strin
   })
   const decided = await step.run('decide', () => decideAll(deps, new Date(started.startedAt)))
   const today = nzToday(started.startedAtMs)
-  const delivered = await step.run('deliver', () => deliverAll(deps, decided, request.dryRun, today))
+  const plans = await step.run('plan-act', () => planAll(deps, decided, new Date(started.startedAt), today))
+  const acted = await actAll(step, deps, decided, plans, request.dryRun, { runLogId: started.runLogId, today })
+  const delivered = await step.run('deliver', () => deliverAll(deps, acted, request.dryRun, today))
   const receipt: HeadReceipt = {
     request_id: started.runLogId,
     trigger: request.trigger,
@@ -185,7 +235,7 @@ export async function runHeadRound(step: StepTools, deps: HeadDeps, runId: strin
     exam_round_started_at: null,
     clients: delivered.clients,
     client_errors: delivered.errors,
-    by_design: { proposal_only: true, no_kernel_actions: true, no_ad_platform_calls: true, no_customer_messages: true },
+    by_design: byDesignOf(delivered.clients),
   }
   await step.run('log-finish', async () => {
     await deps.finishRun(started.runLogId, started.startedAtMs, finishOptsFor(receipt))

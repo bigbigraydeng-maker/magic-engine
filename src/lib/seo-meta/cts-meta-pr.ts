@@ -47,7 +47,12 @@ function escapeSingle(s: string): string {
   return s.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
 }
 
-const STRING_LITERAL = /'(?:[^'\\]|\\.)*'/
+// Single- OR double-quoted. Copy containing an apostrophe is written with double quotes in the
+// site's data files ("What You'll Actually See"); matching only single quotes made those entries
+// look editable (the slug index hit) and then fail with slug_not_in_file every week (2026-12-10).
+// Template literals are still not matched on purpose: they may interpolate, so the entry is skipped.
+// Wrapped in one group so it can be spliced after a `(title:\s*)` prefix without the `|` escaping it.
+const STRING_LITERAL = /(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")/
 
 /**
  * Which field style an entry uses.
@@ -92,8 +97,9 @@ interface MetaWindow {
   desc: string
 }
 
-function unquote(m: string): string {
-  return m.replace(/^[^']*'/, '').replace(/'$/, '').replace(/\\'/g, "'").replace(/\\\\/g, '\\')
+/** The text inside a matched single- or double-quoted literal, with its quote and backslash escapes undone. */
+function unquote(literal: string): string {
+  return literal.slice(1, -1).replace(/\\(['"\\])/g, '$1')
 }
 
 function findDefaultWindow(source: string, slug: string): MetaWindow | null {
@@ -110,7 +116,7 @@ function findDefaultWindow(source: string, slug: string): MetaWindow | null {
   const titleRe = new RegExp(`(title:\\s*)${STRING_LITERAL.source}`)
   // Hub pages use `description`, blog posts use `excerpt` — both are the
   // rendered meta description in this repo. Detect, don't configure.
-  const descField = /(\bdescription:\s*)'/.test(window) ? 'description' : 'excerpt'
+  const descField = /(\bdescription:\s*)['"]/.test(window) ? 'description' : 'excerpt'
   const descRe = new RegExp(`(${descField}:\\s*)${STRING_LITERAL.source}`)
 
   const titleMatch = window.match(titleRe)
@@ -202,6 +208,7 @@ export function replaceMetaForSlug(
   // Function replacers on purpose: a string replacement would treat `$&`, `$'`, `$$` ... in the
   // NEW text as special patterns and splice source code into the literal (review of #2284).
   // Newlines are collapsed first: a raw newline inside a single-quoted literal is not valid TypeScript.
+  // The new literal is always written single-quoted (escaped), whatever quote the old one used.
   let newWindow = window.replace(titleRe, (_m: string, lead: string) => `${lead}'${escapeSingle(oneLine(newTitle))}'`)
   newWindow = newWindow.replace(descRe, (_m: string, lead: string) => `${lead}'${escapeSingle(oneLine(newDesc))}'`)
 

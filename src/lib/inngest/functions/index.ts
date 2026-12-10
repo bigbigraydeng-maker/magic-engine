@@ -59,6 +59,7 @@ import { storyPublishActionReconcile } from './story-publish-action-reconcile'
 import { storyDmWindow } from './story-dm-window'
 import { telephonyVoiplineProcess, telephonyVoiplineSweep } from './telephony-voipline'
 import { telephonyCallAnalysis, telephonyCallAnalysisSweep } from './telephony-analysis'
+import { crmPostCallDraft } from './crm-post-call-draft'
 import { planDraftFromPrescription } from './plan-draft-from-prescription'
 import { crmEmailSendReceipt } from './crm-email-send-receipt'
 import { zhangqianDiscovery } from './zhangqian-discovery'
@@ -66,12 +67,14 @@ import { triggeredSendWelcomeDispatch, triggeredSendWelcomeSweep } from './trigg
 import { triggeredSendProviderEvent } from './triggered-send-provider-event'
 import { triggeredSendReconcile } from './triggered-send-reconcile'
 import { crmDncReengageSweep } from './crm-dnc-reengage-sweep'
+import { crmAutoCatalogue } from './crm-auto-catalogue'
 import { socialWeeklyDraft } from './cloud-social-weekly-draft'
 import { reelScheduledGoPublic } from './cloud-reel-scheduled-go-public'
 import { socialAccountAudit } from './cloud-social-account-audit'
 import { socialReadbackWeekly } from './cloud-social-readback-weekly'
 import { adsAudienceWeeklyProposal } from './cloud-ads-audience-weekly-proposal'
 import { socialLineSelftest } from './social-line-selftest'
+import { adsFrameReviewLaunch, adsFrameLaunchReadout } from './ads-frame-launch'
 
 export const cloudFunctions = [
   promoPlanDailyWatch,
@@ -125,6 +128,8 @@ export const cloudFunctions = [
   adsAutonomySyncFunction,
   adsCampaignBudgetDecrease,
   adsO1BudgetScale,
+  adsFrameReviewLaunch,
+  adsFrameLaunchReadout,
   maliangRenderCheck,
   assetDualReview,
   libaiCopyProvenance,
@@ -150,6 +155,7 @@ export const cloudFunctions = [
   telephonyVoiplineProcess,
   telephonyVoiplineSweep,
   telephonyCallAnalysis,
+  crmPostCallDraft,
   telephonyCallAnalysisSweep,
   planDraftFromPrescription,
   crmEmailSendReceipt,
@@ -161,6 +167,7 @@ export const cloudFunctions = [
   triggeredSendReconcile,
   // 客人自己回来找我们 → 自动解除「别再联系」（每 15 分钟；默认只演练，名单里的客户才真写）
   crmDncReengageSweep,
+  crmAutoCatalogue,
   // 社媒每周出稿编排（两个开关默认关；关着也每天写一行 disabled 回执）
   socialWeeklyDraft,
   reelScheduledGoPublic,

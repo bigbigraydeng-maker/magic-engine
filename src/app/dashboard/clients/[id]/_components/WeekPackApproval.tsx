@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { ReelGoPublicPreviewPanel, readFactCheck, type ReelGoPublicPreview } from '@/app/dashboard/factory/_components/PromoteReelButton'
 import { ReelListRows, defaultChecked, readReelList, type ReelListItem } from './ReelListRows'
+import { youtubeFollow, type YouTubeFollowView } from '@/lib/social/week-pack/youtube-follow'
 
 interface CardView {
   run_id: string
@@ -39,16 +40,17 @@ interface PackPage {
 
 type Load = { kind: 'loading' } | { kind: 'error'; text: string } | { kind: 'ready'; page: PackPage }
 
-interface YouTubeLine { text: string; at: string | null; title: string | null }
+interface YouTubeLine { text: string; at: string | null; title: string | null; status: string | null }
 
 /** `/youtube/status` → work order id → its newest YouTube result in plain words; anything malformed is dropped. */
 function readYouTubeResults(value: unknown): Record<string, YouTubeLine> {
   const results = value && typeof value === 'object' ? (value as { results?: unknown }).results : null
   if (!results || typeof results !== 'object') return {}
   return Object.fromEntries(Object.entries(results as Record<string, unknown>).flatMap(([id, row]) => {
-    const r = row && typeof row === 'object' ? (row as { text?: unknown; at?: unknown; title?: unknown }) : null
+    const r = row && typeof row === 'object' ? (row as { text?: unknown; at?: unknown; title?: unknown; status?: unknown }) : null
     if (!r || typeof r.text !== 'string' || !r.text.trim()) return []
-    return [[id, { text: r.text, at: typeof r.at === 'string' ? r.at : null, title: typeof r.title === 'string' && r.title.trim() ? r.title : null }]]
+    const title = typeof r.title === 'string' && r.title.trim() ? r.title : null
+    return [[id, { text: r.text, at: typeof r.at === 'string' ? r.at : null, title, status: typeof r.status === 'string' ? r.status : null }]]
   }))
 }
 
@@ -80,6 +82,8 @@ function readLinkTasks(value: unknown): LinkTaskView[] {
 const LONG_VIDEO_PENDING = 'YouTube Shorts：挂没挂纪录片的记录现在读不到，这次点「同意这一周」只发 Facebook，YouTube 一条都不会公开。'
 const YOUTUBE_SENT_HINT = '已交给 YouTube 后台。结果要等它跑完，过一会儿点「刷新 YouTube 结果」看。'
 const STAGE_SENT_HINT = '已交给 YouTube 后台私享上传（只有自己看得见）。传好后这里会列出要挂哪一集纪录片。'
+// PM 2026-12-07 「跟」: in scheduled mode the click also nods YouTube for the ticked videos, inside these limits.
+const SCHEDULED_FOLLOWS = '点同意＝勾上的视频到点 Facebook 真发出去之后，YouTube Shorts 跟着发；发前再核一遍检查，没过的、纪录片没挂好的照样不发。你撤掉哪条 Facebook，那条 YouTube 也不发。'
 
 function asText(value: unknown, fallback: string): string {
   return typeof value === 'string' && value.trim() && !/[{}[\]]/.test(value) ? value : fallback
@@ -252,6 +256,12 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
     if (youtube && clickPublishes) refreshYouTube(nowReelIds)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [youtube, clickPublishes, nowReelIds, load])
+  // Scheduled mode: read where each week video stands on YouTube, so the card can say which ones follow at the hour.
+  const scheduledReelIds = weekReels ? weekReels.items.map((item) => item.work_order_id).join(',') : ''
+  useEffect(() => {
+    if (youtube && scheduledReelIds) refreshYouTube(scheduledReelIds)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [youtube, scheduledReelIds])
 
   function toggle(id: string) {
     setChecked((current) => {
@@ -351,7 +361,7 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
   const page = load.page
   // While the list is still loading the click would send no reels and read as "send none": wait for it.
   const reelsLoading = page.reel_scheduled === true && weekReels === null && reelsError === null
-  // Used only in click-publishes mode: a person's click reaches YouTube; scheduled go-public at the day's hour does not.
+  // Used only in click-publishes mode (scheduled mode counts its own followers with followOf above).
   // Only videos previewed before the click go public, and on YouTube only those whose private copy has its documentary
   // linked in Studio (the long-video gate) — so the button names YouTube, with a count, only for those.
   const linkedIds = new Set(linkTasks.flatMap((t) => (t.state === 'linked' && t.workOrderId ? [t.workOrderId] : [])))
@@ -361,9 +371,16 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
   const earlierYouTube = Object.entries(youtubeResults).filter(([id]) => !reelIds.has(id))
   const needsLink = linkTasks.filter((t) => t.state === 'needs_link')
   const notUploaded = youtubeResultsRead ? page.reels.map((reel) => reel.work_order_id).filter((id) => !youtubeResults[id]) : []
-  const checkedReelCount = weekReels
-    ? weekReels.items.filter((item) => checked.has(item.work_order_id) && item.selectable && item.fingerprint).length
-    : 0
+  const approvable = weekReels
+    ? weekReels.items.filter((item) => checked.has(item.work_order_id) && item.selectable && item.fingerprint)
+    : []
+  const checkedReelCount = approvable.length
+  // Scheduled mode only: per ticked video, whether YouTube follows at the hour as things stand (null = not shown).
+  const linkOf = new Map(linkTasks.flatMap((t) => (t.workOrderId ? [[t.workOrderId, t.state] as const] : [])))
+  const followOf = (id: string): YouTubeFollowView | null =>
+    youtube && youtubeResultsRead ? youtubeFollow({ result: youtubeResults[id] ?? null, link: linkOf.get(id) ?? null }) : null
+  const followCount = approvable.filter((item) => followOf(item.work_order_id)?.follows === true).length
+  const followNote = youtube && youtubeResultsRead ? `，其中 ${followCount} 条到点同时发 YouTube` : ''
   return (
     <section id="approve-week" className="space-y-3 rounded-2xl border-2 border-me-ochre bg-white p-5">
       <div>
@@ -412,10 +429,17 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
               checked={checked}
               onToggle={toggle}
               disabled={busy}
+              renderExtra={(item) => {
+                const follow = checked.has(item.work_order_id) && item.selectable ? followOf(item.work_order_id) : null
+                return follow && <p className={`text-xs ${follow.follows ? 'font-semibold text-me-charcoal' : 'text-me-charcoal/70'}`}>{follow.text}</p>
+              }}
             />
           )}
           <p className="text-xs text-me-charcoal/70">勾上的视频会在各自那天 {weekReels?.publishHour ?? 18}:00 自动公开到主页；没勾的这一周不发。公开前可以在「已授权、还没公开」里撤回。</p>
-          {youtube && <p className="text-xs text-me-charcoal/70">到点自动公开的视频只发 Facebook，YouTube Shorts 不跟着发（到点时没人点）。</p>}
+          {youtube && <p className="text-xs text-me-charcoal/70">{SCHEDULED_FOLLOWS}</p>}
+          {youtube && weekReels && weekReels.items.length > 0 && !youtubeResultsRead && (
+            <p className="text-xs text-me-charcoal/70">每条视频 YouTube 那边走到哪了现在读不到，所以这里不说哪几条会跟；到点照样再核一遍，过了才发。</p>
+          )}
         </div>
       ) : (
         page.reel_go_public && page.reels.length > 0 && (
@@ -505,7 +529,7 @@ export function WeekPackApproval({ clientId }: { clientId: string }) {
         <div className="flex flex-wrap gap-2">
           {page.card && (
             <button type="button" disabled={busy || !page.card.confirm_enabled || reelsLoading} onClick={() => void send('confirm', page.card)} className="rounded-lg bg-me-ochre px-3 py-1.5 text-sm font-bold text-me-charcoal disabled:opacity-40">
-              {!page.reel_scheduled ? (youtubeNow ? `同意这一周（视频发 Facebook，其中 ${youtubeCount} 条同时发 YouTube Shorts）` : '同意这一周') : reelsError ? '同意这一周（只批 Story，视频这次不批）' : `同意这一周（视频 ${checkedReelCount} 条）`}
+              {!page.reel_scheduled ? (youtubeNow ? `同意这一周（视频发 Facebook，其中 ${youtubeCount} 条同时发 YouTube Shorts）` : '同意这一周') : reelsError ? '同意这一周（只批 Story，视频这次不批）' : `同意这一周（视频 ${checkedReelCount} 条${followNote}）`}
             </button>
           )}
           {page.card && (

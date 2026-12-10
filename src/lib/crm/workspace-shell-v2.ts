@@ -54,6 +54,7 @@ export function buildCrmSectionTabs(clientId: string, section: CrmSectionKey): C
         { key: 'day7', label: '第 7 天跟进', href: `${base}/crm/day7-followup`, gate: 'templates', title: '第 7 天跟进', description: '发了目录满 7 天还没回应的客人：AI 起草跟进信，你看过再放行。' },
         { key: 'quiet', label: '聊过没下文', href: `${base}/crm/followup-letters`, gate: 'templates', title: '聊过没下文', description: '以前联系过、之后没动静的客人：AI 起草跟进信，你看过再放行。' },
         { key: 'auto', label: '自动发的信', href: `${base}/crm/auto-letters`, gate: 'templates', title: '自动发的信', description: '系统自动发给客人的信：看内容、收件人和发送情况（只读，不发信）。' },
+        { key: 'postcall', label: '电话后要发的信', href: `${base}/crm/post-call-letters`, gate: 'templates', title: '电话后要发的信', description: '电话里答应了客人下一步：AI 已经按通话写好信，你对着通话要点看过再放行。' },
       ]
     case 'orders':
       return [
@@ -89,7 +90,7 @@ export function buildCrmV2NavItems(clientId: string): CrmV2NavItem[] {
 }
 
 const MANAGE_CRM_PATHS = ['templates', 'welcome-letter', 'handover', 'unclaimed', 'phone-review', 'manage']
-const LETTER_PATHS = ['ai-pickup', 'day7-followup', 'followup-letters', 'auto-letters']
+const LETTER_PATHS = ['ai-pickup', 'day7-followup', 'followup-letters', 'auto-letters', 'post-call-letters']
 
 /** Which v2 top-nav item owns the current URL (null = not a CRM workspace page). */
 export function activeCrmV2NavKey(pathname: string, search: string, clientId: string): CrmV2NavKey | null {

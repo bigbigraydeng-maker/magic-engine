@@ -2,7 +2,9 @@
 // The confirm button names YouTube Shorts only when this client's YouTube outlet is really connected, a Short can
 // pass every gate (the long-video link has a record source), the click itself publishes (now mode) and at least one
 // previewed video would really turn public on that click — on YouTube only a video whose private copy already has its
-// documentary linked in Studio, so the button counts those. Scheduled mode never claims YouTube.
+// documentary linked in Studio, so the button counts those. Scheduled mode (PM 2026-12-07 「跟」): the click also nods
+// YouTube for the ticked videos; the button counts the ones that follow at the hour as things stand, and each ticked
+// video says whether it follows and, if not, which step is missing.
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -17,6 +19,8 @@ const STUDIO = 'https://studio.youtube.com/video/abcdefghijk/edit'
 const LINKED = { status: 200, body: { tasks: [{ workOrderId: REEL, title: '一条视频', state: 'linked', what: '已挂好', how: null, href: STUDIO }] } }
 const NEEDS_LINK = { status: 200, body: { tasks: [{ workOrderId: REEL, title: '一条视频', state: 'needs_link', what: '「一条视频」要挂纪录片 harbour-after-dark', how: '在工作室把相关视频设成这一集', href: STUDIO }] } }
 const UPLOADED = { status: 200, body: { results: { [REEL]: { text: '已私享上传，等在 YouTube 工作室挂纪录片', at: null, title: '一条视频' } } } }
+
+const FOLLOWS_RULE = '点同意＝勾上的视频到点 Facebook 真发出去之后，YouTube Shorts 跟着发；发前再核一遍检查，没过的、纪录片没挂好的照样不发。你撤掉哪条 Facebook，那条 YouTube 也不发。'
 
 const PAGE = {
   success: true,
@@ -138,10 +142,10 @@ describe('WeekPackApproval · YouTube wording', () => {
     expect(screen.queryByRole('button', { name: BOTH })).toBeNull()
   })
 
-  it('scheduled mode + connected: button never names YouTube, and the card says scheduled reels skip YouTube', async () => {
+  it('scheduled mode + connected: the card states the follow rule (FB really out first, checks again, revoked FB = no YouTube)', async () => {
     stub({ ...PAGE, reel_scheduled: true }, { status: 200, body: { connected: true } })
     render(<WeekPackApproval clientId={CLIENT} />)
-    expect(await screen.findByText('到点自动公开的视频只发 Facebook，YouTube Shorts 不跟着发（到点时没人点）。')).toBeTruthy()
+    expect(await screen.findByText(FOLLOWS_RULE)).toBeTruthy()
     expect(screen.queryByRole('button', { name: BOTH })).toBeNull()
   })
 
@@ -253,12 +257,90 @@ describe('WeekPackApproval · YouTube wording', () => {
 
   it.each([
     ['not connected', PAGE, { connected: false }],
-    ['scheduled mode', { ...PAGE, reel_scheduled: true }, { connected: true }],
+    // The week video list is refused here (403), so there is no video to ask YouTube about yet.
+    ['scheduled mode before its video list is read', { ...PAGE, reel_scheduled: true }, { connected: true }],
   ] as const)('%s: the YouTube result is never read', async (_name, page, outlet) => {
     const urls = stub(page, { status: 200, body: outlet })
     render(<WeekPackApproval clientId={CLIENT} />)
     await screen.findByText('下一周可以批了')
     await new Promise((r) => setTimeout(r, 0))
+    expect(urls.some((u) => u.includes('/youtube/status'))).toBe(false)
+  })
+})
+
+describe('WeekPackApproval · scheduled mode: which ticked videos YouTube follows at the hour (PM 2026-12-07 「跟」)', () => {
+  const OTHER = '44444444-4444-4444-8444-444444444444'
+  const BLOCKED = '55555555-5555-4555-8555-555555555555'
+  const item = (id: string, title: string, over: Record<string, unknown> = {}) => ({
+    work_order_id: id, title, publish_on: '2026-12-14', caption: 'c', first_comment: 'f', fact_summary: null,
+    fingerprint: `fp-${id}`, selectable: true, blocked_reason: null, default_checked: true, note: null, video_path: null, ...over,
+  })
+  const LIST = { switch_on: true, publish_hour: 18, items: [item(REEL, 'Train film'), item(OTHER, 'Floor film'), item(BLOCKED, 'Blocked film', { selectable: false, fingerprint: null, blocked_reason: '核对没过', default_checked: false })] }
+
+  function stubScheduled(status: StatusReply, links: StatusReply, outlet = { connected: true }) {
+    const urls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      urls.push(url)
+      if (url.includes('/youtube/status')) return { ok: status.status < 300, status: status.status, json: async () => status.body }
+      if (url.endsWith('/youtube/long-video-link')) return { ok: links.status < 300, status: links.status, json: async () => links.body }
+      if (url.endsWith('/youtube/outlet')) return { ok: true, status: 200, json: async () => outlet }
+      if (url.includes('/daily-list')) return { ok: true, status: 200, json: async () => LIST }
+      return { ok: true, status: 200, json: async () => ({ ...PAGE, reel_scheduled: true }) }
+    }))
+    return urls
+  }
+  const task = (id: string, state: string) => ({ workOrderId: id, title: 't', state, what: state === 'needs_link' ? '要挂' : null, how: null, href: STUDIO })
+
+  it('a linked video follows, an unlinked one says what is missing, the button counts only the followers', async () => {
+    const urls = stubScheduled(
+      { status: 200, body: { results: { [REEL]: { status: 'staged', text: '已私享上传' }, [OTHER]: { status: 'staged', text: '已私享上传' } } } },
+      { status: 200, body: { tasks: [task(REEL, 'linked'), task(OTHER, 'needs_link')] } },
+    )
+    render(<WeekPackApproval clientId={CLIENT} />)
+    expect(await screen.findByRole('button', { name: '同意这一周（视频 2 条，其中 1 条到点同时发 YouTube）' })).toBeTruthy()
+    expect(screen.getByText('YouTube 到点跟着发（发前再核一遍检查）')).toBeTruthy()
+    expect(screen.getByText('YouTube 现在不跟：纪录片还没挂好，到点前挂好才跟着发')).toBeTruthy()
+    // Only this week's videos are asked about.
+    expect(urls.some((u) => u.includes('/youtube/status') && u.includes(REEL) && u.includes(OTHER))).toBe(true)
+  })
+
+  it('a video not ticked, or blocked from approval, gets no YouTube line and is not counted', async () => {
+    stubScheduled(
+      { status: 200, body: { results: { [REEL]: { status: 'staged', text: 'x' }, [OTHER]: { status: 'staged', text: 'x' }, [BLOCKED]: { status: 'staged', text: 'x' } } } },
+      { status: 200, body: { tasks: [task(REEL, 'linked'), task(OTHER, 'linked'), task(BLOCKED, 'linked')] } },
+    )
+    render(<WeekPackApproval clientId={CLIENT} />)
+    expect(await screen.findByRole('button', { name: '同意这一周（视频 2 条，其中 2 条到点同时发 YouTube）' })).toBeTruthy()
+    fireEvent.click(screen.getAllByRole('checkbox')[1])
+    expect(await screen.findByRole('button', { name: '同意这一周（视频 1 条，其中 1 条到点同时发 YouTube）' })).toBeTruthy()
+    expect(screen.getAllByText('YouTube 到点跟着发（发前再核一遍检查）')).toHaveLength(1)
+  })
+
+  it('no private copy yet / stopped at staging / already public: each says why it does not follow, count 0', async () => {
+    stubScheduled(
+      { status: 200, body: { results: { [OTHER]: { status: 'blocked', text: '上传前检查有 1 项没过：「标题对得上画面」，YouTube 没传也没发；Facebook 照常' } } } },
+      { status: 200, body: { tasks: [] } },
+    )
+    render(<WeekPackApproval clientId={CLIENT} />)
+    expect(await screen.findByRole('button', { name: '同意这一周（视频 2 条，其中 0 条到点同时发 YouTube）' })).toBeTruthy()
+    expect(screen.getByText('YouTube 现在不跟：还没传私享版（每天早上自动补传），传好、挂好纪录片才跟')).toBeTruthy()
+    expect(screen.getByText('YouTube 现在不跟：上传前检查有 1 项没过：「标题对得上画面」，YouTube 没传也没发；Facebook 照常')).toBeTruthy()
+  })
+
+  it('YouTube results cannot be read: no count on the button and no per-video guess; one line says so', async () => {
+    stubScheduled({ status: 403, body: {} }, { status: 200, body: { tasks: [] } })
+    render(<WeekPackApproval clientId={CLIENT} />)
+    expect(await screen.findByText('每条视频 YouTube 那边走到哪了现在读不到，所以这里不说哪几条会跟；到点照样再核一遍，过了才发。')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '同意这一周（视频 2 条）' })).toBeTruthy()
+    expect(document.body.textContent).not.toContain('YouTube 现在不跟')
+  })
+
+  it('YouTube not connected: nothing about YouTube, the button is as before', async () => {
+    const urls = stubScheduled({ status: 200, body: { results: {} } }, { status: 200, body: { tasks: [] } }, { connected: false } as { connected: boolean })
+    render(<WeekPackApproval clientId={CLIENT} />)
+    expect(await screen.findByRole('button', { name: '同意这一周（视频 2 条）' })).toBeTruthy()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(document.body.textContent).not.toContain('YouTube')
     expect(urls.some((u) => u.includes('/youtube/status'))).toBe(false)
   })
 })

@@ -28,6 +28,7 @@ import {
 } from './ad-draft'
 import { isMetaObjectId } from '@/lib/meta/owned-ad-object'
 import { lockPlacements } from './placement-lock'
+import { PAGE_LIKES_CTA_TYPE } from './page-likes'
 import { audienceReadinessError, type AudienceFact } from './draft-audiences'
 
 /** 发布器一次最多在一个系列下建几个广告组。比草稿自己的上限 `MAX_AD_SETS` 更严：每多一组就多一串写请求。 */
@@ -42,6 +43,7 @@ const CTA_FOR_KIND: Readonly<Record<DraftKind, string>> = {
   messenger_conversation: MESSENGER_CTA_TYPE,
   reels_lead: 'SIGN_UP',
   partner_page: 'SIGN_UP',
+  page_likes: PAGE_LIKES_CTA_TYPE,
 }
 
 const URL_TAGS = /^[A-Za-z0-9_.~\-]+=[A-Za-z0-9_.~\-]+(?:&[A-Za-z0-9_.~\-]+=[A-Za-z0-9_.~\-]+)*$/

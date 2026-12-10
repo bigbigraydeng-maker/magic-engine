@@ -42,13 +42,16 @@ export interface DecidePorts extends DailyListPorts {
 const refused = (id: string, action: 'approve' | 'exclude', reason: string): ItemResult =>
   ({ work_order_id: id, action, outcome: 'refused', reason, fingerprint: null, publish_on: null })
 
-async function approveOne(ports: DecidePorts, onList: Map<string, DailyListItem>, req: ApproveRequest, ctx: { adminEmail: string; listId: string; dryRun: boolean }): Promise<ItemResult> {
+type ApproveCtx = { adminEmail: string; listId: string; dryRun: boolean; youtubeFollows?: { weekCardRunId: string } }
+
+async function approveOne(ports: DecidePorts, onList: Map<string, DailyListItem>, req: ApproveRequest, ctx: ApproveCtx): Promise<ItemResult> {
   const item = onList.get(req.work_order_id)
   if (!item) return refused(req.work_order_id, 'approve', 'not_on_list')
   if (!item.selectable || item.fingerprint === null) return refused(req.work_order_id, 'approve', 'not_selectable')
   if (item.fingerprint !== req.fingerprint || item.publish_on !== req.publish_on) return refused(req.work_order_id, 'approve', 'content_changed')
   const res = await authorizeFromList(ports.promote, {
     orderId: req.work_order_id, adminEmail: ctx.adminEmail, fingerprint: req.fingerprint, publishOn: req.publish_on, listId: ctx.listId, dryRun: ctx.dryRun,
+    ...(ctx.youtubeFollows ? { youtubeFollows: ctx.youtubeFollows } : {}),
   })
   if (!res.ok) return refused(req.work_order_id, 'approve', res.reason)
   const outcome: ItemOutcome = ctx.dryRun && res.outcome === 'armed' ? 'would_arm' : res.outcome
@@ -68,7 +71,12 @@ async function excludeOne(ports: DecidePorts, clientId: string, onList: Map<stri
 
 export async function decideDailyList(
   ports: DecidePorts,
-  input: { clientId: string; adminEmail: string; switchOn: boolean; agentOn: boolean; approve: ApproveRequest[]; exclude: ExcludeRequest[]; dryRun: boolean; now: Date; requestId: string; window?: { from: string; to: string } },
+  input: {
+    clientId: string; adminEmail: string; switchOn: boolean; agentOn: boolean; approve: ApproveRequest[]; exclude: ExcludeRequest[]
+    dryRun: boolean; now: Date; requestId: string; window?: { from: string; to: string }
+    /** Week card only (PM 2026-12-07 「跟」): every reel approved by this click also gets YouTube's nod. */
+    youtubeFollows?: { weekCardRunId: string }
+  },
 ): Promise<DecisionReceipt & { receipt_saved: boolean }> {
   // A practice run checks every publishing gate even while the switches are off; it still writes nothing.
   const gates = input.dryRun ? { switchOn: true, agentOn: true } : { switchOn: input.switchOn, agentOn: input.agentOn }
@@ -87,7 +95,7 @@ export async function decideDailyList(
   for (const req of input.exclude) items.push(await excludeOne(ports, input.clientId, onList, req, { adminEmail: input.adminEmail, dryRun: input.dryRun, at }))
   for (const a of input.approve) {
     if (excludeIds.has(a.work_order_id)) continue
-    items.push(await approveOne(ports, onList, a, { adminEmail: input.adminEmail, listId, dryRun: input.dryRun }))
+    items.push(await approveOne(ports, onList, a, { adminEmail: input.adminEmail, listId, dryRun: input.dryRun, youtubeFollows: input.youtubeFollows }))
   }
   const receipt: DecisionReceipt = {
     request_id: input.requestId, client_id: input.clientId, list_id: approvable.length > 0 ? listId : null, actor: input.adminEmail,

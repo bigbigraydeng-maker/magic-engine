@@ -106,6 +106,26 @@ function costLine(p: HeadProgress): string {
   return `· 每个合格客人花了：${costNow(c.value)}；${targetText(p)}${verdictText(p, c.value)}${leftOut(c.value)}`
 }
 
+/** 每个粉多少钱：一般是几块钱，取整会把 6.3 写成 6，所以保留一位小数。 */
+function perLike(amount: number, currency: string): string {
+  const code = currency.trim().toUpperCase()
+  const prefix = CURRENCY_PREFIX[code]
+  const n = amount.toFixed(1)
+  if (prefix) return `${prefix}${n}`
+  return code ? `${code} ${n}` : n
+}
+
+/** 涨粉组那一行：按涨了几个粉判，不按留资判。没有涨粉组花过钱就不写。 */
+function pageLikesLine(p: HeadProgress): string[] {
+  const pl = p.pageLikes
+  if (!pl) return []
+  if (!pl.ok) return [`· 涨粉广告：没测成（${pl.reason}）`]
+  const v = pl.value
+  const head = `· 涨粉广告（${mmdd(v.windowStart)}~${mmdd(v.windowEnd)}，按涨了几个粉判，不按留资判）`
+  const each = v.costPerLike === null ? '，花了钱一个粉都没涨' : `，每个约 ${perLike(v.costPerLike, v.currency)}`
+  return [`${head}：花了 ${money(v.spend, v.currency)}，主页新增粉丝 ${v.likes} 个${each}`]
+}
+
 const channelNames = (cs: readonly FrameChannel[]) => cs.map(ch => FRAME_CHANNEL_LABEL[ch]).join('、')
 
 /** 本月框里那几样花了多少、离上限还剩多少。框没定每月上限就不写这一行。 */
@@ -166,12 +186,29 @@ export function buildMessage(input: MessageInput): string {
     ...goalSection(p),
     ...monthLine(p),
     ...qualifiedLines(p),
+    ...pageLikesLine(p),
     ...(p.patrolNote && !input.patrolUnusable ? [`（${p.patrolNote}）`] : []),
     ...picksSection(input.candidates, input.rank, p.patrolNote, input.patrolUnusable),
   ].join('\n')
   // 太长只截中间，末尾「只提议，没动任何广告」那一行永远留着
   if (body.length + FOOTER.length + 1 <= MAX_CHARS) return `${body}\n${FOOTER}`
   return `${cutAt(body, MAX_CHARS - FOOTER.length - CUT_MARK.length - 2)}\n${CUT_MARK}\n${FOOTER}`
+}
+
+/**
+ * 把「AI 在框里动手」那一段接到已经拼好的早报后面，换掉最后一行。
+ * 太长先截前面的正文：动手那段和最后一行（怎么撤）永远留着。
+ */
+export function withActSection(message: string, lines: readonly string[], footer: string): string {
+  if (lines.length === 0 && footer === FOOTER) return message
+  const noFooter = message.endsWith(`\n${FOOTER}`) ? message.slice(0, -(FOOTER.length + 1)) : message
+  // 正文早就截过一次的，先把那行「截断了」拿掉再截，免得出现两行
+  const wasCut = noFooter.endsWith(`\n${CUT_MARK}`)
+  const body = wasCut ? noFooter.slice(0, -(CUT_MARK.length + 1)) : noFooter
+  const tail = [...lines, footer].join('\n')
+  if (!wasCut && body.length + tail.length + 1 <= MAX_CHARS) return `${body}\n${tail}`
+  const room = Math.min(body.length, MAX_CHARS - tail.length - CUT_MARK.length - 2)
+  return `${cutAt(body, room)}\n${CUT_MARK}\n${tail}`
 }
 
 /** 截到 n 个字以内，不把 emoji 这类两格的字切成半个（半个字 Telegram 会拒收）。 */

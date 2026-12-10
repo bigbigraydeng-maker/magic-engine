@@ -33,7 +33,7 @@ describe('ads-weiqing-head 外壳', () => {
     const t = { closeRun: vi.fn(async () => 'closed' as const), notify: vi.fn(async () => 'sent') }
     const out = await handleHeadFailure({ runId: 'r-1', message: 'db timeout', failedAt: new Date('2026-12-14T18:45:00Z') }, t)
     expect(out).toBe('closed')
-    expect(t.notify).toHaveBeenCalledWith('卫青早报：今天没出来（早报自己出了问题）——db timeout。广告没动。')
+    expect(t.notify).toHaveBeenCalledWith('卫青早报：今天没出来（早报自己出了问题）——db timeout。这一轮有没有改到广告上，以客户健康页「自动处理记录」为准。')
     expect(t.closeRun).toHaveBeenCalledWith(ADS_WEIQING_HEAD_JOB, expect.any(String), expect.objectContaining({ failed: 1, error: 'retries exhausted: db timeout' }), expect.any(Date))
   })
 

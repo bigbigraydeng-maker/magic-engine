@@ -34,7 +34,9 @@
  * exercises it offline.
  */
 
-import { isFileReadFailure } from './ray-file-read.mjs'
+import { assessRayMergeHold } from './ray-merge-hold.mjs'
+
+export { assessRayMergeHold }
 
 /** Severity order, lowest first. Index position is the comparison key. */
 export const RISK_ORDER = ['C', 'B', 'A']
@@ -374,43 +376,12 @@ function pathsForEntry(entry) {
 }
 
 /**
- * Paths that must never arm auto-merge, whatever the risk rating.
+ * Ray's hand-merge decision lives in `ray-merge-hold.mjs` (2026-12-10: only a
+ * data-deleting statement, a Meta credential change, or an ad budget/bid write).
+ * Path names and a bare import of an ads module do not decide it.
  *
- * Ray merges these by hand: database schema / migrations, Meta tokens or
- * credentials, and code that creates or changes a Meta campaign, budget, or
- * bid. A path that only mentions a budget in a read-only or non-Meta file is
- * not on this list. Unreadable input fails closed.
+ * Import specifiers that write a Meta campaign, budget, or bid.
  */
-export const RAY_MERGE_HOLD_RULES = [
-  { prefix: 'supabase/migrations/', why: '数据库 migration' },
-  { suffix: '.sql', why: 'SQL，路径分不清是不是库表语句' },
-  { includes: '/migrations/', why: 'migration 目录' },
-  { basenameIncludes: 'migration', why: '文件名像 migration' },
-  { pattern: /(^|\/)meta\/.*token/i, why: 'Meta token' },
-  { pattern: /(^|\/)meta\/.*cred/i, why: 'Meta 凭证' },
-  { pattern: /(^|\/)meta\/.*secret/i, why: 'Meta 密钥' },
-  { includes: 'system-user', why: 'system user token' },
-  { includes: 'system_user', why: 'system user token' },
-  { pattern: /(^|\/)\.env/i, why: '密钥文件' },
-  { includes: 'src/lib/meta/campaign-writes', why: '改 Meta 广告系列预算或状态' },
-  { includes: 'src/lib/meta/campaign-management', why: '改 Meta 广告系列预算或状态' },
-  { includes: 'src/lib/meta/ad-publisher', why: '创建或改 Meta 广告' },
-  { includes: 'src/lib/meta/ads-manager', why: '创建或暂停 Meta 广告' },
-  { includes: 'src/lib/meta/adsets', why: '改 Meta 广告组预算' },
-  { includes: '/meta-ads/', why: 'Meta 广告写入入口' },
-  { includes: '/capabilities/ads/', why: '改广告系列或预算' },
-  { includes: 'ads-campaign-budget', why: '改广告系列预算' },
-  { includes: 'budget-scale', why: '加减广告预算' },
-  { pattern: /(^|\/)meta\/.*bid/i, why: '改 Meta 出价' },
-  { includes: 'ad-health/', why: '广告健康度里的预算或止损入口' },
-  { includes: 'action-submission/', why: '把广告动作交给执行' },
-  { includes: 'ads-strategy/', why: '广告策略草稿或止损' },
-  { includes: 'marketing-plan/promo/', why: '推广方案里的广告草稿' },
-  { includes: 'meta-oauth/', why: 'Meta 登录和凭证' },
-  { includes: 'meta/entity-settings', why: 'Meta 广告实体设置' },
-]
-
-/** Import specifiers that write a Meta campaign, budget, or bid. */
 const SPEND_IMPORT = /(?:^|\/)(?:campaign-writes|campaign-management|ad-publisher|adsets)(?:\.js)?$/
 
 /**
@@ -478,66 +449,6 @@ export function diffTouchesAuthBoundary(patch) {
  */
 function isSourcePath(path) {
   return /\.(?:ts|tsx|js|mjs|cjs)$/i.test(path)
-}
-
-/**
- * Spend-import hold for one source path. A string is the whole file. A read
- * failure stays for Ray. `null` is too big or a confirmed deletion, so the diff is used.
- *
- * @param {string} path
- * @param {Record<string, unknown>} entry
- * @param {Record<string, string|null|object>} knownContents
- * @returns {string|null}
- */
-function spendHoldForSource(path, entry, knownContents) {
-  if (!isSourcePath(path)) return null
-  const text = knownContents[path]
-  if (typeof text === 'string') {
-    return importsMetaSpendWriter(text) ? `${path}（导入了 Meta 广告写入模块）` : null
-  }
-  if (isFileReadFailure(text)) return `${path}（文件读取失败，分不清是否导入了 Meta 广告写入模块）`
-  const changed = patchChangedText(entry.patch)
-  if (changed === null) {
-    return `${path}（读不到文件，diff 也没有，分不清是否碰到库表、Meta 凭证或广告花费）`
-  }
-  if (importsMetaSpendWriter(changed)) return `${path}（diff 导入了 Meta 广告写入模块）`
-  return null
-}
-
-/**
- * Whether this diff must stay for Ray to merge by hand.
- *
- * @param {unknown} files changed-file entries, the same shape `classifyRisk` reads
- * @param {Record<string, string|null|object>|null} [contents] whole-file text, `null` when only the diff can be judged, or a read-failure marker that still holds.
- * @returns {{hold: boolean, reason: string}}
- */
-export function assessRayMergeHold(files, contents) {
-  if (!Array.isArray(files) || files.length === 0) {
-    return { hold: true, reason: '改动清单读不到，库表、凭证和广告花费分不清，留给 Ray 亲手合' }
-  }
-  const knownContents = contents && typeof contents === 'object' ? contents : null
-  /** @type {string[]} */
-  const hits = []
-  for (const entry of files) {
-    if (!entry || typeof entry !== 'object') {
-      return { hold: true, reason: '改动清单读不全，留给 Ray 亲手合' }
-    }
-    const record = /** @type {Record<string, unknown>} */ (entry)
-    const { paths, unreadable } = pathsForEntry(record)
-    if (unreadable) return { hold: true, reason: '改动清单读不全，留给 Ray 亲手合' }
-    for (const path of paths) {
-      const rule = RAY_MERGE_HOLD_RULES.find((candidate) => ruleMatches(candidate, path, true))
-      if (rule) {
-        hits.push(`${path}（${rule.why}）`)
-        continue
-      }
-      if (!knownContents) continue
-      const spend = spendHoldForSource(path, record, knownContents)
-      if (spend) hits.push(spend)
-    }
-  }
-  if (hits.length === 0) return { hold: false, reason: '' }
-  return { hold: true, reason: hits.slice(0, 8).join('；') }
 }
 
 function entryName(entry) {

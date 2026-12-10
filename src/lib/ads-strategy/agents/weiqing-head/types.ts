@@ -1,9 +1,11 @@
 /**
  * 卫青 · 主脑（每天早上排今天先做什么）的数据形状。设计：docs/specs/2026-12-05-ads-weiqing-head-v1.md。
  *
- * 🔴 只提议，不动手：这里的任何记录都不是「动作」，执行状态恒为 proposal_only_not_executed。
+ * 🔴 早报本身只是提议；客户框放行时主脑会把暂停 / 减预算交给内核（act.ts），做成没做成照实记在 act 里，
+ *    真正的「动作」以内核执行记录为准，不以这里为准。
  * 🔴 读不到的数用 Measured 的 ok:false + 原因表示，永远不拿 0 冒充。
  */
+import type { HeadActRecord } from './act'
 import type { ClientAdsFrame, FrameChannel } from '../../frame/client-frame'
 
 /** 读到了就是值；读不到就是一句人话原因（「没测成：…」由消息拼装时加）。 */
@@ -45,6 +47,8 @@ export interface HeadCandidate {
   spend: number | null
   /** 诊断自带的人工任务直达链接（有就带上） */
   href: string | null
+  /** 巡察说这个组能不能被自动停：false = 只提醒（类似人群、引流组）；没写 = 巡察没表态 */
+  autoPauseEligible?: boolean
 }
 
 export interface GoalCard {
@@ -115,6 +119,19 @@ export interface CostPerQualified {
   skippedQualified: number
 }
 
+/** 涨粉组最近 7 天：按涨了几个粉判，不按留资判（只在有涨粉组花过钱时有）。 */
+export interface PageLikesProgress {
+  windowStart: string
+  windowEnd: string
+  /** 这段日子花过钱的涨粉组有几个 */
+  groups: number
+  spend: number
+  likes: number
+  /** 一个粉都没涨 = null */
+  costPerLike: number | null
+  currency: string
+}
+
 /** 本月框里那几样合计花了多少、离每月上限还剩多少（只在框定了每月上限时有）。 */
 export interface MonthSpend {
   monthStart: string
@@ -147,6 +164,8 @@ export interface HeadProgress {
   frame: Measured<ClientAdsFrame | null>
   /** 本月那几样花了多少；框没定每月上限（或没配框）= null，消息里不写这一行 */
   month: Measured<MonthSpend> | null
+  /** 涨粉组最近 7 天；没有涨粉组花过钱 = 不写，消息里不出这一行 */
+  pageLikes?: Measured<PageLikesProgress>
   /** 巡察那一行是哪天的；读不到 = null */
   patrolDate: string | null
   /** 巡察那一行不新鲜 / 读不到时的一句话；新鲜 = null */
@@ -178,6 +197,8 @@ export interface RankOutcome {
 
 export type HeadDelivery = 'sent' | 'partial_sent' | 'no_chat_ids' | 'telegram_unconfigured' | 'send_failed' | 'dry_run' | 'not_sent_exam'
 
+export type HeadExecution = 'proposal_only_not_executed' | 'acted_inside_frame' | 'submitted_result_unknown'
+
 /** 一个客户一天的决定记录（机器可读，供以后「回头看」和考卷用）。 */
 export interface HeadClientRecord {
   client_id: string
@@ -188,8 +209,15 @@ export interface HeadClientRecord {
   message: string
   delivery: HeadDelivery
   delivery_fix: { what: string; how: string; href: string } | null
-  /** 恒为只提议：这份记录不进动作账，回头看不会把它当成已执行 */
-  execution: 'proposal_only_not_executed'
+  /**
+   * 只提议 = 一件都没交给内核、或交了但内核明确没做（拒了 / 要人批）；
+   * acted_inside_frame = 至少一件在客户框里交给内核并做成了；
+   * submitted_result_unknown = 交了，但结果还没出或出错了，说不准改没改到广告上（以健康页记录为准）。
+   * 做成的每一件另有内核的执行记录，回头看按那份记录算，不按这里。
+   */
+  execution: HeadExecution
+  /** 在客户框里动手的记录；没接动手的口子（考试）= null */
+  act: HeadActRecord | null
 }
 
 export interface HeadReceipt {
@@ -204,10 +232,15 @@ export interface HeadReceipt {
   clients: HeadClientRecord[]
   /** 某个客户整份没跑成的原因（读数抛错等）和「今天没跑成」那一行推没推出去；跑成 = 不在这里 */
   client_errors: Array<{ client_id: string; label: string; error: string; delivery: HeadDelivery }>
+  /**
+   * 这一轮实际碰没碰东西（照实算，不是写死的口号）：考试恒为全 true；
+   * 正式跑只要交过一件给内核，no_kernel_actions 就是 false；做成一件，proposal_only / no_ad_platform_calls 就是 false。
+   * 客人和客户永远不发：no_customer_messages 恒为 true。
+   */
   by_design: {
-    proposal_only: true
-    no_kernel_actions: true
-    no_ad_platform_calls: true
+    proposal_only: boolean
+    no_kernel_actions: boolean
+    no_ad_platform_calls: boolean
     no_customer_messages: true
   }
 }

@@ -645,6 +645,25 @@ describe('runAutoPublishSweep — this week’s whole-pack card', () => {
     expect(liveFor(runPublish, CLIENT)).toHaveLength(0)
   })
 
+  it('publishes when the client waived the card (no card for that week), through the real lookup', async () => {
+    const { deps, runPublish } = build({
+      weekPack: (clientId, scheduledDate) => lookupWeekPackApproval(waiverDb(null), clientId, scheduledDate),
+    })
+    const summary = await runAutoPublishSweep(deps)
+    expect(resultsOf(summary)).toEqual([`${TODAY}:published`, `${TOMORROW}:published`])
+    expect(liveFor(runPublish, CLIENT)).toHaveLength(2)
+  })
+
+  it('🔴 a declined card still stops the client that waived the card', async () => {
+    const { deps, runPublish } = build({
+      weekPack: (clientId, scheduledDate) => lookupWeekPackApproval(waiverDb('declined'), clientId, scheduledDate),
+    })
+    const summary = await runAutoPublishSweep(deps)
+    expect(summary.records).toHaveLength(2)
+    expect(summary.records.every(row => row.reason === 'WEEK_PACK_NOT_APPROVED')).toBe(true)
+    expect(liveFor(runPublish, CLIENT)).toHaveLength(0)
+  })
+
   it('publishes this week when this week is approved and next week is not', async () => {
     const nextWeek = targetWeek(NOW).weekStart
     expect(nextWeek).toBe('2026-10-19')
@@ -690,6 +709,54 @@ function otherWeekDb(weekStart: string) {
         maybeSingle: async () => {
           const found = filters.every((keep) => keep(row))
           return { data: found ? { id: 'row-1', plan_data: row.plan_data } : null, error: null }
+        },
+      }
+      return chain
+    },
+  } as unknown as import('@supabase/supabase-js').SupabaseClient
+}
+
+/** A client with the image-post waiver on, and this week's card either absent or in the given state. */
+function waiverDb(approval: 'declined' | null) {
+  const planData = {
+    planKind: 'weekly_slot_plan_v1', platform: 'facebook', weekStart: '2026-10-12', weekEnd: '2026-10-18',
+    status: 'ready', counts: { story: 1, post: 1, reel: 0 }, items: [], slotDigest: 'abc',
+    ...(approval ? { approval: { status: approval, at: '2026-10-10T00:00:00.000Z' } } : {}),
+  }
+  return {
+    from(table: string) {
+      const filters: Array<(item: Record<string, unknown>) => boolean> = []
+      const chain = {
+        select: () => chain,
+        eq(column: string, value: unknown) {
+          filters.push((item) => {
+            let found: unknown = item
+            for (const key of column.split(/->>?/)) {
+              found = typeof found === 'object' && found !== null ? (found as Record<string, unknown>)[key] : undefined
+            }
+            return found === value
+          })
+          return chain
+        },
+        order: () => chain,
+        limit: () => chain,
+        // The "any declined row this week" read awaits the chain directly.
+        then(resolve: (value: unknown) => void) {
+          const row = { client_id: CLIENT, platform: 'facebook', plan_data: planData }
+          const hit = approval !== null && filters.every((keep) => keep(row))
+          resolve({ data: hit ? [{ id: 'row-1' }] : [], error: null })
+        },
+        maybeSingle: async () => {
+          if (table === 'clients') {
+            const client = {
+              id: CLIENT,
+              publishing_calendar_config: { image_post_week_plan_waiver: { enabled: true, basis: 'test' } },
+            }
+            return { data: filters.every((keep) => keep(client)) ? client : null, error: null }
+          }
+          const row = { client_id: CLIENT, platform: 'facebook', plan_data: planData }
+          const found = approval !== null && filters.every((keep) => keep(row))
+          return { data: found ? { id: 'row-1', plan_data: planData } : null, error: null }
         },
       }
       return chain
