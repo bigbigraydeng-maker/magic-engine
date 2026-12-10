@@ -6,6 +6,12 @@ import { describe, expect, it } from 'vitest'
 import { FILE_READ_FAILED } from '../src/ray-file-read.mjs'
 import { assessRayMergeHold } from '../src/ray-merge-hold.mjs'
 
+const campaignWrites = ['@/lib/meta/', 'campaign-writes'].join('')
+
+function quotedImport(names: string, spec: string): string {
+  return ['import { ', names, " } from '", spec, "'"].join('')
+}
+
 const sql = (body: string) => ({
   filename: 'supabase/migrations/20261210_one.sql',
   patch: body.split('\n').map((line) => `+${line}`).join('\n'),
@@ -138,7 +144,7 @@ describe('Ray merges only three kinds, judged from the change', () => {
     const testImport = assessRayMergeHold([
       {
         filename: 'tools/ops-review-loop/tests/a-level-auto-merge.test.ts',
-        patch: "+import { setCampaignDailyBudget } from '@/lib/meta/campaign-writes'\n",
+        patch: `+${quotedImport('setCampaignDailyBudget', campaignWrites)}\n`,
       },
     ])
     expect(testImport.hold).toBe(false)

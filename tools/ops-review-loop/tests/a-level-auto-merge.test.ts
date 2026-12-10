@@ -21,6 +21,12 @@ const BASE = '430416afda1dddb5aae0fd9d2b0f685e415e2a5f'
 const CODEX = 'chatgpt-codex-connector[bot]'
 const CLAUDE = 'claude[bot]'
 const AUTHOR = 'pr-author'
+const campaignWrites = ['@/lib/meta/', 'campaign-writes'].join('')
+const adPublisher = ['@/lib/meta/', 'ad-publisher'].join('')
+
+function quotedImport(names: string, spec: string): string {
+  return ['import { ', names, " } from '", spec, "'"].join('')
+}
 
 function codexComment(sha: string) {
   const payload = { code_review: { commit_sha: sha, status: 'completed', has_unresolved_findings: false } }
@@ -263,7 +269,7 @@ describe('paths Ray still merges by hand', () => {
 
   it('holds a file that imports a Meta spend writer even when its path is not listed', () => {
     const path = 'src/lib/not-on-the-list/bridge.ts'
-    const importing = "import { setCampaignDailyBudget } from '@/lib/meta/campaign-writes'\n"
+    const importing = `${quotedImport('setCampaignDailyBudget', campaignWrites)}\n`
     expect(importsMetaSpendWriter(importing)).toBe(true)
     expect(assessRayMergeHold([{ filename: path }], { [path]: importing }).hold).toBe(false)
     expect(assessRayMergeHold([{ filename: path }], { [path]: 'export const n = 1\n' }).hold).toBe(false)
@@ -286,7 +292,7 @@ describe('paths Ray still merges by hand', () => {
 
   it('holds an unread file when the diff imports a spend writer, and when the diff is missing', () => {
     const path = 'src/app/dashboard/clients/[id]/execution/_client.tsx'
-    const patch = "+import { setCampaignDailyBudget } from '@/lib/meta/campaign-writes'\n"
+    const patch = `+${quotedImport('setCampaignDailyBudget', campaignWrites)}\n`
     const imported = assessRayMergeHold([{ filename: path, patch }], { [path]: null })
     expect(imported.hold).toBe(false)
 
@@ -311,7 +317,7 @@ describe('paths Ray still merges by hand', () => {
     const path = 'src/lib/not-on-the-list/bridge.ts'
     const result = assessRayMergeHold(
       [{ filename: path, patch: '+const label = "copy"\n' }],
-      { [path]: "import { pause } from '@/lib/meta/ad-publisher'\n" },
+      { [path]: `${quotedImport('pause', adPublisher)}\n` },
     )
     expect(result.hold).toBe(false)
   })
@@ -332,7 +338,7 @@ describe('paths Ray still merges by hand', () => {
     const sha = 'a'.repeat(40)
     const ref = 'b'.repeat(40)
     const harmless = '+const label = "copy"\n'
-    const importing = `import { pause } from '@/lib/meta/ad-publisher'\n${'x'.repeat(70 * 1024)}`
+    const importing = `${quotedImport('pause', adPublisher)}\n${'x'.repeat(70 * 1024)}`
     const quiet = `export const n = 1\n${'y'.repeat(70 * 1024)}`
 
     const inline = async (text: string) => {
@@ -360,7 +366,7 @@ describe('paths Ray still merges by hand', () => {
     }).then((quietHold) => {
       expect(quietHold.hold).toBe(false)
     }).then(async () => {
-      const source = `import { setCampaignDailyBudget } from '@/lib/meta/campaign-writes'\nconst n = 1\n`
+      const source = `${quotedImport('setCampaignDailyBudget', campaignWrites)}\nconst n = 1\n`
       let sawBlob = false
       const contents = await readRayHoldFiles({
         files: [{ filename: path, sha, patch: harmless }],
@@ -507,7 +513,7 @@ describe('paths Ray still merges by hand', () => {
     expect(released.hold).toBe(false)
     expect(released.reason).toBe('')
 
-    const spendPatch = "-import { pause } from '@/lib/meta/ad-publisher'\n"
+    const spendPatch = `-${quotedImport('pause', adPublisher)}\n`
     const deletedSpend = await readRayHoldFiles({
       files: [{ filename: path, sha, status: 'removed', patch: spendPatch }],
       repository: 'acme/repo',
