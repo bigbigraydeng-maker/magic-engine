@@ -374,12 +374,16 @@ function pathsForEntry(entry) {
 }
 
 /**
- * Paths that must never arm auto-merge, whatever the risk rating.
+ * Paths that use the A-level auto-merge bar, whatever the path rating.
  *
- * Ray merges these by hand: database schema / migrations, Meta tokens or
- * credentials, and code that creates or changes a Meta campaign, budget, or
- * bid. A path that only mentions a budget in a read-only or non-Meta file is
- * not on this list. Unreadable input fails closed.
+ * Database schema / migrations, Meta tokens or credentials, and code that
+ * creates or changes a Meta campaign, budget, or bid. Ray 2026-12-10: these
+ * arm auto-merge under the same conditions as A (Claude Code signed this
+ * head, no open P0/P1, required checks green, review threads resolved; the
+ * caller also applies the trial-run check). They do not wait for a person
+ * to click merge. A path that only mentions a budget in a read-only or
+ * non-Meta file is not on this list. Unreadable input does not arm
+ * auto-merge and does not ask a person to merge; the next evaluation retries.
  */
 export const RAY_MERGE_HOLD_RULES = [
   { prefix: 'supabase/migrations/', why: '数据库 migration' },
@@ -481,63 +485,88 @@ function isSourcePath(path) {
 }
 
 /**
- * Spend-import hold for one source path. A string is the whole file. A read
- * failure stays for Ray. `null` is too big or a confirmed deletion, so the diff is used.
+ * Spend-import classification for one source path. A string is the whole file.
+ * A read failure is unreadable: do not auto-merge, retry next evaluation.
+ * `null` is too big or a confirmed deletion, so the diff is used.
  *
  * @param {string} path
  * @param {Record<string, unknown>} entry
  * @param {Record<string, string|null|object>} knownContents
- * @returns {string|null}
+ * @returns {{sensitive?: boolean, unreadable?: boolean, reason: string}|null}
  */
 function spendHoldForSource(path, entry, knownContents) {
   if (!isSourcePath(path)) return null
   const text = knownContents[path]
   if (typeof text === 'string') {
-    return importsMetaSpendWriter(text) ? `${path}（导入了 Meta 广告写入模块）` : null
+    return importsMetaSpendWriter(text)
+      ? { sensitive: true, reason: `${path}（导入了 Meta 广告写入模块）` }
+      : null
   }
-  if (isFileReadFailure(text)) return `${path}（文件读取失败，分不清是否导入了 Meta 广告写入模块）`
+  if (isFileReadFailure(text)) {
+    return {
+      unreadable: true,
+      reason: `${path}（文件读取失败，分不清是否导入了 Meta 广告写入模块，这次不开启自动合并，等下次重判）`,
+    }
+  }
   const changed = patchChangedText(entry.patch)
   if (changed === null) {
-    return `${path}（读不到文件，diff 也没有，分不清是否碰到库表、Meta 凭证或广告花费）`
+    return {
+      unreadable: true,
+      reason: `${path}（读不到文件，diff 也没有，分不清是否碰到库表、Meta 凭证或广告花费，这次不开启自动合并，等下次重判）`,
+    }
   }
-  if (importsMetaSpendWriter(changed)) return `${path}（diff 导入了 Meta 广告写入模块）`
+  if (importsMetaSpendWriter(changed)) {
+    return { sensitive: true, reason: `${path}（diff 导入了 Meta 广告写入模块）` }
+  }
   return null
 }
 
 /**
- * Whether this diff must stay for Ray to merge by hand.
+ * Whether this diff touches schema, a Meta credential, or ad spend, or could
+ * not be read well enough to tell.
+ *
+ * `hold: true` means a known sensitive path. The merge decision uses the
+ * A-level bar. `unreadable: true` means the file list or a source file could
+ * not be judged. That does not arm auto-merge and does not ask a person to
+ * merge. Unreadable wins over a sensitive hit in the same diff.
  *
  * @param {unknown} files changed-file entries, the same shape `classifyRisk` reads
- * @param {Record<string, string|null|object>|null} [contents] whole-file text, `null` when only the diff can be judged, or a read-failure marker that still holds.
- * @returns {{hold: boolean, reason: string}}
+ * @param {Record<string, string|null|object>|null} [contents] whole-file text, `null` when only the diff can be judged, or a read-failure marker.
+ * @returns {{hold: boolean, unreadable: boolean, reason: string}}
  */
 export function assessRayMergeHold(files, contents) {
+  const blocked = (reason) => ({ hold: false, unreadable: true, reason })
   if (!Array.isArray(files) || files.length === 0) {
-    return { hold: true, reason: '改动清单读不到，库表、凭证和广告花费分不清，留给 Ray 亲手合' }
+    return blocked('改动清单读不到，库表、凭证和广告花费分不清，这次不开启自动合并，等下次重判')
   }
   const knownContents = contents && typeof contents === 'object' ? contents : null
   /** @type {string[]} */
-  const hits = []
+  const sensitive = []
+  /** @type {string[]} */
+  const unread = []
   for (const entry of files) {
     if (!entry || typeof entry !== 'object') {
-      return { hold: true, reason: '改动清单读不全，留给 Ray 亲手合' }
+      return blocked('改动清单读不全，这次不开启自动合并，等下次重判')
     }
     const record = /** @type {Record<string, unknown>} */ (entry)
     const { paths, unreadable } = pathsForEntry(record)
-    if (unreadable) return { hold: true, reason: '改动清单读不全，留给 Ray 亲手合' }
+    if (unreadable) return blocked('改动清单读不全，这次不开启自动合并，等下次重判')
     for (const path of paths) {
       const rule = RAY_MERGE_HOLD_RULES.find((candidate) => ruleMatches(candidate, path, true))
       if (rule) {
-        hits.push(`${path}（${rule.why}）`)
+        sensitive.push(`${path}（${rule.why}）`)
         continue
       }
       if (!knownContents) continue
       const spend = spendHoldForSource(path, record, knownContents)
-      if (spend) hits.push(spend)
+      if (!spend) continue
+      if (spend.unreadable) unread.push(spend.reason)
+      else if (spend.sensitive) sensitive.push(spend.reason)
     }
   }
-  if (hits.length === 0) return { hold: false, reason: '' }
-  return { hold: true, reason: hits.slice(0, 8).join('；') }
+  if (unread.length > 0) return blocked(unread.slice(0, 8).join('；'))
+  if (sensitive.length === 0) return { hold: false, unreadable: false, reason: '' }
+  return { hold: true, unreadable: false, reason: sensitive.slice(0, 8).join('；') }
 }
 
 function entryName(entry) {

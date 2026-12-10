@@ -3,9 +3,9 @@
 PM 2026-09-25 拍板（台账卡 `docs/ledger/2026-09-25-merge-gate-machine-not-human.md`、
 `docs/ledger/2026-09-25-merge-two-tiers-auto-vs-signed.md`）：
 
-> 合并不做"每次 GitHub 点头"的人工闸；分两档。碰库表 / migration、Meta 凭证，
-> 或会改 Meta 广告系列、预算、出价的，留给 Ray 亲手合。子牙 / 魏征 / 狄仁杰只
-> 抽查 B 级，缺了不挡合并。
+> 合并不做"每次 GitHub 点头"的人工闸。Ray 2026-12-10：所有 PR，包括库表 / migration、
+> Meta 凭证，以及会改 Meta 广告系列、预算、出价的，都由合并闸判断自动合并，不需要 PM 点合并。
+> 子牙 / 魏征 / 狄仁杰只抽查 B 级，缺了不挡合并。
 
 **2026-10-26 Ray 改口，以这条为准：「只有 P0 审」。**
 
@@ -59,17 +59,17 @@ P0/P1 就变绿，没审过就保持红。无关评论用单独的分组，取�
 
 | 级别 | `Risk gate` 结果 | 合并方式 |
 |---|---|---|
-| **B / C** | 级别仍按改动文件算出，写在摘要里。自动合并只在 Codex（变量里 `codex-astra` 那个登录名）审过**当前 head**、且没有未解决的 P0/P1 时才打开；否则这道检查是红的，并执行 `--disable-auto`。抽查缺席不改变这一格。P2 不挡 | 满足上一格，且执行前当前 head 仍是这次审过的提交，才执行 `gh pr merge --auto --merge --match-head-commit`。GitHub 仍要等所有必过检查全绿、review 线程全部解决才真正合并。新推送若 Codex 还没审新提交，关掉自动合并，过期重判也不能重新打开。叠放的拉取请求开不了自动合并，例外见下文 |
-| **A** | Codex（`codex-astra`）审过**当前 head**且没有未解决的 P0/P1，并且 Claude Code（`claude-code`）签过**同一个 head**且没有未解决的 P0/P1，必过检查（不含本闸自己）已经全绿，审查对话全部解决，才绿并打开自动合并。Claude 只认当前 head：可信 `me-review-signoff`（角色 `claude-code`、结论 `pass`、head 等于这次提交）、或该登录名对这次提交的 APPROVED 审查、或该登录名单独一行写了 `SIGNED-OFF:` 加这次完整提交号（否定句、引用和代码块里的同样字样不算）。新推送让两签都作废。碰下面三条时**红**，并打上 `needs-ray-merge`，评论里写明原因 | 不碰那三条时，执行与 B/C 相同的 `gh pr merge --auto --merge --match-head-commit`。碰了就永不打开：`supabase/migrations/**`、任意 `.sql`、路径里的 `/migrations/` 或文件名含 migration；`meta/` 下的 token / cred / secret、`system-user`、`.env`；以及会创建或改动 Meta 广告系列、预算、出价的路径（`src/lib/meta/` 下的 campaign-writes、campaign-management、ad-publisher、ads-manager、adsets，`/meta-ads/`、`/capabilities/ads/`、`ads-campaign-budget`、`budget-scale`、`meta/` 下的 bid，以及 `ad-health/`、`action-submission/`、`ads-strategy/`、`marketing-plan/promo/`、`meta-oauth/`、`meta/entity-settings`）。源文件若导入 campaign-writes、campaign-management、ad-publisher 或 adsets，同样留给 Ray。改动清单读不到，留给 Ray。源文件先读整篇：Contents 接口给出的完整正文直接用（含超过 64KB 的文件）；正文没有或该接口说文件太大时，改用 Git blob 接口读整篇，最大 100MB。读到整篇就按整篇判断，原来就导入了广告写入模块的仍然留给 Ray。只有整篇超过 100MB、blob 也给不出正文，或改动清单确认该文件已删除且接口返回 404 时，才改看这次 diff 的增删行；增删行看得到且没有导入，不因此留给 Ray。diff 也没有，留给 Ray。读取失败（限流、5xx、网络错误，以及改动清单没有把该文件标成删除时的 404）不是「太大」，仍然留给 Ray。原因写在检查结果里 |
+| **B / C** | 级别仍按改动文件算出，写在摘要里。不是 P0 时，必过检查全绿就自动合并，不要任何人签字。打了 `p0` 的要 Claude Code 签过当前这次提交且没有未解决的 P0/P1 才打开。读不到 p0 标签时按 P0 拦住，摘要写「读不到 p0 标签」。Codex 的审查只作记录，不挡合并。抽查缺席不改变这一格。P2 不挡 | 满足上一格就执行 `gh pr merge --auto --merge --match-head-commit`。GitHub 仍要等所有必过检查全绿、review 线程全部解决才真正合并。新推送若这张单标了 p0 而 Claude Code 还没签新提交，关掉自动合并。叠放的拉取请求开不了自动合并，例外见下文 |
+| **A** | Claude Code（`claude-code`）签过**当前 head**且没有未解决的 P0/P1，必过检查（不含本闸自己）已经全绿，审查对话全部解决，当场试跑合格，才绿并打开自动合并。Claude 只认当前 head：可信 `me-review-signoff`（角色 `claude-code`、结论 `pass`、head 等于这次提交）、或该登录名对这次提交的 APPROVED 审查、或该登录名单独一行写了 `SIGNED-OFF:` 加这次完整提交号（否定句、引用和代码块里的同样字样不算）。新推送让这一签作废。Codex 的审查只写在摘要里，并写明不挡合并（审查工作流 2026-10-15 起停用）。库表、Meta 凭证、广告花费与上面同一套条件，由合并闸自动合并，不再打 `needs-ray-merge`。下次重判时若 PR 上还挂着这个旧标签，闸门去掉它再按新规则决定。改动清单读不到时不开启自动合并，评论写明原因，等下次重判。 | 满足上一格就执行与 B/C 相同的 `gh pr merge --auto --merge --match-head-commit`，下面这些路径也一样：`supabase/migrations/**`、任意 `.sql`、路径里的 `/migrations/` 或文件名含 migration；`meta/` 下的 token / cred / secret、`system-user`、`.env`；以及会创建或改动 Meta 广告系列、预算、出价的路径（`src/lib/meta/` 下的 campaign-writes、campaign-management、ad-publisher、ads-manager、adsets，`/meta-ads/`、`/capabilities/ads/`、`ads-campaign-budget`、`budget-scale`、`meta/` 下的 bid，以及 `ad-health/`、`action-submission/`、`ads-strategy/`、`marketing-plan/promo/`、`meta-oauth/`、`meta/entity-settings`）。源文件若导入 campaign-writes、campaign-management、ad-publisher 或 adsets，同样按这一格自动合并。改动清单读不到，不开启自动合并，等下次重判。源文件先读整篇：Contents 接口给出的完整正文直接用（含超过 64KB 的文件）；正文没有或该接口说文件太大时，改用 Git blob 接口读整篇，最大 100MB。读到整篇就按整篇判断，原来就导入了广告写入模块的按这一格走 A 级条件。只有整篇超过 100MB、blob 也给不出正文，或改动清单确认该文件已删除且接口返回 404 时，才改看这次 diff 的增删行；增删行看得到且没有导入，不因此拦住。diff 也没有，或读取失败（限流、5xx、网络错误，以及改动清单没有把该文件标成删除时的 404）不是「太大」，这次不开启自动合并，等下次重判。原因写在检查结果里 |
 
 另有三种一律红且关闭 auto-merge：草稿 PR、fork 来的 PR、判级过程任何一步读不到。
 
 auto-merge 那一步不允许 `continue-on-error`。开启成功，摘要写「自动合并：已开启」。
 本来就要开启、但这条是 GitHub 原生叠放（`PullRequest.stack` 不为空，或开启接口回
 `enablePullRequestAutoMerge` 且说明 stacked pull request / part of a stack）时，
-不开启自动合并，检查仍然通过，摘要写「叠放 PR 不支持自动合并；闸已判可合，需由有权限的人或 agent 手动合并（先合栈底）」。
+不开启自动合并，检查仍然通过，摘要写「叠放 PR 不支持自动合并；闸已判可合。负责这张单的 AI 从栈底用 gh pr merge --merge --match-head-commit 合并，不要 --admin，也不要等 PM 点合并」。
 其他开启失败（权限、提交对不上、接口故障，以及读不到是不是叠放时出现的别的错误）仍然判红，摘要写「自动合并：开启失败」。
-缺签字、必过检查没全绿、审查对话没解决、草稿、fork、留给 Ray 亲手合，都不会走到开启这一步。
+缺签字、必过检查没全绿、审查对话没解决、当场试跑不合格、草稿、fork、改动清单读不到，都不会走到开启这一步。库表、Meta 凭证和广告花费不再单独拦住。
 
 ## 现阶段行为（如实）
 
@@ -88,7 +88,7 @@ Claude 留言来自 `claude[bot]`。如果实际发签字的账号不是这两�
 （没有等号的登录名一律不认）。不要把任一格写成 `bigbigraydeng-maker`：那个账号通常就是
 PR 作者，作者给自己签会被丢掉。`github-actions[bot]` 写了也不信。
 
-设了变量也不会自己变绿：Codex 仍靠 `codex-review-state:v1` 里的完整提交号（或对该提交的审查）。Claude 靠上面那三种、只绑当前 head 的签字；base 不必相同。自动写入签字标记这条路仍未建成，有人手写或审查里写明也算。普通 A 级由闸门自动合。碰到库表、Meta 凭证或广告花费的，以及这道闸自己还没合进主干之前，仍由 Ray 亲手合。agent 不得对留给 Ray 的 PR 执行 `--admin`。
+设了变量也不会自己变绿：Codex 的审查只作记录，不挡合并。Claude 靠上面那三种、只绑当前 head 的签字；base 不必相同。自动写入签字标记这条路仍未建成，有人手写或审查里写明也算。普通 A 级，以及碰到库表、Meta 凭证或广告花费的，都由闸门按同一套条件自动合。这道闸自己还没合进主干之前，正在跑的仍是旧尺子。agent 不要用 `--admin` 绕过闸门。
 
 B 级可选抽查（子牙 / 魏征 / 狄仁杰，大约五分之一，按 PR 号和提交固定）只出现在摘要里。
 他们的标记可以记，缺了不挡 B 级或 C 级。挡自动合并的是另一件事：Codex 还没审当前
@@ -118,8 +118,8 @@ GitHub「审查」对象，而是两条 PR 评论。能绑定提交的是评论�
   要对手动一个 PR 跑类型检查和编译：Actions 里手动运行 `PR Application Validation`。
   数字和 Ray 要点的设置见 `docs/ops/2026-10-24-actions-minutes.md`。
 - `Kernel architecture test` 测的是「主干 + 本 PR」合并后的代码，只在推送时按当时的主干算一次，
-  主干后来变了不会自己重跑（规则集不要求分支先跟上主干）。所以 A 级 PR 手动 `--admin` 合并前，
-  先 `gh pr update-branch`，等这道检查在最新主干上重新变绿再合。
+  主干后来变了不会自己重跑（规则集不要求分支先跟上主干）。所以叠放或闸门开不了自动合并、要由 AI 手动合进主干时，
+  先 `gh pr update-branch`，等这道检查在最新主干上重新变绿，再用 `gh pr merge --merge --match-head-commit`，不要 `--admin`，不要等 PM 点合并。
 - **`Risk gate`**（新建的独立规则集）：只含必过检查 `Risk gate`；bypass actor =
   Repository admin。之所以单列：`--admin` 只绕过把你列为 bypass 的那个规则集，
   `Protect main` 的这几道照样拦。
@@ -141,7 +141,7 @@ GitHub「审查」对象，而是两条 PR 评论。能绑定提交的是评论�
   不变，产出的绿勾仍来自同一个 GitHub Actions `integration_id`，`Protect main` 分不出真假。
   上报这些名字的脚本优先从 `main` 取出，所以**不改 workflow 文件**的 PR 不能自己给自己发绿勾；
   改了 `.github/workflows/pr-light-checks.yml` 的 PR 仍然可以改上报方式。
-  这类改动碰了 `.github/`，会被判 A 级。不碰库表、Meta 凭证和广告花费时，两签齐且检查全绿、对话解决后由闸门自动合；那三条仍留给 Ray。所以今天「这几道检查绿了 =
+  这类改动碰了 `.github/`，会被判 A 级。Claude Code 签过当前提交、必过检查全绿、审查对话解决、当场试跑合格后由闸门自动合；库表、Meta 凭证和广告花费同一套条件。所以今天「这几道检查绿了 =
   真的编译/测试通过了」是流程上的信任，不是机制上的保证。修法另开任务设计并两审，这里不预设方案；
   注意**不能**简单改成 `pull_request_target` 检出 PR head 来构建（见 `pr-risk-gate.yml` 顶部注释），
   也不能只把现有可伪造的结果原样转发成另一个检查。台账：`docs/ledger/2026-09-27-application-build-check-not-tamper-proof.md`。

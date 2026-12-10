@@ -205,7 +205,56 @@ describe('decideMerge — B and C（Ray 2026-10-26「只有 P0 审」）', () =>
     expect(result.tier).toBe('auto')
   })
 
-  it('🔴 A 级碰库表/Meta 凭证/广告花费（rayHold）→ 签了也不自动合', () => {
+  it('🔴 库表/Meta 凭证/广告花费（rayHold）条件齐了 → 按 A 级自动合，不等人点', () => {
+    for (const risk of ['A', 'B', 'C']) {
+      const result = decideMerge({
+        risk,
+        draft: false,
+        fork: false,
+        p0: false,
+        claudeSignoff: { clear: true },
+        requiredChecksGreen: true,
+        conversationsResolved: true,
+        rayHold: true,
+      })
+      expect(result.pass, risk).toBe(true)
+      expect(result.decision, risk).toBe(MERGE_DECISION.ENABLE_AUTO_MERGE)
+      expect(result.tier, risk).toBe('auto')
+      expect(result.needsRayMerge, risk).not.toBe(true)
+      expect(result.reason, risk).not.toContain('留给')
+      expect(result.reason, risk).not.toContain('亲手')
+      expect(result.reason, risk).toContain('库表')
+    }
+  })
+
+  it('🔴 库表/Meta 凭证/广告花费条件不齐 → 不开自动合并，也不等人点', () => {
+    const missing = decideMerge({
+      risk: 'B',
+      draft: false,
+      fork: false,
+      p0: false,
+      rayHold: true,
+    })
+    expect(missing.decision).toBe(MERGE_DECISION.DISABLE_AUTO_MERGE)
+    expect(missing.needsRayMerge).not.toBe(true)
+    expect(missing.reason).toContain('Claude Code')
+    expect(missing.reason).not.toContain('亲手')
+
+    const checksRed = decideMerge({
+      risk: 'A',
+      draft: false,
+      fork: false,
+      claudeSignoff: { clear: true },
+      requiredChecksGreen: false,
+      conversationsResolved: true,
+      rayHold: true,
+    })
+    expect(checksRed.decision).toBe(MERGE_DECISION.DISABLE_AUTO_MERGE)
+    expect(checksRed.needsRayMerge).not.toBe(true)
+    expect(checksRed.reason).toContain('必过检查')
+  })
+
+  it('改动清单读不到 → 不开自动合并，写明等下次重判，不打 needs-ray-merge', () => {
     const result = decideMerge({
       risk: 'A',
       draft: false,
@@ -214,9 +263,14 @@ describe('decideMerge — B and C（Ray 2026-10-26「只有 P0 审」）', () =>
       requiredChecksGreen: true,
       conversationsResolved: true,
       rayHold: true,
+      changeListUnreadable: true,
+      unreadableReason: '改动清单读不到，库表、凭证和广告花费分不清，这次不开启自动合并，等下次重判',
     })
     expect(result.decision).toBe(MERGE_DECISION.DISABLE_AUTO_MERGE)
-    expect(result.needsRayMerge).toBe(true)
+    expect(result.needsRayMerge).not.toBe(true)
+    expect(result.reason).toContain('等下次重判')
+    expect(result.reason).not.toContain('亲手')
+    expect(result.reason).not.toContain('留给')
   })
 })
 
@@ -320,17 +374,18 @@ describe('decideMerge — the enable implication holds over every combination', 
                         })
                         expect(result.pass, `enable but not pass: ${label}`).toBe(true)
                         expect(result.tier, `enable but tier != auto: ${label}`).toBe('auto')
+                        expect(result.needsRayMerge, `enable while asking for a hand merge: ${label}`).not.toBe(true)
                         expect(draft, 'enable but draft !== false').toBe(false)
                         expect(fork, 'enable but fork !== false').toBe(false)
-                        expect(rayHold, `enable while Ray must merge: ${label}`).not.toBe(true)
-                        if (risk === 'A') {
-                          // A 级的四个条件一个都不能少（Codex 已不是其中之一）
+                        if (risk === 'A' || rayHold === true) {
+                          // A 级，以及库表/凭证/广告花费，条件一个都不能少（Codex 已不是其中之一）
                           expect(claudeSignoff && claudeSignoff.clear === true, label).toBe(true)
                           expect(requiredChecksGreen, label).toBe(true)
                           expect(conversationsResolved, label).toBe(true)
-                          expect(rayHold, label).toBe(false)
+                          if (risk === 'A') expect(rayHold === true || rayHold === false, label).toBe(true)
                         } else {
                           expect(risk === 'B' || risk === 'C', `enable but risk not in {A,B,C}: ${label}`).toBe(true)
+                          expect(rayHold, `B/C enable on a sensitive diff without the A bar: ${label}`).not.toBe(true)
                           // 🔴 B/C 开自动合并，只有两种合法来源：不是 P0，或者 P0 但已签字。
                           //    少了这条，「P0 没签也能开」这种回归会从穷举里溜过去。
                           const notP0 = p0 === false || p0 === 'false'
@@ -346,6 +401,29 @@ describe('decideMerge — the enable implication holds over every combination', 
             }
           }
         }
+      }
+    }
+  })
+
+  it('an unreadable change list never enables auto-merge and never asks for a hand merge', () => {
+    for (const risk of ['A', 'B', 'C', 'X']) {
+      for (const rayHold of [undefined, false, true]) {
+        const result = decideMerge({
+          risk,
+          draft: false,
+          fork: false,
+          p0: false,
+          claudeSignoff: { clear: true },
+          requiredChecksGreen: true,
+          conversationsResolved: true,
+          rayHold,
+          changeListUnreadable: true,
+          unreadableReason: '改动清单读不到，这次不开启自动合并，等下次重判',
+        })
+        expect(result.decision, risk).toBe(MERGE_DECISION.DISABLE_AUTO_MERGE)
+        expect(result.needsRayMerge, risk).not.toBe(true)
+        expect(result.reason, risk).toContain('等下次重判')
+        expect(result.reason, risk).not.toContain('亲手')
       }
     }
   })

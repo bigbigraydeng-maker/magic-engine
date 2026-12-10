@@ -137,7 +137,7 @@
 | 变异验证 | 打在**真正会动钱 / 动外部的路径**上，不只打在纯函数上 | WP3.1b 重做教训；本会话 A0 |
 | 审查 | 大任务 ≥2 审（子牙 + 魏征）；面向客户加板桥；碰安全加狄仁杰；设计一次、实施一次；「我自己审过了」不算 | CLAUDE.md 铁律 4 |
 | 写代码 | 默认 DeepSeek 写，Claude Code 是唯一写入者并负责审；A 级安全核心可例外，PR 写原因 | CLAUDE.md §5 |
-| 合并 | B/C 机器合；A 级 PM 本人「合 N」 | `.github/merge-authorization.md` |
+| 合并 | 各级都由合并闸判断自动合并，不需要 PM 点合并；库表、Meta 凭证、广告花费与 A 级同一套条件 | `.github/merge-authorization.md` |
 
 ---
 

@@ -8,14 +8,16 @@ import { planAutoMergeEnable } from './head-check.mjs'
  * Turn auto-merge on after the risk gate has already decided `enable`.
  *
  * This file does not re-check sign-off, required checks, review threads,
- * drafts, forks, or the Ray-merge hold. The workflow step runs only when
+ * drafts, or forks. The workflow step runs only when
  * `steps.gate.outputs.decision == 'enable'`. A condition that failed earlier
  * never reaches here.
  *
  * GitHub refuses `enablePullRequestAutoMerge` for a pull request that belongs
- * to a native stack. That refusal is not a failed gate: the check stays green,
- * auto-merge stays off, and a person with permission merges from the bottom of
- * the stack. Every other failure to arm auto-merge still fails the step.
+ * to a native stack. That refusal is not a failed gate: the check stays green
+ * and auto-merge stays off. The agent that owns the PR then merges from the
+ * bottom of the stack with `gh pr merge --merge --match-head-commit`, without
+ * `--admin` and without waiting for a person to click merge. Every other
+ * failure to arm auto-merge still fails the step.
  *
  * Stack membership is read first (`PullRequest.stack`). A query that fails or
  * comes back unreadable is not treated as stacked — the merge command still
@@ -24,7 +26,7 @@ import { planAutoMergeEnable } from './head-check.mjs'
 
 /** Sentence written on the check when a cleared stacked PR cannot auto-merge. */
 export const STACKED_AUTO_MERGE_NOTE =
-  '叠放 PR 不支持自动合并；闸已判可合，需由有权限的人或 agent 手动合并（先合栈底）'
+  '叠放 PR 不支持自动合并；闸已判可合。负责这张单的 AI 从栈底用 gh pr merge --merge --match-head-commit 合并，不要 --admin，也不要等 PM 点合并。'
 
 const STALE_HEAD_SUMMARY = '- 自动合并：未开启（这次审的提交已经不是 PR 当前提交）'
 const UNCONFIRMED_SUMMARY = '- 自动合并：未开启（无法确认当前提交）'

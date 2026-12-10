@@ -22,16 +22,21 @@
  * every combination of inputs, not just the ones written by hand. A future edit
  * that adds a fourth way to reach `enable` fails that property test.
  *
- * 🔴 **Why A auto-merges only for this exact head, and some paths never do.**
+ * 🔴 **Why A auto-merges only for this exact head.**
  *
  * An A PR arms auto-merge only when Claude Code has signed
  * off on the current head with no unresolved P0/P1, every required check
  * other than this gate is already green, and every review conversation is
- * resolved. A push changes the head and drops both sign-offs. Paths that
- * touch a database schema or migration, a Meta token or credential, or code
- * that creates or changes a Meta campaign, budget, or bid never arm
- * auto-merge: `rayHold: true` disables every level. A missing `rayHold`
- * fails closed for A only.
+ * resolved. The trial-run check is applied by the caller and can only make
+ * this stricter. A push changes the head and drops the sign-off.
+ *
+ * Ray 2026-12-10: paths that touch a database schema or migration, a Meta
+ * token or credential, or code that creates or changes a Meta campaign,
+ * budget, or bid use this same bar. `rayHold: true` no longer disables
+ * auto-merge and never asks a person to click merge. A missing `rayHold`
+ * still fails closed for A, because "we did not check" is not "clear".
+ * `changeListUnreadable: true` never arms auto-merge: the comment says why
+ * and the next evaluation tries again.
  *
  * 🔴 **Why an unrecognised risk is treated as A, not as B.**
  *
@@ -103,7 +108,8 @@ function parseP0(value) {
  * 改动，在 PR 上打 `p0` 标签：带 `p0` 的必须有 Claude Code 对**当前这次提交**的
  * 签字才开。推了新提交就掉签、自动合并随之关掉。
  *
- * 草稿、fork、`rayHold` 三道在调用方先拦，这里拦不到的东西它们已经拦过。
+ * 草稿和 fork 在调用方先拦。库表 / Meta 凭证 / 广告花费不再在这里一票否决：
+ * 它们改走 A 级条件（Ray 2026-12-10）。
  *
  * @param {string} risk
  * @param {{p0: 'yes'|'no'|'unknown', claudeSignoff?: {clear?: unknown, reason?: unknown}|null}} input
@@ -149,14 +155,16 @@ function reviewDetail(review, fallback) {
 
 /**
  * A-level auto-merge. Every flag must be the boolean `true` / `false` we
- * expect; a stringly `"true"` does not arm it. `rayHold` must already have
- * been rejected by the caller when it is `true`.
+ * expect; a stringly `"true"` does not arm it. `rayHold: true` means the
+ * diff touches schema, a Meta credential, or ad spend, and uses this same
+ * bar (Ray 2026-12-10). Anything other than boolean `true` or `false` fails
+ * closed: the caller did not say whether it checked.
  *
  * @param {{claudeSignoff?: {clear?: unknown, reason?: unknown}|null, requiredChecksGreen?: unknown, conversationsResolved?: unknown, rayHold?: unknown}} input
  * @returns {{pass: boolean, decision: 'enable'|'disable', tier: 'auto'|'signed'|'blocked', reason: string, needsRayMerge: boolean}}
  */
 function decideAMerge({ claudeSignoff, requiredChecksGreen, conversationsResolved, rayHold }) {
-  if (rayHold !== false) {
+  if (rayHold !== false && rayHold !== true) {
     return {
       pass: false,
       decision: MERGE_DECISION.DISABLE_AUTO_MERGE,
@@ -170,15 +178,16 @@ function decideAMerge({ claudeSignoff, requiredChecksGreen, conversationsResolve
   //    被停用，那一签永远不会到 —— 于是 A 级也变成永久阻塞，连「谁都不看一眼」
   //    都不是，是「谁也合不了」。保留签字这道闸（A 级碰的是安全、鉴权、不可逆
   //    副作用），但只认那个真的还在审的身份。
-  //    注意 `rayHold`（库表 / Meta 凭证 / 广告花费）仍然一票否决，在调用方先拦。
+  //    Ray 2026-12-10：库表 / Meta 凭证 / 广告花费不再一票否决，走同一套条件。
   const claudeClear = claudeSignoff?.clear === true
+  const scope = rayHold === true ? '（含库表、Meta 凭证或广告花费，同样由合并闸自动合并）' : ''
   if (claudeClear && requiredChecksGreen === true && conversationsResolved === true) {
     return {
       pass: true,
       decision: MERGE_DECISION.ENABLE_AUTO_MERGE,
       tier: TIER.AUTO,
       needsRayMerge: false,
-      reason: 'A 级：Claude Code 已签过当前这次提交，没有未解决的 P0/P1，必过检查已全绿，审查对话都已解决，自动合并',
+      reason: `A 级：Claude Code 已签过当前这次提交，没有未解决的 P0/P1，必过检查已全绿，审查对话都已解决，自动合并${scope}`,
     }
   }
   const parts = []
@@ -206,8 +215,13 @@ function decideAMerge({ claudeSignoff, requiredChecksGreen, conversationsResolve
  *       auto-merge into main. Documented in `.github/merge-authorization.md`
  *       and asserted by the caller `check-risk-gate.mjs` — the guard must live
  *       here or a caller that forgets to pass `fork` slips it past.
- *   1c. `rayHold: true` never auto-merges, at any level. That flag is the
- *       schema / Meta credential / Meta ad-spend exception.
+ *   1c. `changeListUnreadable: true` never auto-merges. The file list, or a
+ *       source file needed to see a spend import, could not be read. The
+ *       reason says so. The next evaluation tries again. This does not ask
+ *       a person to merge.
+ *   1d. `rayHold: true` is a known schema / Meta credential / ad-spend diff.
+ *       It uses the A-level bar at every risk rating (Ray 2026-12-10). It
+ *       does not set `needsRayMerge`.
  *   2. B 和 C 直接开自动合并（Ray 2026-10-26「只有 P0 审」）。把关交给 GitHub 的
  *      必过检查：`enable` 的含义是「检查全绿就合」。要人看一眼的，在 PR 上打
  *      `p0` 标签 —— 带 `p0` 的要 Claude Code 对当前这次提交签字，推新提交就掉签。
@@ -224,7 +238,7 @@ function decideAMerge({ claudeSignoff, requiredChecksGreen, conversationsResolve
  * `merge-decision.test.ts`'s property enumeration, not silently succeeds), and
  * this rule fires before any risk-based rule can return `enable`.
  *
- * @param {{risk?: unknown, draft?: unknown, fork?: unknown, p0?: unknown, signoff?: unknown, codexReview?: {clear?: unknown, reason?: unknown}|null, claudeSignoff?: {clear?: unknown, reason?: unknown}|null, requiredChecksGreen?: unknown, conversationsResolved?: unknown, rayHold?: unknown}} input
+ * @param {{risk?: unknown, draft?: unknown, fork?: unknown, p0?: unknown, signoff?: unknown, codexReview?: {clear?: unknown, reason?: unknown}|null, claudeSignoff?: {clear?: unknown, reason?: unknown}|null, requiredChecksGreen?: unknown, conversationsResolved?: unknown, rayHold?: unknown, changeListUnreadable?: unknown, unreadableReason?: unknown}} input
  * @returns {{pass: boolean, decision: 'enable'|'disable', tier: 'auto'|'signed'|'blocked', reason: string, needsRayMerge?: boolean}}
  */
 export function decideMerge({
@@ -238,6 +252,8 @@ export function decideMerge({
   requiredChecksGreen,
   conversationsResolved,
   rayHold,
+  changeListUnreadable,
+  unreadableReason,
 } = {}) {
   // Rule 1. `draft !== false` rather than `draft === true`: a missing or
   // non-boolean `draft` is not evidence that the PR is ready, so it fails
@@ -263,20 +279,42 @@ export function decideMerge({
     }
   }
 
-  // Rule 1c. An explicit hold disables every level, including a B/C PR whose
-  // files were mis-rated. Only the boolean `true` does this.
-  if (rayHold === true) {
+  // Rule 1c. An unreadable change list is not a sensitive diff we can merge,
+  // and it is not a request for a person to click merge. Only boolean `true`
+  // does this; a missing flag is not treated as unreadable (callers that
+  // already classified the list omit it).
+  if (changeListUnreadable === true) {
+    const detail =
+      typeof unreadableReason === 'string' && unreadableReason !== ''
+        ? unreadableReason
+        : '改动清单读不到，这次不开启自动合并，等下次重判'
     return {
       pass: false,
       decision: MERGE_DECISION.DISABLE_AUTO_MERGE,
       tier: TIER.BLOCKED,
-      needsRayMerge: true,
-      reason: '碰到库表、Meta 凭证或广告花费，留给 Ray 亲手合',
+      needsRayMerge: false,
+      reason: detail,
     }
   }
 
-  // Rule 2. B and C may reach `enable` after Codex has reviewed this head.
-  // `clear !== true` fails closed. A missing rayHold does not affect them.
+  // Rule 1d. A known schema / credential / spend diff uses the A bar even
+  // when the path rating is B or C. Only the boolean `true` does this.
+  // `needsRayMerge` stays false: the gate does not apply that label.
+  if (rayHold === true) {
+    const decided = decideAMerge({
+      claudeSignoff,
+      requiredChecksGreen,
+      conversationsResolved,
+      rayHold: true,
+    })
+    if (risk !== 'A') {
+      decided.reason = decided.reason.replace(/^A 级：/, '碰到库表、Meta 凭证或广告花费，按 A 级条件：')
+    }
+    return decided
+  }
+
+  // Rule 2. B and C arm auto-merge without a Codex review.
+  // A missing rayHold does not affect them.
   if (risk === 'B' || risk === 'C') return decideBcMerge(risk, { p0: parseP0(p0), claudeSignoff })
 
   // Rule 3. A reaches `enable` only when both head sign-offs, the required

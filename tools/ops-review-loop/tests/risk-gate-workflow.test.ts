@@ -92,7 +92,7 @@ function expectEnableBoundToReviewedHead(steps: WorkflowStep[]) {
   expect(script).toContain("args.includes('--admin')")
   expect(script).not.toContain('|| true')
   expect(script).not.toContain('continue-on-error')
-  expect(script).toContain('叠放 PR 不支持自动合并；闸已判可合，需由有权限的人或 agent 手动合并（先合栈底）')
+  expect(script).toContain('叠放 PR 不支持自动合并；闸已判可合。负责这张单的 AI 从栈底用 gh pr merge --merge --match-head-commit 合并，不要 --admin，也不要等 PM 点合并。')
   expect(script).toContain('stack{number}')
 }
 
@@ -132,6 +132,10 @@ describe('Risk gate workflow: the judge lives on main', () => {
     })
     expect(riskGate.doc.permissions?.checks).toBeUndefined()
     expect(riskGate.source).toContain('needs-ray-merge')
+    expect(riskGate.source).toContain('remove-label needs-ray-merge')
+    expect(riskGate.source).not.toContain('add-label needs-ray-merge')
+    expect(riskGate.source).not.toContain('留给 Ray')
+    expect(riskGate.source).not.toContain('亲手合')
   })
 
   it('serialises per PR at job level, and a comment group cannot cancel it', () => {
@@ -299,6 +303,10 @@ describe('Risk gate refresh: comment runs publish on the PR head and do not canc
     expect(riskRefresh.triggers.pull_request_review).toBeUndefined()
     expect(riskRefresh.triggers.pull_request_review_comment).toBeUndefined()
     expect(riskRefresh.source).toContain('needs-ray-merge')
+    expect(riskRefresh.source).toContain('remove-label needs-ray-merge')
+    expect(riskRefresh.source).not.toContain('add-label needs-ray-merge')
+    expect(riskRefresh.source).not.toContain('留给 Ray')
+    expect(riskRefresh.source).not.toContain('亲手合')
   })
 
   it('adds checks: write and the label scope, and nothing else', () => {

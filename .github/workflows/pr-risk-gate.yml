@@ -31,10 +31,12 @@ name: PR risk gate
 # review conversation is still open. A push drops the sign-off. The Codex
 # signature was removed because those three review workflows have been
 # `disabled_manually` since 2026-10-15, so waiting on it blocked every PR
-# in the repo for ever. Schema,
-# migration, Meta token/credential, and Meta campaign/budget/bid paths never
-# arm auto-merge: they get the label needs-ray-merge and stay for Ray. The
-# former three reviewer roles are optional B-level spot checks and never
+# in the repo for ever. Codex is recorded in the summary and does not block.
+# Ray 2026-12-10: schema, migration, Meta token/credential, and Meta
+# campaign/budget/bid paths use that same A bar. They do not get
+# needs-ray-merge, and nobody has to click merge. An unreadable file list
+# does not arm auto-merge; the comment says why and the next run retries.
+# The former three reviewer roles are optional B-level spot checks and never
 # block a B or C merge.
 #
 # It never merges directly, never pushes, never deploys. Its only writes are the
@@ -43,10 +45,11 @@ name: PR risk gate
 # A native stacked pull request cannot arm auto-merge: GitHub rejects
 # enablePullRequestAutoMerge. When every other gate condition has already
 # passed, that refusal is a pass. The check stays green, auto-merge stays off,
-# and the summary says someone with permission must merge from the bottom of
-# the stack. Any other failure to arm auto-merge stays red. Missing sign-off,
-# red required checks, open review threads, drafts, forks, and paths Ray merges
-# by hand never reach that step.
+# and the summary tells the agent that owns the PR to merge from the bottom
+# of the stack with gh pr merge --merge --match-head-commit, without the
+# admin bypass, and without waiting for a person to click merge. Any other failure to arm
+# auto-merge stays red. Missing sign-off, red required checks, open review
+# threads, drafts, forks, and an unreadable file list never reach that step.
 
 on:
   pull_request_target:
@@ -58,7 +61,7 @@ on:
 permissions:
   contents: write        # enable / disable auto-merge
   pull-requests: write   # post the rating comment; enable / disable auto-merge
-  issues: write          # create and apply the needs-ray-merge label
+  issues: write          # remove a leftover needs-ray-merge label; never add one
 
 jobs:
   risk-gate:
@@ -167,19 +170,8 @@ jobs:
             echo '- 自动合并：已关闭' >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Label pulls Ray merges by hand
-        if: always() && steps.gate.outputs.ray_hold == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
-        run: |
-          set -euo pipefail
-          gh label create needs-ray-merge --repo "$GITHUB_REPOSITORY" --color B60205 --description "Ray merges this pull request by hand" --force
-          gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --add-label needs-ray-merge
-          echo '- 留给 Ray 亲手合：已标 needs-ray-merge' >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Remove the Ray-merge label when this diff is not held
-        if: always() && steps.gate.outputs.ray_hold == 'false'
+      - name: Remove a leftover needs-ray-merge label
+        if: always() && (steps.gate.outputs.decision == 'enable' || steps.gate.outputs.decision == 'disable')
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
@@ -189,6 +181,6 @@ jobs:
           case ",$names," in
             *,needs-ray-merge,*)
               gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label needs-ray-merge
-              echo '- 留给 Ray 亲手合：标签已去掉' >> "$GITHUB_STEP_SUMMARY"
+              echo '- 已去掉 needs-ray-merge（合并不再等人点）' >> "$GITHUB_STEP_SUMMARY"
               ;;
           esac

@@ -214,7 +214,7 @@ describe('A-level auto-merge', () => {
   })
 })
 
-describe('paths Ray still merges by hand', () => {
+describe('schema, Meta credential, and ad-spend paths use the A-level bar', () => {
   const held = (filename: string) => assessRayMergeHold([{ filename }])
 
   it('holds a migration, a Meta token file, and Meta campaign or budget writes', () => {
@@ -225,18 +225,20 @@ describe('paths Ray still merges by hand', () => {
     ]) {
       const result = held(path)
       expect(result.hold, path).toBe(true)
-      expect(
-        decideMerge({
-          risk: 'A',
-          draft: false,
-          fork: false,
-          codexReview: { clear: true },
-          claudeSignoff: { clear: true },
-          requiredChecksGreen: true,
-          conversationsResolved: true,
-          rayHold: result.hold,
-        }).decision,
-      ).toBe(MERGE_DECISION.DISABLE_AUTO_MERGE)
+      expect(result.unreadable, path).toBe(false)
+      const decision = decideMerge({
+        risk: 'A',
+        draft: false,
+        fork: false,
+        codexReview: { clear: true },
+        claudeSignoff: { clear: true },
+        requiredChecksGreen: true,
+        conversationsResolved: true,
+        rayHold: result.hold,
+      })
+      expect(decision.decision, path).toBe(MERGE_DECISION.ENABLE_AUTO_MERGE)
+      expect(decision.needsRayMerge, path).not.toBe(true)
+      expect(decision.reason, path).not.toContain('亲手')
     }
   })
 
@@ -268,7 +270,10 @@ describe('paths Ray still merges by hand', () => {
     expect(importsMetaSpendWriter(importing)).toBe(true)
     expect(assessRayMergeHold([{ filename: path }], { [path]: importing }).hold).toBe(true)
     expect(assessRayMergeHold([{ filename: path }], { [path]: 'export const n = 1\n' }).hold).toBe(false)
-    expect(assessRayMergeHold([{ filename: path }], { [path]: null }).hold).toBe(true)
+    const unreadWhole = assessRayMergeHold([{ filename: path }], { [path]: null })
+    expect(unreadWhole.hold).toBe(false)
+    expect(unreadWhole.unreadable).toBe(true)
+    expect(unreadWhole.reason).toContain('等下次重判')
   })
 
   it('does not hold a file that is too large to read when the diff does not touch spend (#3133)', () => {
@@ -293,7 +298,8 @@ describe('paths Ray still merges by hand', () => {
     expect(imported.reason).toContain('diff 导入了 Meta 广告写入模块')
 
     const missing = assessRayMergeHold([{ filename: path }], { [path]: null })
-    expect(missing.hold).toBe(true)
+    expect(missing.hold).toBe(false)
+    expect(missing.unreadable).toBe(true)
     expect(missing.reason).toContain('diff 也没有')
     expect(missing.reason).toContain('库表')
     expect(missing.reason).toContain('Meta 凭证')
@@ -439,8 +445,10 @@ describe('paths Ray still merges by hand', () => {
     expect(tooBig.hold).toBe(false)
 
     const unread = assessRayMergeHold([{ filename: path, patch }], { [path]: FILE_READ_FAILED })
-    expect(unread.hold).toBe(true)
+    expect(unread.hold).toBe(false)
+    expect(unread.unreadable).toBe(true)
     expect(unread.reason).toContain('文件读取失败')
+    expect(unread.reason).not.toContain('亲手')
 
     const schema = assessRayMergeHold(
       [{ filename: 'supabase/migrations/20261025_one.sql', patch }],
@@ -467,8 +475,10 @@ describe('paths Ray still merges by hand', () => {
     }).then((contents) => {
       expect(contents[path]).toBe(FILE_READ_FAILED)
       const held = assessRayMergeHold([{ filename: path, patch }], contents)
-      expect(held.hold).toBe(true)
+      expect(held.hold).toBe(false)
+      expect(held.unreadable).toBe(true)
       expect(held.reason).toContain('文件读取失败')
+      expect(held.reason).not.toContain('亲手')
     })
   })
 
@@ -502,13 +512,16 @@ describe('paths Ray still merges by hand', () => {
     const stillThere = await read('modified')
     expect(stillThere[path]).toBe(FILE_READ_FAILED)
     const held = assessRayMergeHold([{ filename: path, status: 'modified', patch }], stillThere)
-    expect(held.hold).toBe(true)
+    expect(held.hold).toBe(false)
+    expect(held.unreadable).toBe(true)
     expect(held.reason).toContain('文件读取失败')
     expect(held.reason).not.toContain('diff 导入')
+    expect(held.reason).not.toContain('亲手')
 
     const unmarked = await read(undefined)
     expect(unmarked[path]).toBe(FILE_READ_FAILED)
-    expect(assessRayMergeHold([{ filename: path, patch }], unmarked).hold).toBe(true)
+    expect(assessRayMergeHold([{ filename: path, patch }], unmarked).unreadable).toBe(true)
+    expect(assessRayMergeHold([{ filename: path, patch }], unmarked).hold).toBe(false)
 
     const gone = await read('removed')
     expect(gone[path]).toBeNull()
@@ -559,7 +572,8 @@ describe('paths Ray still merges by hand', () => {
       [{ filename: next, previous_filename: path, status: 'renamed', patch }],
       renamed,
     )
-    expect(renameHold.hold).toBe(true)
+    expect(renameHold.hold).toBe(false)
+    expect(renameHold.unreadable).toBe(true)
     expect(renameHold.reason).toContain('文件读取失败')
   })
 
@@ -569,19 +583,49 @@ describe('paths Ray still merges by hand', () => {
     expect(source).not.toContain('assessRayMergeHold(files, sourcePaths')
   })
 
-  it('fails closed when the file list cannot be read, and a held path blocks B as well', () => {
-    expect(assessRayMergeHold(undefined).hold).toBe(true)
-    expect(assessRayMergeHold([]).hold).toBe(true)
-    const result = decideMerge({
+  it('does not auto-merge an unreadable file list, and a sensitive path on B uses the A bar', () => {
+    const missing = assessRayMergeHold(undefined)
+    const empty = assessRayMergeHold([])
+    expect(missing.hold).toBe(false)
+    expect(missing.unreadable).toBe(true)
+    expect(empty.unreadable).toBe(true)
+    expect(missing.reason).toContain('等下次重判')
+    expect(missing.reason).not.toContain('亲手')
+    const unread = decideMerge({
       risk: 'B',
       draft: false,
       fork: false,
-      codexReview: { clear: true },
+      p0: false,
+      changeListUnreadable: true,
+      unreadableReason: missing.reason,
+    })
+    expect(unread.decision).toBe(MERGE_DECISION.DISABLE_AUTO_MERGE)
+    expect(unread.needsRayMerge).not.toBe(true)
+    expect(unread.reason).toContain('等下次重判')
+
+    const blocked = decideMerge({
+      risk: 'B',
+      draft: false,
+      fork: false,
+      p0: false,
       rayHold: true,
     })
-    expect(result.decision).toBe(MERGE_DECISION.DISABLE_AUTO_MERGE)
-    expect(result.needsRayMerge).toBe(true)
-    expect(result.reason).toContain('Ray')
+    expect(blocked.decision).toBe(MERGE_DECISION.DISABLE_AUTO_MERGE)
+    expect(blocked.needsRayMerge).not.toBe(true)
+    expect(blocked.reason).not.toContain('亲手')
+
+    const cleared = decideMerge({
+      risk: 'B',
+      draft: false,
+      fork: false,
+      p0: false,
+      claudeSignoff: { clear: true },
+      requiredChecksGreen: true,
+      conversationsResolved: true,
+      rayHold: true,
+    })
+    expect(cleared.decision).toBe(MERGE_DECISION.ENABLE_AUTO_MERGE)
+    expect(cleared.needsRayMerge).not.toBe(true)
   })
 })
 

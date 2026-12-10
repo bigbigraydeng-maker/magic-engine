@@ -553,7 +553,7 @@ async function readHeadFiles(paths) {
 /**
  * Build the human summary text for the step summary and the posted comment.
  *
- * @param {{rating: any, decision: any, signoff: any, ignoredMarkers: number, filesError: string|null, trialRun: any, spotSample: {reason: string}|null, spotChecks: {present: string[]}|null, trustReady: boolean, codexReview: {reason?: string}, claudeSignoff: {reason?: string}, requiredChecksGreen: boolean, conversationsResolved: boolean, rayHold: {hold: boolean, reason: string}}} input
+ * @param {{rating: any, decision: any, signoff: any, ignoredMarkers: number, filesError: string|null, trialRun: any, spotSample: {reason: string}|null, spotChecks: {present: string[]}|null, trustReady: boolean, codexReview: {reason?: string}, claudeSignoff: {reason?: string}, requiredChecksGreen: boolean, conversationsResolved: boolean, rayHold: {hold: boolean, unreadable?: boolean, reason: string}}} input
  * @returns {string}
  */
 function buildSummaryText({
@@ -580,18 +580,21 @@ function buildSummaryText({
       ignoredMarkers,
     }),
   ]
-  if (rating.risk === 'A') {
-    lines.push(`- Codex：${codexReview?.reason ?? '读不到'}`)
+  if (rating.risk === 'A' || rayHold?.hold) {
+    lines.push(`- Codex：${codexReview?.reason ?? '读不到'}（只作记录，不挡合并）`)
     lines.push(`- Claude Code：${claudeSignoff?.reason ?? '读不到'}`)
     lines.push(requiredChecksGreen ? '- 必过检查：已全绿（不含本闸自己）' : '- 必过检查：还没全绿')
     lines.push(conversationsResolved ? '- 审查对话：都已解决' : '- 审查对话：还有没解决的')
-    lines.push(`- 旧签字标记：已有 ${signoff.present.join('/') || '无'}，缺 ${signoff.missing.join('/') || '无'}`)
+    lines.push(`- 旧签字标记（不挡合并）：已有 ${signoff.present.join('/') || '无'}，缺 ${signoff.missing.join('/') || '无'}`)
     if (!trustReady) {
       lines.push('- 可信身份还没按角色配好：仓库变量要写成 codex-astra=登录名,claude-code=另一个登录名')
     }
   }
   if (rayHold?.hold) {
-    lines.push(`- 留给 Ray 亲手合：${rayHold.reason}`)
+    lines.push(`- 库表、Meta 凭证或广告花费：按 A 级同样条件自动合并。${rayHold.reason}`)
+  }
+  if (rayHold?.unreadable) {
+    lines.push(`- 这次不开启自动合并，等下次重判：${rayHold.reason}`)
   }
   if (rating.risk === 'B' && spotSample) {
     lines.push(`- 抽查：${spotSample.reason}`)
@@ -668,7 +671,8 @@ try {
   })
   // String: whole file, including one read through the git blob API.
   // null: over 100MB, or a 404 on a path the file list marks removed — judge that entry's patch.
-  // A read failure (rate limit, 5xx, network, or any other 404) stays for Ray and does not use the diff.
+  // A read failure (rate limit, 5xx, network, or any other 404) is unreadable:
+  // do not arm auto-merge, say why, and wait for the next evaluation.
   const rayContents = Array.isArray(files)
     ? await readRayHoldFiles({
         files,
@@ -696,7 +700,9 @@ try {
       claudeSignoff: verdict.claudeSignoff,
       requiredChecksGreen: verdict.requiredChecksGreen,
       conversationsResolved: verdict.conversationsResolved,
-      rayHold: rayHold.hold,
+      rayHold: rayHold.unreadable === true ? false : rayHold.hold,
+      changeListUnreadable: rayHold.unreadable === true,
+      unreadableReason: rayHold.unreadable === true ? rayHold.reason : undefined,
     }),
     trialRun,
   })

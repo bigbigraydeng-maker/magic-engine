@@ -43,7 +43,7 @@ permissions:
   contents: write        # enable / disable auto-merge
   pull-requests: write   # post the rating comment; enable / disable auto-merge
   checks: write          # publish "Risk gate" on the PR head, not on main
-  issues: write          # create and apply the needs-ray-merge label
+  issues: write          # remove a leftover needs-ray-merge label; never add one
 
 jobs:
   refresh:
@@ -146,19 +146,8 @@ jobs:
             echo '- 自动合并：已关闭' >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Label pulls Ray merges by hand
-        if: always() && steps.gate.outputs.ray_hold == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.pull_requests[0].number }}
-        run: |
-          set -euo pipefail
-          gh label create needs-ray-merge --repo "$GITHUB_REPOSITORY" --color B60205 --description "Ray merges this pull request by hand" --force
-          gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --add-label needs-ray-merge
-          echo '- 留给 Ray 亲手合：已标 needs-ray-merge' >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Remove the Ray-merge label when this diff is not held
-        if: always() && steps.gate.outputs.ray_hold == 'false'
+      - name: Remove a leftover needs-ray-merge label
+        if: always() && (steps.gate.outputs.decision == 'enable' || steps.gate.outputs.decision == 'disable')
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.pull_requests[0].number }}
@@ -168,6 +157,6 @@ jobs:
           case ",$names," in
             *,needs-ray-merge,*)
               gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label needs-ray-merge
-              echo '- 留给 Ray 亲手合：标签已去掉' >> "$GITHUB_STEP_SUMMARY"
+              echo '- 已去掉 needs-ray-merge（合并不再等人点）' >> "$GITHUB_STEP_SUMMARY"
               ;;
           esac

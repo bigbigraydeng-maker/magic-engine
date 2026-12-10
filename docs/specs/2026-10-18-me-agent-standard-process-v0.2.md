@@ -165,7 +165,7 @@ PM 10-10 拍板「所有支柱 Agent 一律平台—行业—客户三层，先�
 | 变异验证 | 打在真正动钱 / 动外部的路径上，不只打在纯函数上 | WP3.1b 重做教训 |
 | 审查 | 大任务 ≥2 审（子牙 + 魏征）；面向客户加板桥；碰安全加狄仁杰；设计、实施各一次 | CLAUDE.md 铁律 4；9-24 §4.2 |
 | 写代码 | 默认 DeepSeek 写，Claude Code 唯一写入者并负责审；A 级核心可例外，PR 写原因 | CLAUDE.md §5 |
-| 合并 | B / C 机器合；A 级 PM 本人「合 N」 | `.github/merge-authorization.md` |
+| 合并 | 各级都由合并闸判断自动合并，不需要 PM 点合并；库表、Meta 凭证、广告花费与 A 级同一套条件 | `.github/merge-authorization.md` |
 
 ---
 
