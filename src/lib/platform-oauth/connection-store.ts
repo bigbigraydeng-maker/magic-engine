@@ -14,6 +14,7 @@
 
 import { clearMetaPageSyncHold } from '../meta/broken-page-token'
 import { supabaseAdmin } from '../supabase'
+import { missingScopes } from './scope-drop'
 import type { SocialConnectionFact } from './social-onboarding'
 import {
   encryptToken,
@@ -106,6 +107,32 @@ export async function listSocialConnectionFacts(clientId: string): Promise<Socia
     .in('provider', ['meta', 'instagram', 'tiktok', 'google_youtube'])
   if (error || !data) throw new Error('Social connection facts unavailable')
   return data as SocialConnectionFact[]
+}
+
+interface ConnectionKey {
+  clientId: string
+  provider: string
+  accountId: string
+}
+
+/**
+ * The scopes this exact connection (client + provider + account) holds right now, not revoked.
+ * null = there is no such live connection (a first connect). Throws on a read failure or a scope
+ * list it cannot read, so a re-consent never overwrites a connection it could not compare against.
+ */
+export async function readConnectionScopes(key: ConnectionKey): Promise<string[] | null> {
+  const { data, error } = await supabaseAdmin
+    .from('platform_oauth_connections')
+    .select('scopes')
+    .eq('client_id', key.clientId)
+    .eq('provider', key.provider)
+    .eq('account_id', key.accountId)
+    .neq('status', CONNECTION_STATUS.REVOKED)
+  if (error || !Array.isArray(data)) throw new Error('Connection scopes unavailable')
+  if (data.length === 0) return null
+  const scopes = (data[0] as { scopes?: unknown }).scopes
+  if (data.length > 1 || missingScopes(scopes, []) === null) throw new Error('Connection scopes unreadable')
+  return scopes as string[]
 }
 
 /** Confirm that the grant just written is the one this client can actually use.

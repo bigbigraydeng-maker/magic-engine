@@ -1,6 +1,6 @@
 /** Persisted authorisation facts only: no provider calls, refreshes or publishing. */
 import { isInstagramAccountId, normalizeInstagramHandle, requiredInstagramScopes } from '@/lib/instagram-oauth/identity'
-import { META_PUBLISH_SCOPE } from '@/lib/meta-oauth/client'
+import { META_PAGE_SCOPES } from '@/lib/meta-oauth/client'
 import { TIKTOK_SCOPES } from '@/lib/tiktok-oauth/client'
 import { YOUTUBE_PUBLISH_SCOPES } from '@/lib/youtube-publish/client'
 
@@ -76,8 +76,9 @@ function assessGrant(row: SocialConnectionFact, required: readonly string[], now
     || !row.scopes.every((scope: unknown) => typeof scope === 'string')) {
     return { authorization: 'unknown', identity: null, detail: '授权记录不完整，暂时无法确认状态。' }
   }
-  if (required.some(scope => !(row.scopes as string[]).includes(scope))) {
-    return { authorization: 'needs_attention', identity, detail: '已保存账号授权，但缺少该连接所需的权限，请重新授权。' }
+  const missing = required.filter(scope => !(row.scopes as string[]).includes(scope))
+  if (missing.length > 0) {
+    return { authorization: 'needs_attention', identity, detail: `已保存账号授权，但缺少该连接所需的权限（${missing.join('、')}），请重新授权。` }
   }
   if (Date.parse(expiry) <= now.getTime()) {
     return (row.provider === 'meta' || row.provider === 'instagram')
@@ -109,7 +110,9 @@ export function buildSocialConnections(client: SocialClientFacts, rows: SocialCo
   const youtubeTarget = channel && /^UC[A-Za-z0-9_-]{22}$/.test(channel) ? channel : null
   const facebook: SocialChannelStatus = {
     platform: 'facebook', name: 'Facebook Page', profile: text(client.facebook_page_url), targetAccountId: facebookTarget,
-    ...resolveGrant(legacy.filter(row => row.provider === 'meta'), facebookTarget, [META_PUBLISH_SCOPE], now, true),
+    // 主页这一行上 ME 功能要用的全部权限（私信、表单客人、评论、发帖、快拍），少一项就标红；
+    // 07:25 四平台体检用的也是这个判断（2026-12-11 169：重新授权丢了权限要马上看得到）。
+    ...resolveGrant(legacy.filter(row => row.provider === 'meta'), facebookTarget, META_PAGE_SCOPES, now, true),
     publishing: PUBLICATION.facebook,
   }
   const tiktok: SocialChannelStatus = {
