@@ -4,7 +4,7 @@ title: CTS 新客人改成「先欢迎信（不带团清单）、48 小时没人
 status: decided
 owner: agent
 decided_on: 2026-12-11
-source: pr:PRNUM
+source: pr:4202
 verify_by: 2026-12-12
 verify_how: 12-12 上午在 Mailchimp 活动列表看当天 8 点左右发出的 auto_e1_batch 批次（没有新 Facebook 客人就没有批次，顺延到有的那天）：标题是 Welcome from Baker at CTS Tours，正文没有 Departures coming up 一段、没有 NZ$ 价格、有 may give you a call 那句。再只读查 CTS 的 auto_catalogue 设置 never_called_days 仍是 2，当天自动目录运行记录 completed、发错人各项为 0。
 ---
