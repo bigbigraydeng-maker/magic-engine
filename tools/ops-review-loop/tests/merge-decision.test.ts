@@ -77,96 +77,59 @@ describe('decideMerge — fork', () => {
   })
 })
 
-describe('decideMerge — B and C（Ray 2026-10-26「只有 P0 审」）', () => {
-  it('不是 P0 的 B 级：直接开自动合并，不要任何人签字', () => {
-    const result = decideMerge({ risk: 'B', draft: false, fork: false, p0: false, signoff: undefined })
-    expect(result.pass).toBe(true)
-    expect(result.decision).toBe(MERGE_DECISION.ENABLE_AUTO_MERGE)
-    expect(result.tier).toBe('auto')
-    expect(result.reason).toContain('不是 P0')
+describe('decideMerge — revertible B and C also need a signature', () => {
+  const ready = {
+    draft: false,
+    fork: false,
+    claudeSignoff: { clear: true },
+    requiredChecksGreen: true,
+    conversationsResolved: true,
+    rayHold: false,
+  }
+
+  it('B 级没签字不开，签了且检查全绿才开', () => {
+    const blocked = decideMerge({ risk: 'B', draft: false, fork: false, rayHold: false })
+    expect(blocked.decision).toBe(MERGE_DECISION.DISABLE_AUTO_MERGE)
+    const opened = decideMerge({ risk: 'B', ...ready })
+    expect(opened.decision).toBe(MERGE_DECISION.ENABLE_AUTO_MERGE)
+    expect(opened.tier).toBe('auto')
+    expect(opened.reason).toContain('自动合并')
   })
 
-  it('不是 P0 的 C 级：同上', () => {
-    const result = decideMerge({ risk: 'C', draft: false, fork: false, p0: false, signoff: undefined })
-    expect(result.pass).toBe(true)
-    expect(result.decision).toBe(MERGE_DECISION.ENABLE_AUTO_MERGE)
-    expect(result.tier).toBe('auto')
+  it('C 级同样要签字', () => {
+    expect(decideMerge({ risk: 'C', draft: false, fork: false, rayHold: false }).decision).toBe(
+      MERGE_DECISION.DISABLE_AUTO_MERGE,
+    )
+    expect(decideMerge({ risk: 'C', ...ready }).decision).toBe(MERGE_DECISION.ENABLE_AUTO_MERGE)
   })
 
-  it('🔴 Codex 那一签已经不是输入了 —— 它的审查 2026-10-15 被停用，等它就是永久阻塞', () => {
-    for (const risk of ['B', 'C']) {
-      const without = decideMerge({ risk, draft: false, fork: false, p0: false })
-      const withStale = decideMerge({
-        risk,
-        draft: false,
-        fork: false,
-        p0: false,
-        codexReview: { clear: false, reason: 'Codex 审的是更早的提交' },
-      })
-      expect(without.decision, risk).toBe(MERGE_DECISION.ENABLE_AUTO_MERGE)
-      expect(withStale.decision, risk).toBe(MERGE_DECISION.ENABLE_AUTO_MERGE)
-    }
-  })
-
-  it('人工抽查（子牙/魏征/狄仁杰）缺席不挡 B/C', () => {
+  it('Codex 签了不算，抽查缺席也不代替 Claude 的签字', () => {
     const signoff = {
       complete: false,
       present: [],
       missing: ['ziya', 'weizheng', 'direnjie', 'codex-astra', 'claude-code'],
     }
     for (const risk of ['B', 'C']) {
-      const result = decideMerge({ risk, draft: false, fork: false, p0: false, signoff })
-      expect(result.decision, risk).toBe(MERGE_DECISION.ENABLE_AUTO_MERGE)
-    }
-  })
-
-  it('🔴 打了 p0 标签：必须有 Claude Code 对当前这次提交的签字才开', () => {
-    for (const risk of ['B', 'C']) {
-      const blocked = decideMerge({ risk, draft: false, fork: false, p0: true })
-      expect(blocked.pass, risk).toBe(false)
-      expect(blocked.decision, risk).toBe(MERGE_DECISION.DISABLE_AUTO_MERGE)
-      expect(blocked.reason, risk).toContain('标了 p0')
-
-      const signed = decideMerge({ risk, draft: false, fork: false, p0: true, claudeSignoff: { clear: true } })
-      expect(signed.pass, risk).toBe(true)
+      const codexOnly = decideMerge({
+        risk,
+        draft: false,
+        fork: false,
+        rayHold: false,
+        signoff,
+        codexReview: { clear: true },
+        requiredChecksGreen: true,
+        conversationsResolved: true,
+      })
+      expect(codexOnly.decision, risk).toBe(MERGE_DECISION.DISABLE_AUTO_MERGE)
+      const signed = decideMerge({ risk, ...ready, signoff, codexReview: { clear: false } })
       expect(signed.decision, risk).toBe(MERGE_DECISION.ENABLE_AUTO_MERGE)
     }
   })
 
-  it('🔴 p0 读不出来时当成「是 P0」拦住，但原因要说清是「读不到」而不是「标了」', () => {
-    for (const p0 of [undefined, null, 'yes', 1, {}]) {
-      const result = decideMerge({ risk: 'B', draft: false, fork: false, p0 })
-      expect(result.decision, String(p0)).toBe(MERGE_DECISION.DISABLE_AUTO_MERGE)
-      // 谎称「标了 p0」会让人去找一个不存在的标签
-      expect(result.reason, String(p0)).toContain('读不到 p0 标签')
-      expect(result.reason, String(p0)).not.toContain('标了 p0')
-    }
-    // 只有明确的 false / 'false' 才算「不是 P0」
-    for (const p0 of [false, 'false']) {
-      expect(decideMerge({ risk: 'B', draft: false, fork: false, p0 }).decision, String(p0)).toBe(
-        MERGE_DECISION.ENABLE_AUTO_MERGE,
-      )
-    }
-  })
-
-  it('p0 标着、签字只对更早的提交 → 不开', () => {
-    const result = decideMerge({
-      risk: 'B',
-      draft: false,
-      fork: false,
-      p0: true,
-      claudeSignoff: { clear: false, reason: '签的是更早的提交，当前这次还没签' },
-    })
-    expect(result.decision).toBe(MERGE_DECISION.DISABLE_AUTO_MERGE)
-    expect(result.reason).toContain('更早的提交')
-  })
-
-  it('🔴 p0 标着时，字符串 "true" 的签字不算签字（失败朝严）', () => {
+  it('字符串 "true" 的签字不算签字', () => {
     const result = decideMerge({
       risk: 'C',
-      draft: false,
-      fork: false,
-      p0: true,
+      ...ready,
       claudeSignoff: { clear: 'true' },
     })
     expect(result.decision).toBe(MERGE_DECISION.DISABLE_AUTO_MERGE)
@@ -323,20 +286,11 @@ describe('decideMerge — the enable implication holds over every combination', 
                         expect(draft, 'enable but draft !== false').toBe(false)
                         expect(fork, 'enable but fork !== false').toBe(false)
                         expect(rayHold, `enable while Ray must merge: ${label}`).not.toBe(true)
-                        if (risk === 'A') {
-                          // A 级的四个条件一个都不能少（Codex 已不是其中之一）
-                          expect(claudeSignoff && claudeSignoff.clear === true, label).toBe(true)
-                          expect(requiredChecksGreen, label).toBe(true)
-                          expect(conversationsResolved, label).toBe(true)
-                          expect(rayHold, label).toBe(false)
-                        } else {
-                          expect(risk === 'B' || risk === 'C', `enable but risk not in {A,B,C}: ${label}`).toBe(true)
-                          // 🔴 B/C 开自动合并，只有两种合法来源：不是 P0，或者 P0 但已签字。
-                          //    少了这条，「P0 没签也能开」这种回归会从穷举里溜过去。
-                          const notP0 = p0 === false || p0 === 'false'
-                          const signed = claudeSignoff !== null && claudeSignoff !== undefined && claudeSignoff.clear === true
-                          expect(notP0 || signed, `enable on a P0 without a sign-off: ${label}`).toBe(true)
-                        }
+                        expect(risk === 'A' || risk === 'B' || risk === 'C', label).toBe(true)
+                        expect(claudeSignoff && claudeSignoff.clear === true, label).toBe(true)
+                        expect(requiredChecksGreen, label).toBe(true)
+                        expect(conversationsResolved, label).toBe(true)
+                        expect(rayHold, label).toBe(false)
                       }
                      }
                     }

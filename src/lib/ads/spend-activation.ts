@@ -16,6 +16,10 @@
  * Go-live uses a separate basis, `go_live_card`. This module does not grant it.
  * The go-live decision mints that basis only after OPC or that client's FDE
  * clicks the confirmation card. `requireSpendActivationAuthority` stays global-admin only.
+ *
+ * `frame_review_pass` (PM 2026-12-10 23:58 NZDT「直接投」): a go-live card for a draft built through
+ * the frame agent entry, confirmed by the client's standing rule only after an independent review
+ * receipt said PASS. It carries both the card run and the review receipt. This module does not grant it.
  */
 import { requireGlobalAdmin } from '@/lib/auth/require-admin'
 import { isSpendApproverEmail } from '@/lib/auth/whitelist'
@@ -27,10 +31,14 @@ export type SpendActivationEntry = 'meta-ads/execute' | 'ad-approval' | 'go-live
 export interface SpendActivationAuthority {
   readonly actorUserId: string
   readonly actorEmail: string
-  readonly basis: 'global_admin' | 'go_live_card'
-  /** Set only for `go_live_card`: the confirmation-card run that was clicked. */
+  readonly basis: SpendActivationBasis
+  /** Set for `go_live_card` and `frame_review_pass`: the confirmation-card run that was confirmed. */
   readonly cardRunId?: string
+  /** Set only for `frame_review_pass`: the PASS review receipt that allowed the launch. */
+  readonly reviewReceiptId?: string
 }
+
+export type SpendActivationBasis = 'global_admin' | 'go_live_card' | 'frame_review_pass'
 
 export type SpendActivationAuthorityResult =
   | ({ ok: true } & SpendActivationAuthority)
@@ -82,8 +90,9 @@ export async function requireSpendActivationAuthority(): Promise<SpendActivation
 export interface SpendActivationReceipt {
   readonly schema: typeof SPEND_ACTIVATION_RECEIPT_SCHEMA
   readonly entry: SpendActivationEntry
-  readonly basis: 'global_admin' | 'go_live_card'
+  readonly basis: SpendActivationBasis
   readonly card_run_id?: string
+  readonly review_receipt_id?: string
   readonly actor_user_id: string
   readonly actor_email: string
   readonly client_id: string
@@ -114,7 +123,10 @@ export function buildSpendActivationReceipt(input: {
     draft_action_id: input.draftActionId ?? null,
     authorized_at: (input.now ?? new Date()).toISOString(),
   }
-  const withCard = input.authority.cardRunId ? { ...receipt, card_run_id: input.authority.cardRunId } : receipt
+  const carded = input.authority.cardRunId ? { ...receipt, card_run_id: input.authority.cardRunId } : receipt
+  const withCard = input.authority.reviewReceiptId
+    ? { ...carded, review_receipt_id: input.authority.reviewReceiptId }
+    : carded
   if (!input.planId) return withCard
   return { ...withCard, plan_id: input.planId }
 }

@@ -104,6 +104,24 @@ describe('unauthenticated → 401, zero paid calls', () => {
   })
 })
 
+describe('unauthenticated with empty or malformed body → still 401 (login checked first)', () => {
+  beforeEach(() => {
+    mockSession.mockResolvedValue(UNAUTH)
+    mockAccess.mockResolvedValue(UNAUTH)
+  })
+
+  it.each([
+    ['video {}', () => videoPOST(json('http://test/v', {}))],
+    ['avatar {}', () => avatarPOST(json('http://test/a', {}))],
+    ['upload with JSON body', () => uploadPOST(json('http://test/u', {}))],
+  ])('%s', async (_name, call) => {
+    const res = await call()
+    expect(res.status).toBe(401)
+    expect(fromMock).not.toHaveBeenCalled()
+    expectNoPaidCalls()
+  })
+})
+
 describe('logged in but not this client → 403, zero paid calls', () => {
   beforeEach(() => {
     mockAccess.mockResolvedValue(FORBIDDEN)

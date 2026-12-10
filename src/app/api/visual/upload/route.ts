@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
 import { requireDashboardClientAccess } from '@/lib/auth/client-access'
+import { requireSession } from '@/lib/auth/require-session'
 
 const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp']
 const ALLOWED_VIDEO_TYPES = ['video/mp4', 'video/quicktime', 'video/webm', 'video/mov']
@@ -30,6 +31,13 @@ async function ensureBucket(bucket: string, isPublic = true) {
 // POST /api/visual/upload
 // Accepts multipart/form-data: file, post_id, client_id
 export async function POST(req: NextRequest) {
+  // Check login before reading the body, so anonymous callers always get 401
+  // (never 400/500 that look like the route is reachable without a session).
+  const session = await requireSession()
+  if (!session.ok) {
+    return NextResponse.json({ success: false, error: session.error }, { status: session.status })
+  }
+
   try {
     const formData = await req.formData()
     const file = formData.get('file') as File | null
