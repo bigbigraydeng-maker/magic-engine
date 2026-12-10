@@ -192,6 +192,8 @@ interface TableState {
   factoryConfig?: Record<string, unknown> | null
   /** Make the `clients` read fail (the price fact check must then fail closed). */
   clientsReadError?: { message: string }
+  /** `clients.publishing_calendar_config` (the blocked-asset list lives here). */
+  calendarConfig?: Record<string, unknown> | null
 }
 
 let updateSpy: ReturnType<typeof vi.fn>
@@ -225,7 +227,14 @@ function stubTables(state: TableState = {}) {
       return chain(
         state.clientsReadError
           ? { data: null, error: state.clientsReadError }
-          : { data: { facebook_page_id: state.facebookPageId ?? PAGE_ID, factory_config: state.factoryConfig ?? null }, error: null },
+          : {
+              data: {
+                facebook_page_id: state.facebookPageId ?? PAGE_ID,
+                factory_config: state.factoryConfig ?? null,
+                publishing_calendar_config: state.calendarConfig ?? null,
+              },
+              error: null,
+            },
         'maybeSingle',
       )
     }
@@ -1498,5 +1507,56 @@ describe('publish bridge — weekly plan gate and the client waiver', () => {
     expect(mockPublish).toHaveBeenCalledTimes(1)
     expect(json.receipt.week_pack_waived.map((entry: { date: string }) => entry.date)).toEqual(DATES)
     expect(json.receipt.week_pack_waived[0]).toEqual(earlier)
+  })
+})
+
+describe('publish bridge — the client blocked-asset list', () => {
+  it('🔴 a Post using a blocked picture is refused, even as a dry run, and names the date', async () => {
+    stubTables({ calendarConfig: { publish_blocked_asset_ids: [ASSETS[1]] } })
+    const response = await POST(request(), params)
+    const json = await response.json()
+    expect(response.status).toBe(409)
+    expect(json.error).toBe('ASSET_BLOCKED')
+    expect(json.blocked).toEqual([{ date: DATES[1], asset_id: ASSETS[1] }])
+    expect(mockPublish).not.toHaveBeenCalled()
+  })
+
+  it('🔴 a list written wrong refuses everything rather than guessing', async () => {
+    stubTables({ calendarConfig: { publish_blocked_asset_ids: 'e0000000' } })
+    const response = await POST(request({ no_publish: false }), params)
+    expect(response.status).toBe(409)
+    expect((await response.json()).error).toBe('BLOCKED_ASSET_LIST_UNREADABLE')
+    expect(mockPublish).not.toHaveBeenCalled()
+  })
+
+  it('a list that does not touch this plan changes nothing', async () => {
+    stubTables({ calendarConfig: { publish_blocked_asset_ids: ['e0000000-0000-0000-0000-000000000099'] } })
+    const response = await POST(request(), params)
+    expect(response.status).toBe(200)
+    expect((await response.json()).status).toBe('DRY_RUN')
+  })
+})
+
+describe('publish bridge — each Post\'s own send time', () => {
+  it('🔴 a malformed time is refused before anything is sent', async () => {
+    const plan = planData()
+    const bundles = plan.bundles as Array<{ post: Record<string, unknown> }>
+    bundles[0].post.publish_time = '25:00'
+    stubTables({ plan })
+    const response = await POST(request({ no_publish: false }), params)
+    const json = await response.json()
+    expect(response.status).toBe(409)
+    expect(json.error).toBe('PUBLISH_TIME_INVALID')
+    expect(json.dates).toEqual([DATES[0]])
+    expect(mockPublish).not.toHaveBeenCalled()
+  })
+
+  it('a valid time passes the dry run', async () => {
+    const plan = planData()
+    const bundles = plan.bundles as Array<{ post: Record<string, unknown> }>
+    bundles[0].post.publish_time = '18:30'
+    stubTables({ plan })
+    const response = await POST(request(), params)
+    expect(response.status).toBe(200)
   })
 })

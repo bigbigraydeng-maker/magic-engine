@@ -43,6 +43,7 @@ import {
   CampaignDailyPublishCommandSchema,
   CampaignDailyPublishMetaSchema,
   DAILY_PLAN_POST_PUBLISHED_EVENT,
+  parsePublishTime,
   partitionByIdempotency,
   publishIdempotencyKey,
   resolvePublishStatus,
@@ -57,6 +58,7 @@ import {
   type PublishCandidate,
 } from '@/lib/campaign/daily-plan-publish-effects'
 import { lookupWeekPackDecision, weekPackSkipReason } from '@/lib/social/weekly-plan/publish-gate'
+import { hitsBlockedAsset, readBlockedAssetIds } from '@/lib/social/publish-blocklist'
 
 const UUID_LIKE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -204,10 +206,16 @@ async function buildCandidates(
   const candidates: PublishCandidate[] = []
   const notReady: string[] = []
   const firstCommentFailures: Array<{ date: string; failed_checks: string[] }> = []
+  const badTimes: string[] = []
 
   for (const entry of selected) {
     const post = bundleByDate.get(entry.date)?.post
     const asset = assetById.get(entry.image_asset_id)
+    // A send time that cannot be read is refused, never guessed (absent = 08:00).
+    if (post && parsePublishTime(post.publish_time) === null) {
+      badTimes.push(entry.date)
+      continue
+    }
     const usable =
       post &&
       asset &&
@@ -259,14 +267,22 @@ async function buildCandidates(
       judgedText: [message, firstComment.text].join('\n\n'),
       imageUrl: asset.storage_url as string,
       imageSource: (asset.source as string | null) ?? null,
+      ...(typeof post.publish_time === 'string' ? { publishTime: post.publish_time } : {}),
+      imageParentAssetId: posterParentIds([asset as GateAssetRow])[0] ?? null,
       ...posterImageFacts(asset as GateAssetRow, parentSources),
     })
   }
 
+  if (badTimes.length > 0) {
+    return conflict('PUBLISH_TIME_INVALID', {
+      dates: badTimes,
+      hint: '这些日期的帖子发布时间写法不对（要 HH:MM，24 小时制，新西兰时间），改好后再审。',
+    })
+  }
   if (firstCommentFailures.length > 0) {
     return conflict('FIRST_COMMENT_CHECK_FAILED', {
       blocked: firstCommentFailures,
-      hint: '整批已暂停（不是只拦列出的日期）：这些日期的帖子正文里含有 CTA 或链接，或首评无法生成；把链接和 CTA 从正文去掉后重新审核。',
+      hint: '这一批都没发（不只是列出的日期；自动发布一次只发一天，就只停那一天）：这些日期的帖子正文里含有 CTA 或链接，或首评无法生成；把链接和 CTA 从正文去掉后重新审核。',
     })
   }
   if (notReady.length > 0) {
@@ -363,6 +379,27 @@ async function findPriceFactBlocks(
   return blocks
 }
 
+/**
+ * The client's blocked-asset list (publish-blocklist.ts) against the pending Posts: the image itself and, for an
+ * AI poster, the photo it was made from. A read error throws (500): a failed read is never "nothing blocked".
+ */
+async function findBlockedAssetPosts(clientId: string, posts: PublishCandidate[]): Promise<PublishRefusal | null> {
+  if (posts.length === 0) return null
+  const { data, error } = await supabaseAdmin
+    .from('clients')
+    .select('publishing_calendar_config')
+    .eq('id', clientId)
+    .maybeSingle()
+  if (error) throw error
+  const list = readBlockedAssetIds((data as { publishing_calendar_config?: unknown } | null)?.publishing_calendar_config)
+  if (!list.readable) return conflict('BLOCKED_ASSET_LIST_UNREADABLE', { hint: '客户设置里的素材黑名单写法不对（要完整素材编号的列表），改好前不发。' })
+  const blocked = posts
+    .map(post => ({ date: post.date, asset_id: hitsBlockedAsset(list.ids, [post.image_asset_id, post.imageParentAssetId]) }))
+    .filter((hit): hit is { date: string; asset_id: string } => hit.asset_id !== null)
+  if (blocked.length === 0) return null
+  return conflict('ASSET_BLOCKED', { blocked, hint: '这些日期用了客户黑名单里的图（或用它做的海报），换图后重新审。' })
+}
+
 export interface RunDailyPlanPublishInput {
   clientId: string
   command: CampaignDailyPublishCommand
@@ -413,32 +450,36 @@ export async function runDailyPlanPublish(input: RunDailyPlanPublishInput): Prom
 
   const { pending, skipped } = partitionByIdempotency(candidates, alreadyPublished)
 
+  // 黑名单素材：客户设置里列出的图（或海报用的原图）一律不发。名单读不懂就整单不发，不猜。
+  const assetBlock = await findBlockedAssetPosts(clientId, pending)
+  if (assetBlock !== null) return refuse(assetBlock)
+
   // 真价只配真画面 —— 东西出去前的最后一道闸，且必须在任何 token 查询 / provider
   // 调用之前。dry run 也要过：审核者得在授权前就看到哪几条被拦了，而不是授权后
   // 才发现发不出去。
   const priceBlocks = findPriceGateBlocks(pending)
   if (priceBlocks.length > 0) return refuse(conflict('PRICE_CLAIM_UNBACKED', {
     blocked: priceBlocks,
-    hint: '整批已暂停（不是只拦列出的日期）：把列出日期的价格去掉或换成客户确认过的图，再重新演练。',
+    hint: '这一批都没发（不只是列出的日期；自动发布一次只发一天，就只停那一天）：把列出日期的价格去掉或换成客户确认过的图，再重新演练。',
   }))
 
   // AI 海报：不管有没有价格都要签过字；海报上的出发日已过也不能发。
   const unsignedBlocks = findUnsignedPosterBlocks(pending)
   if (unsignedBlocks.length > 0) return refuse(conflict('POSTER_NOT_CONFIRMED', {
     blocked: unsignedBlocks,
-    hint: '整批已暂停（不是只拦列出的日期）：去素材库对过原图、给列出日期的海报签字，再重新演练。',
+    hint: '这一批都没发（不只是列出的日期；自动发布一次只发一天，就只停那一天）：去素材库对过原图、给列出日期的海报签字，再重新演练。',
   }))
   const staleBlocks = findStalePosterBlocks(pending, (input.now ?? new Date()).toISOString().slice(0, 10))
   if (staleBlocks.length > 0) return refuse(conflict('POSTER_DEPARTURE_PASSED', {
     blocked: staleBlocks,
-    hint: '整批已暂停（不是只拦列出的日期）：列出日期的海报出发日已过，换回原图或重新出海报。',
+    hint: '这一批都没发（不只是列出的日期；自动发布一次只发一天，就只停那一天）：列出日期的海报出发日已过，换回原图或重新出海报。',
   }))
 
   // 价格数字核对：图过关了还要看数字——价格对不上客户资料的，整批同样暂停。
   const factBlocks = await findPriceFactBlocks(clientId, pending)
   if (factBlocks.length > 0) return refuse(conflict('PRICE_FACT_UNVERIFIED', {
     blocked: factBlocks,
-    hint: '整批已暂停（不是只拦列出的日期）：把列出日期文案里的价格改成客户资料里的数字，或者先去客户设置补全该团的价格资料，再重新演练。',
+    hint: '这一批都没发（不只是列出的日期；自动发布一次只发一天，就只停那一天）：把列出日期文案里的价格改成客户资料里的数字，或者先去客户设置补全该团的价格资料，再重新演练。',
   }))
 
   if (command.no_publish) {

@@ -155,6 +155,8 @@ function isGone(date: string, clock: { date: string; minutes: number }): boolean
 function blockedReasonWords(code: string | null): string {
   if (code === 'ABORTED_BEFORE_SEND') return '发之前一刻检查没通过（授权被停止或这一天被改动），没有发出'
   if (code && code.startsWith('PRICE_')) return '价格检查没通过，这条不会发。请到社媒日常的图文帖子里看这条的价格'
+  if (code === 'PUBLISH_TIME_INVALID') return '这条写的发布时间不对（格式错，或是夏令时开始那天不存在的钟点），这条不会发。改成别的时间后重新审'
+  if (code === 'ASSET_BLOCKED') return '这条用了客户黑名单里的图（或用它做的海报），这条不会发。换图后重新审'
   return '被发布前检查拦住了，这条不会发。请到社媒日常的图文帖子里看这条的检查结果'
 }
 

@@ -7,11 +7,26 @@ import { supabaseAdmin } from '@/lib/supabase'
 import { isGlobalAdminEmail } from '@/lib/auth/whitelist'
 import { sendInngestEvent } from '@/lib/workflows/inngest-event'
 import { runDailyPlanPublish } from './daily-plan-publish-runner'
-import { getActiveAuthorization } from './daily-plan-auto-publish-store'
+import {
+  activateAuthorization,
+  findRecalledDates,
+  getActiveAuthorization,
+  listPlanAuthorizations,
+  insertAuthorization,
+  revokeAuthorization,
+} from './daily-plan-auto-publish-store'
 import { claimAttempt, finishAttempt, listAttempts, listLiveAuthorizations } from './daily-plan-auto-publish-worker-store'
 import { readAutoPublishSwitches } from './daily-plan-auto-publish-decide'
 import type { AutoPublishWorkerDeps, PlanState, ScopeState } from './daily-plan-auto-publish-worker'
 import { lookupWeekPackApproval } from '@/lib/social/weekly-plan/publish-gate'
+import { CAMPAIGN_DAILY_PLAN_KIND } from './daily-plan'
+import { writePublishQueueReceipt } from './daily-plan-publish-queue'
+import {
+  IMAGE_POST_AUTO_AUTHORIZE_KILL_ENV,
+  isImagePostAutoAuthorizeKilled,
+  readImagePostAutoAuthorize,
+} from './daily-plan-auto-authorize-rules'
+import type { ImagePostAutoAuthorizeDeps, PlanRowLike, StandingClient } from './daily-plan-auto-authorize'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -51,6 +66,21 @@ function postIdsOf(list: unknown): Record<string, string> {
   return out
 }
 
+/**
+ * Each dated Post's own send time, wherever one is written; absent = the 08:00 default. A malformed value is kept
+ * as written (the sweep refuses that date rather than guessing 08:00).
+ */
+function publishTimesOf(bundles: unknown): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (!Array.isArray(bundles)) return out
+  for (const bundle of bundles) {
+    if (!isRecord(bundle) || typeof bundle.date !== 'string' || !isRecord(bundle.post)) continue
+    const time = bundle.post.publish_time
+    if (time !== undefined && time !== null) out[bundle.date] = typeof time === 'string' ? time : JSON.stringify(time)
+  }
+  return out
+}
+
 function datesOf(list: unknown): string[] {
   if (!Array.isArray(list)) return []
   return list
@@ -86,6 +116,91 @@ export async function loadPlanState(planId: string, clientId: string): Promise<P
     receiptRecalledAt: latestRecalledAt(publishMeta.recalled),
     receiptUnknownFailedDates: unknownFailedDates(publishMeta.failed),
     publishedPostIds: postIdsOf(publishMeta.published),
+    publishTimes: publishTimesOf(planData.bundles),
+  }
+}
+
+/**
+ * Is the client's standing authorisation for image posts on right now (switch on with a basis, kill switch off)?
+ * A failed read is "off": the publisher must never act on a switch it could not see.
+ */
+export async function readStandingAuthorization(clientId: string, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  if (isImagePostAutoAuthorizeKilled(env[IMAGE_POST_AUTO_AUTHORIZE_KILL_ENV])) return false
+  const { data, error } = await supabaseAdmin.from('clients').select('publishing_calendar_config').eq('id', clientId).maybeSingle()
+  if (error) return false
+  return readImagePostAutoAuthorize((data as { publishing_calendar_config?: unknown } | null)?.publishing_calendar_config).enabled
+}
+
+/** How far back the standing authorisation looks for plans (a plan older than this has nothing left to send). */
+const PLAN_LOOKBACK_DAYS = 60
+
+/** Clients that carry an image-post standing authorisation section (whether on is decided from the config). */
+async function listStandingClients(): Promise<StandingClient[]> {
+  const { data, error } = await supabaseAdmin
+    .from('clients')
+    .select('id, publishing_calendar_config, client_status, facebook_page_id')
+    .not('publishing_calendar_config->image_post_auto_authorize', 'is', null)
+  if (error) throw error
+  return ((data ?? []) as Array<Record<string, unknown>>).map(row => ({
+    id: String(row.id),
+    calendarConfig: row.publishing_calendar_config,
+    clientStatus: typeof row.client_status === 'string' ? row.client_status : null,
+    facebookPageId: typeof row.facebook_page_id === 'string' ? row.facebook_page_id : null,
+  }))
+}
+
+/** The newest daily plan of each of the client's campaigns (only the newest is ever publishable). */
+async function listNewestPlans(clientId: string, now: Date): Promise<PlanRowLike[]> {
+  const since = new Date(now.getTime() - PLAN_LOOKBACK_DAYS * 86_400_000).toISOString()
+  const { data, error } = await supabaseAdmin
+    .from('social_plans')
+    .select('id, campaign_id, plan_data, created_at')
+    .eq('client_id', clientId)
+    .contains('plan_data', { plan_kind: CAMPAIGN_DAILY_PLAN_KIND })
+    .gte('created_at', since)
+    .order('created_at', { ascending: false })
+    .limit(500)
+  if (error) throw error
+  const seen = new Set<string>()
+  const newest: PlanRowLike[] = []
+  for (const row of (data ?? []) as PlanRowLike[]) {
+    if (typeof row.campaign_id !== 'string' || seen.has(row.campaign_id)) continue
+    seen.add(row.campaign_id)
+    newest.push(row)
+  }
+  const active = await activeCampaignIds(clientId, [...seen])
+  return newest.filter(row => active.has(row.campaign_id as string))
+}
+
+/** Which of these campaigns are active (a paused or ended campaign is never granted, nor listed as stuck). */
+async function activeCampaignIds(clientId: string, campaignIds: string[]): Promise<Set<string>> {
+  if (campaignIds.length === 0) return new Set()
+  const { data, error } = await supabaseAdmin
+    .from('campaign_briefs')
+    .select('id')
+    .eq('client_id', clientId)
+    .eq('status', 'active')
+    .in('id', campaignIds)
+  if (error) throw error
+  return new Set(((data ?? []) as Array<{ id: unknown }>).map(row => String(row.id)))
+}
+
+/** Real dependencies for one standing-authorisation pass. */
+export function buildAutoAuthorizeDeps(now: Date, env: NodeJS.ProcessEnv = process.env): ImagePostAutoAuthorizeDeps {
+  return {
+    now,
+    killed: isImagePostAutoAuthorizeKilled(env[IMAGE_POST_AUTO_AUTHORIZE_KILL_ENV]),
+    listClients: listStandingClients,
+    listNewestPlans: clientId => listNewestPlans(clientId, now),
+    grantHistory: listPlanAuthorizations,
+    tombstonedDates: findRecalledDates,
+    writeQueue: input => writePublishQueueReceipt(input),
+    insertGrant: insertAuthorization,
+    activateGrant: activateAuthorization,
+    revokeGrant: revokeAuthorization,
+    emit: async event => {
+      await sendInngestEvent(event)
+    },
   }
 }
 
@@ -113,6 +228,7 @@ export function buildProductionDeps(now: Date, env: NodeJS.ProcessEnv = process.
     }),
     listLiveAuthorizations,
     isGlobalAdmin: email => isGlobalAdminEmail(email),
+    readStandingAuthorization: clientId => readStandingAuthorization(clientId, env),
     getActiveAuthorization,
     loadPlanState,
     loadScope,
