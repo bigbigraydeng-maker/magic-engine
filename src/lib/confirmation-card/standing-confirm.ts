@@ -14,13 +14,14 @@ import type { KernelDeps } from '@/lib/kernel/deps'
 import { KernelError } from '@/lib/kernel/errors'
 import { approveRun } from '@/lib/kernel/human-approval'
 import { CONFIRMATION_ACTION_KEY } from '@/lib/kernel/registry-confirmation'
+import { PAUSED_DRAFT_SUBJECT_PREFIX } from '@/lib/ads-strategy/paused-draft-facts'
 import { presentSettled } from './decide'
 import { ConfirmationCardError } from './errors'
 import { confirmBlockReason } from './facts'
 import { isExpired, readStoredCard, type ConfirmationCardView } from './view'
 
 /** Subject prefixes that may be confirmed by a standing rule. Paused-draft builds only. */
-export const STANDING_CONFIRM_SUBJECTS: readonly string[] = ['meta-paused-draft:']
+export const STANDING_CONFIRM_SUBJECTS: readonly string[] = [PAUSED_DRAFT_SUBJECT_PREFIX]
 
 /** Shown as who confirmed. Not an email, so no person is credited with a click. */
 export const STANDING_CONFIRMER = '客户框常设授权'

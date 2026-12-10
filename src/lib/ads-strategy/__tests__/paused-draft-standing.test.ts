@@ -223,6 +223,29 @@ describe('② going live, budget and other cards still need a person', () => {
     },
   )
 
+  it('refuses any run that is not a confirmation card, such as a budget raise', async () => {
+    const f = fixture('auto_approve')
+    const deps = {
+      ...f.kernel,
+      requireRun: async () => ({
+        id: 'run-x',
+        client_id: CLIENT_A,
+        action_key: 'ads.adset_budget_increase',
+        status: 'pending_approval',
+        input: { subject_key: 'meta-paused-draft:abc' },
+        authorization_decision_id: 'd-1',
+      }),
+    } as unknown as typeof f.kernel
+    await expect(confirmByStandingRule(deps, {
+      clientId: CLIENT_A,
+      runId: 'run-x',
+      expectedDecisionId: 'd-1',
+      fingerprint: 'x',
+      ruleNote: 'test',
+    })).rejects.toThrow(/找不到这张确认卡/)
+    expect(f.tables.authorization_decisions).toHaveLength(0)
+  })
+
   it('the standing confirm is wired only into the paused-draft build, nowhere near go-live or budget', () => {
     const goLive = ['src/lib/ads-go-live/decide.ts', 'src/lib/ads-budget-card/flow.ts', 'src/lib/confirmation-card/decide.ts']
     for (const file of goLive) expect(readFileSync(file, 'utf8')).not.toContain('confirmByStandingRule')

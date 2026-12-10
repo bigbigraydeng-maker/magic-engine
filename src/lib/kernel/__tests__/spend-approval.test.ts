@@ -279,6 +279,9 @@ describe('🔴 批准人来源：approveRun / approveAndRun 的生产调用点�
     'src/lib/kernel/runner.ts': /approveRun\(deps, runId, approvedByUser, options\)/,
     // 12-06 撤回自动处理：email 只来自登录会话（emailOf(access)），批准前还要 isSpendApproverEmail。
     'src/lib/action-submission/undo-auto-action.ts': /approveAndRun\(kernel, pending\.id, email, \{ expectedDecisionId: args\.expectedDecisionId \}\)/,
+    // 12-10 建暂停草稿免点（PM「今后把需要我点的这个环节删除掉」）：批准人是代码里的常量 STANDING_CONFIRMER，
+    // 不来自请求；只批 governance.p0_confirmation 卡，且主题必须以 meta-paused-draft: 开头（不花钱，开投另要人）。
+    'src/lib/confirmation-card/standing-confirm.ts': /approveRun\(deps, run\.id, STANDING_CONFIRMER, \{/,
   }
 
   it('仓库里调 approveRun / approveAndRun 的生产文件恰好是登记过的这几个，且实参形状没变', async () => {
