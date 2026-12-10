@@ -7,6 +7,7 @@ import { buildGateMarker } from '../src/gate-marker.mjs'
 import {
   claudeSignoffRequestBody,
   decideClaudeSignoffRequest,
+  decideRayAutoMergedNotice,
   decideRayMergeNotice,
   findGateComment,
   rayHoldEvidence,
@@ -37,7 +38,8 @@ describe('A-level Claude sign-off request', () => {
     const posted = decideClaudeSignoffRequest({ draft: false, risk: 'A', sha: SHA, bodies: [] })
     expect(posted.action).toBe('post')
     expect(decideClaudeSignoffRequest({ draft: true, risk: 'A', sha: SHA, bodies: [] }).action).toBe('skip')
-    expect(decideClaudeSignoffRequest({ draft: false, risk: 'B', sha: SHA, bodies: [] }).action).toBe('skip')
+    expect(decideClaudeSignoffRequest({ draft: false, risk: 'B', sha: SHA, bodies: [] }).action).toBe('post')
+    expect(decideClaudeSignoffRequest({ draft: false, risk: 'C', sha: SHA, bodies: [] }).action).toBe('post')
     expect(
       decideClaudeSignoffRequest({ draft: false, risk: 'A', sha: SHA, bodies: [claudeSignoffRequestBody(SHA)] }).action,
     ).toBe('skip')
@@ -101,5 +103,50 @@ describe('Ray hand-merge notice', () => {
     ).toBe('skip')
     expect(decideRayMergeNotice({ draft: false, sha: SHA, evidence: null, bodies: [] }).action).toBe('skip')
     expect(decideRayMergeNotice({ draft: true, sha: SHA, evidence: 'x', bodies: [] }).action).toBe('skip')
+  })
+})
+
+describe('Ray is told after an automatic merge', () => {
+  it('mentions him once, and skips a merge he did himself', () => {
+    const notice = decideRayAutoMergedNotice({
+      merged: true,
+      mergedBy: 'github-actions[bot]',
+      labels: [],
+      sha: SHA,
+      bodies: [],
+      number: 20,
+      url: 'https://github.com/bigbigraydeng-maker/magic-engine/pull/20',
+      title: '加一列',
+    })
+    expect(notice.action).toBe('post')
+    expect(notice.body).toContain('已经自动合上')
+    expect(notice.body).toContain(`me-ray-auto-merged:${SHA}`)
+    expect(
+      decideRayAutoMergedNotice({
+        merged: true,
+        mergedBy: 'bigbigraydeng-maker',
+        labels: [],
+        sha: SHA,
+        bodies: [],
+      }).action,
+    ).toBe('skip')
+    expect(
+      decideRayAutoMergedNotice({
+        merged: true,
+        mergedBy: 'github-actions[bot]',
+        labels: ['needs-ray-merge'],
+        sha: SHA,
+        bodies: [],
+      }).action,
+    ).toBe('skip')
+  })
+
+  it('the after-merge workflow only comments', () => {
+    const text = readFileSync(join(process.cwd(), '.github/workflows/notify-ray-auto-merged.yml'), 'utf8')
+    expect(text).toContain('github.event.pull_request.merged == true')
+    expect(text).toContain('REVIEW_REQUEST_TOKEN: ${{ secrets.OPS_REVIEW_PAT }}')
+    expect(text).toContain('contents: read')
+    expect(text).not.toContain('contents: write')
+    expect(text).not.toContain('gh pr merge')
   })
 })

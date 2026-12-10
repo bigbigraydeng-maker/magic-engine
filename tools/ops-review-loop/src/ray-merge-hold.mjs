@@ -1,17 +1,21 @@
 /**
  * Whether Ray still merges this pull request by hand.
  *
- * Ray 2026-12-10: only three kinds stay with him. The decision reads the
- * changed lines (or the file when GitHub sent no diff), not the path name.
+ * Ray 2026-12-10, later the same day: he merges only what cannot be undone,
+ * plus ad mutations, Meta credentials, and new spend / publish / email
+ * behaviour. The decision reads the changed lines (or the file when GitHub
+ * sent no diff), not the path name.
  *
- *   - a statement that deletes table data (including a rollback script)
- *   - a change to a Meta credential (a real env file or an assignment)
- *   - a call or body that sets an ad budget or bid
+ *   - SQL that drops a table or column, renames, changes a type, or deletes rows
+ *   - a Meta credential assignment, or a real env file that cannot be read
+ *   - a call that creates or changes an ad campaign, its budget, or its bid
+ *   - a call that charges, publishes outward, or sends mail
  *
  * Adding a table or column, dropping and recreating a constraint, a
- * confirmation card, a documentation mention, an example env file, and a
- * filename that merely contains "migration" do not hold. SQL or a real env
- * file that cannot be read fails closed and says so.
+ * confirmation card, a documentation mention, an example env file, a test
+ * that only imports an ad module, and a filename that merely contains
+ * "migration" do not hold. SQL or a real env file that cannot be read fails
+ * closed and says so.
  */
 
 import { isFileReadFailure } from './ray-file-read.mjs'
@@ -41,6 +45,52 @@ const DELETE_SQL = [
   { re: new RegExp(`\\b${joined(['TRUN', 'CATE'], '')}\\b`, 'i'), label: joined(['TRUN', 'CATE'], '') },
   { re: spaced(['DELETE', 'FROM']), label: joined(['DELETE', 'FROM'], ' ') },
 ]
+
+const SCHEMA_SQL = [
+  { re: spaced(['RENAME', 'COLUMN']), label: joined(['RENAME', 'COLUMN'], ' ') },
+  { re: spaced(['RENAME', 'TABLE']), label: joined(['RENAME', 'TABLE'], ' ') },
+  { re: spaced(['RENAME', 'TO']), label: joined(['RENAME', 'TO'], ' ') },
+  { re: spaced(['SET', 'DATA', 'TYPE']), label: joined(['SET', 'DATA', 'TYPE'], ' ') },
+  {
+    re: new RegExp(`\\b${joined(['ALT', 'ER'], '')}\\s+${joined(['COL', 'UMN'], '')}\\b[\\s\\S]{0,120}\\bTYPE\\b`, 'i'),
+    label: joined(['ALTER', 'COLUMN', 'TYPE'], ' '),
+  },
+]
+
+const AD_CALLS = [
+  ['setCampaign', 'DailyBudget'],
+  ['setAdSet', 'DailyBudget'],
+  ['setCampaign', 'Budget'],
+  ['setCampaign', 'Status'],
+  ['setAdSet', 'Status'],
+  ['pause', 'Ad'],
+  ['activate', 'Ad'],
+  ['publish', 'DraftPaused'],
+  ['createAd', 'FromPost'],
+].map(callNamed)
+
+const OUTBOUND_CALLS = [
+  ['chargeFor', 'Generation'],
+  ['publishTo', 'Facebook'],
+  ['publishTo', 'Gbp'],
+  ['publishTo', 'TikTok'],
+  ['publishTo', 'Xiaohongshu'],
+  ['publish', 'StagedVideo'],
+  ['publishBlog', 'ToGitHub'],
+  ['publishShopify', 'Article'],
+  ['publishShopify', 'Page'],
+  ['publishWordpress', 'Post'],
+  ['publishWordpress', 'Page'],
+  ['publishPage', 'PhotoPost'],
+  ['publishPage', 'PhotoStory'],
+  ['publishPage', 'VideoStory'],
+  ['publish', 'IgContainer'],
+  ['send', 'MailNew'],
+  ['send', 'MailReply'],
+  ['sendEmail', 'ReplyDigest'],
+  ['sendApproved', 'Outcome'],
+  ['sendChina', 'VerificationCode'],
+].map(callNamed)
 
 const BUDGET_WRITES = [
   callNamed(['setCampaign', 'DailyBudget']),
@@ -194,10 +244,18 @@ function contentHits(path, text) {
       const found = lineOf(sqlText, rule.re)
       if (found) hits.push(`${path}:${found.line}（会删数据库数据：${rule.label}）`)
     }
+    for (const rule of SCHEMA_SQL) {
+      const found = lineOf(sqlText, rule.re)
+      if (found) hits.push(`${path}:${found.line}（撤不回的数据库结构改动：${rule.label}）`)
+    }
   }
-  for (const rule of BUDGET_WRITES) {
+  for (const rule of [...BUDGET_WRITES, ...AD_CALLS]) {
     const found = lineOf(text, rule.re)
-    if (found) hits.push(`${path}:${found.line}（动广告预算或出价：${rule.label}）`)
+    if (found) hits.push(`${path}:${found.line}（会新建或改动广告系列、预算或出价：${rule.label}）`)
+  }
+  for (const rule of OUTBOUND_CALLS) {
+    const found = lineOf(text, rule.re)
+    if (found) hits.push(`${path}:${found.line}（花钱、对外发布或发邮件：${rule.label}）`)
   }
   if (isSecretEnvPath(path) || !isExampleEnv(path)) {
     const found = lineOf(text, META_SECRET_LINE)

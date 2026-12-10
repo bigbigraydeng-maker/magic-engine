@@ -20,7 +20,7 @@ describe('Ray merges only three kinds, judged from the change', () => {
       },
     ])
     expect(budget.hold).toBe(true)
-    expect(budget.reason).toContain('动广告预算或出价')
+    expect(budget.reason).toContain('会新建或改动广告系列、预算或出价')
 
     const bid = assessRayMergeHold([
       {
@@ -29,7 +29,7 @@ describe('Ray merges only three kinds, judged from the change', () => {
       },
     ])
     expect(bid.hold).toBe(true)
-    expect(bid.reason).toContain('动广告预算或出价')
+    expect(bid.reason).toContain('会新建或改动广告系列、预算或出价')
 
     const credential = assessRayMergeHold([
       { filename: '.env', patch: '+META_ACCESS_TOKEN=replace-me\n' },
@@ -56,6 +56,31 @@ describe('Ray merges only three kinds, judged from the change', () => {
     ])
     expect(rollback.hold).toBe(true)
     expect(rollback.reason).toContain('会删数据库数据')
+  })
+
+  it('holds a rename, a type change, an ad status write, and an outbound send', () => {
+    const rename = assessRayMergeHold([sql('ALTER TABLE memory RENAME COLUMN note TO body;')])
+    expect(rename.hold).toBe(true)
+    expect(rename.reason).toContain('撤不回的数据库结构改动')
+
+    const typed = assessRayMergeHold([sql('ALTER TABLE memory ALTER COLUMN note TYPE text;')])
+    expect(typed.hold).toBe(true)
+
+    const status = assessRayMergeHold([
+      { filename: 'src/lib/meta/campaign-writes.ts', patch: '+await setCampaignStatus(id, token, "PAUSED")\n' },
+    ])
+    expect(status.hold).toBe(true)
+
+    const mail = assessRayMergeHold([
+      { filename: 'src/lib/microsoft/mail-send.ts', patch: '+await sendMailReply(input)\n' },
+    ])
+    expect(mail.hold).toBe(true)
+    expect(mail.reason).toContain('花钱、对外发布或发邮件')
+
+    const outbound = assessRayMergeHold([
+      { filename: 'src/lib/conversions/payment-match-run.ts', patch: '+await sendApprovedOutcome(id, deps)\n' },
+    ])
+    expect(outbound.hold).toBe(true)
   })
 
   it('does not hold an added table or column, a rebuilt constraint, or ON DELETE', () => {
@@ -109,6 +134,14 @@ describe('Ray merges only three kinds, judged from the change', () => {
       },
     ])
     expect(prose.hold).toBe(false)
+
+    const testImport = assessRayMergeHold([
+      {
+        filename: 'tools/ops-review-loop/tests/a-level-auto-merge.test.ts',
+        patch: "+import { setCampaignDailyBudget } from '@/lib/meta/campaign-writes'\n",
+      },
+    ])
+    expect(testImport.hold).toBe(false)
   })
 
   it('fails closed when SQL or a real env file cannot be read, and says so', () => {

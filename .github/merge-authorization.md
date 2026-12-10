@@ -3,15 +3,13 @@
 PM 2026-09-25 拍板（台账卡 `docs/ledger/2026-09-25-merge-gate-machine-not-human.md`、
 `docs/ledger/2026-09-25-merge-two-tiers-auto-vs-signed.md`）：
 
-> 合并不做"每次 GitHub 点头"的人工闸；分两档。只有三类留给 Ray 亲手合：
-> 动广告预算和出价、动 Meta 凭证、会删数据库数据。子牙 / 魏征 / 狄仁杰只
+> 合并不做"每次 GitHub 点头"的人工闸。能撤回的，审查签过且检查全绿就自动合。
+> 撤不回的、改广告的、花钱或对外发出去的，留给 Ray 亲手合。子牙 / 魏征 / 狄仁杰只
 > 抽查 B 级，缺了不挡合并。
 
-**2026-12-10 Ray 拍板，以这条为准。** 2026-10-26 的「只有 P0 审」仍然有效：B/C 不等人签字。亲手合的范围从「碰库表 / 碰广告路径」收成下面三类，并且看内容，不看文件名。
+**2026-12-10 Ray 当晚改口，以这条为准。** 能撤回的代码和文档，包括 A 级，以及加表、加字段，都要审查机器人签过当前提交且检查全绿，然后自动合，合完在 PR 上 @ `bigbigraydeng-maker` 一句。必须亲手合的看 SQL 和代码内容，不看文件名。
 
-> B/C 级**检查全绿就自动合，不再等任何人签字**。要人看一眼的，在 PR 上打 `p0`
-> 标签 —— 带 `p0` 的要 Claude Code 签过**当前这次提交**才打开自动合并，推新提交
-> 就掉签。A 级只要 Claude Code 一签。Codex 审查流程已停用，不挡 B/C，也不挡 A。
+> 能撤回的 **A / B / C 都要 Claude Code 签过当前这次提交**，必过检查全绿、审查对话都解决，才打开自动合并。推新提交就掉签。Codex 审查流程已停用，不挡。`p0` 标签不再单独改这条规则。
 >
 > **为什么改**：Codex 的三个审查工作流 2026-10-15 被 Ray 停用（`disabled_manually`），
 > 那一签永远不会到。于是 2026-10-25 定的规则让仓库里**每一条** B/C 和 A 级 PR
@@ -60,8 +58,8 @@ head、且没有未解决的 P0/P1 时变绿；没签过就保持红。Codex 的
 
 | 级别 | `Risk gate` 结果 | 合并方式 |
 |---|---|---|
-| **B / C** | 级别仍按改动文件算出，写在摘要里。检查全绿就打开自动合并，**不等人签字**。Codex 审查流程已停用，不挡这一格。打了 `p0` 的要 Claude Code 签过当前 head，且没有未解决的 P0/P1。抽查缺席不改变这一格。P2 不挡 | 执行前当前 head 仍是这次判过的提交，才执行 `gh pr merge --auto --merge --match-head-commit`。GitHub 仍要等所有必过检查全绿、review 线程全部解决才真正合并。新推送关掉已打开的自动合并，过期重判也不能重新打开。叠放的拉取请求开不了自动合并，例外见下文 |
-| **A** | Claude Code（`claude-code`）签过**当前 head**且没有未解决的 P0/P1，必过检查（不含本闸自己）已经全绿，审查对话全部解决，才绿并打开自动合并。不要 Codex。Claude 只认当前 head：可信 `me-review-signoff`（角色 `claude-code`、结论 `pass`、head 等于这次提交）、或该登录名对这次提交的 APPROVED 审查、或该登录名单独一行写了 `SIGNED-OFF:` 加这次完整提交号（否定句、引用和代码块里的同样字样不算）。新推送让这一签作废。每次新提交由 `.github/workflows/auto-request-claude-signoff.yml` 贴一条带完整提交号的 `@claude` 请求。下面三类内容**红**，并打上 `needs-ray-merge`，评论里写明文件和行：会删数据库数据（`DROP TABLE`、`DROP COLUMN`、`TRUNCATE`、`DELETE FROM`；回滚脚本里的删字段也算）、改动行里真的在写广告日预算 / 总预算 / 出价、改动行里真的在写 Meta 凭证。看 SQL 和代码，不看文件名。新增表、新增字段、`DROP CONSTRAINT` 后再重建、只改确认卡文案、文档里提到令牌，都不算。`.env.example`、文件名带 migration 的文档、只读 SQL 不算。SQL 或真实 env 文件读不到，判断不了，留给 Ray | 不碰这三类时，执行与 B/C 相同的 `gh pr merge --auto --merge --match-head-commit`。碰了就永不打开。agent 不得 `--admin`。判断在 `tools/ops-review-loop/src/ray-merge-hold.mjs`：优先看这次 diff 的增删行；没有 diff 才看整篇。普通源文件读失败不因此留给 Ray。这三类一出现，`.github/workflows/notify-ray-merge.yml` 在 PR 上 @ `bigbigraydeng-maker` 一次（同一个提交号不重复） |
+| **能撤回的 A / B / C** | 都要 Claude Code（`claude-code`）签过**当前 head**且没有未解决的 P0/P1，必过检查（不含本闸自己）已经全绿，审查对话全部解决，才打开自动合并。不要 Codex。签字只认当前 head：可信 `me-review-signoff`、或该登录名的 APPROVED、或单独一行 `SIGNED-OFF:` 加完整提交号。新推送掉签。每次新提交由 `auto-request-claude-signoff.yml` 贴审查请求。加表、加字段算能撤回。抽查缺席不挡 | 执行前当前 head 仍是这次判过的提交，才执行 `gh pr merge --auto --merge --match-head-commit`。合上之后 `notify-ray-auto-merged.yml` 在 PR 上 @ `bigbigraydeng-maker` 一句。叠放的拉取请求开不了自动合并，例外见下文 |
+| **必须 Ray 亲手合** | 看 SQL 和代码，不看文件名。打 `needs-ray-merge`，评论里写明文件和行：删表、删字段、改名、改类型、删数据（回滚脚本里也算）；Meta 密钥；会新建或改动广告系列、预算、出价的调用（只引用广告模块的测试文件不算）；花钱、对外发布、发邮件的调用。`DROP CONSTRAINT` 后再重建、只改确认卡文案、文档里提到令牌、`.env.example`、文件名带 migration 的文档、只读 SQL，都不算。SQL 或真实 env 文件读不到，判断不了，留给 Ray | 永不打开自动合并。agent 不得 `--admin`。判断在 `ray-merge-hold.mjs`。一出现，`notify-ray-merge.yml` 在 PR 上 @ 一次（同一个提交号不重复） |
 
 另有三种一律红且关闭 auto-merge：草稿 PR、fork 来的 PR、判级过程任何一步读不到。
 
@@ -85,11 +83,14 @@ claude-code=claude[bot]
 
 `claude[bot]` 是仓库里已经出现过的 Claude 登录名。如果实际发签字的账号不是这个，换成那个真实登录名。`codex-astra=` 可以留着，合并闸不再读它：Codex 审查流程已停用，设不设都不挡、也不放行。不要写成旧的逗号名单（没有等号的登录名一律不认）。不要把 `claude-code` 写成 `bigbigraydeng-maker`：那个账号通常就是 PR 作者，作者给自己签会被丢掉。`github-actions[bot]` 写了也不信。
 
-设了变量也不会自己变绿：Claude 靠上面那三种、只绑当前 head 的签字；base 不必相同。自动写入签字标记这条路仍未建成，有人手写或审查里写明也算。普通 A 级由闸门自动合。会删数据库数据、动广告预算或出价、动 Meta 凭证的，留给 Ray 亲手合。这道闸自己还没合进主干之前，线上仍是旧尺子。agent 不得对留给 Ray 的 PR 执行 `--admin`。
+设了变量也不会自己变绿：Claude 靠上面那三种、只绑当前 head 的签字；base 不必相同。自动写入签字标记这条路仍未建成，有人手写或审查里写明也算。能撤回的由闸门自动合，合完告知 Ray。撤不回的数据库改动、Meta 密钥、广告系列或预算出价、花钱或对外发布或发邮件的，留给 Ray 亲手合。这道闸自己还没合进主干之前，线上仍是旧尺子。agent 不得对留给 Ray 的 PR 执行 `--admin`。
+
+广告预算每天上下 20% 以内可由 AI 自己改。这只写在这里，是下一步，这次不改广告代码。
+
+上线：这个仓库做不到「部署后健康检查失败就自动回退上一版」。生产网站在另一个 Render 蓝图里的 `crazycontent` 服务上，本仓库的 `render.yaml` 只有定时任务，没有那个网站，也没有回退流程。所以这次不改成合完自动上线并失败回退。合进主干后仍由那个现有服务自己构建；构建失败不会自动退回上一版，要人处理。
 
 B 级可选抽查（子牙 / 魏征 / 狄仁杰，大约五分之一，按 PR 号和提交固定）只出现在摘要里。
-他们的标记可以记，缺了不挡 B 级或 C 级。Codex 没审也不挡。挡自动合并的，是打了 `p0`
-却还没由 Claude Code 签当前 head，或留下没解决的 P0/P1。若要让抽查记录被认成可信留言，可在同一
+他们的标记可以记，缺了不挡。Codex 没审也不挡。挡自动合并的，是还没由 Claude Code 签当前 head，或留下没解决的 P0/P1，或改动撤不回。若要让抽查记录被认成可信留言，可在同一
 变量末尾另加 `ziya=登录名,weizheng=登录名,direnjie=登录名`，这三项不是必填。
 
 Codex 实际怎么留言（2026-10-24 对 #3086、#3091、#3080 看过）：干净审查不产生
