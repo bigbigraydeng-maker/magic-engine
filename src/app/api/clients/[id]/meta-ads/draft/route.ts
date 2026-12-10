@@ -1,11 +1,13 @@
 /**
  * POST /api/clients/[id]/meta-ads/draft
  *
- * Asks for the paused-draft card. Does not build the ad.
- * A person confirms that card before anything is created on Meta.
+ * Asks for the paused-draft card. When the client's frame lets AI act inside it,
+ * the card is confirmed under that standing rule and the PAUSED draft is built
+ * at once (PM 2026-12-10); otherwise a person confirms it first. Never goes live.
  * Several ad sets are refused here: the existing card cannot build them.
  *
  * 202 { wroteMeta: false, status: 'awaiting_confirmation', card }
+ * 201 { wroteMeta: true, status: 'built_paused', statusLine, card }  （客户框常设授权）
  * 424 客户没配广告账户 / 主页 / 拿不到 Meta 授权
  */
 
@@ -22,7 +24,8 @@ import { askerFromAccess } from '@/lib/ads-strategy/card-asker'
 import { askDirectPausedDraft } from '@/lib/ads-strategy/direct-draft-card'
 import { loadPausedDraftContext } from '@/lib/ads-strategy/paused-draft-context'
 import { refreshAccountSnapshotIfStale } from '@/lib/ads-strategy/snapshot-refresh'
-import { issuePausedDraftCard } from '@/lib/ads-strategy/paused-draft-submit'
+import { issuePausedDraftCardOrBuild } from '@/lib/ads-strategy/paused-draft-submit'
+import { draftBuildDeps } from '../paused-draft-card/access'
 
 export const maxDuration = 120
 
@@ -91,13 +94,18 @@ export async function POST(
       issue: async () => {
         await refreshAccountSnapshotIfStale(clientId, adAccountId)
         const context = await loadPausedDraftContext(supabaseAdmin, clientId, adAccountId)
-        return issuePausedDraftCard({
+        return issuePausedDraftCardOrBuild({
           kernel: createKernel(supabaseAdmin),
           clientId,
           clicker: askerFromAccess(access, clientId, req.headers.get('x-me-actor') === 'agent'),
           draft,
           accountLabel: context.accountLabel,
           review: context.review,
+          resolveDeps: () => draftBuildDeps(clientId, {
+            adAccountId,
+            country: (client as { country?: string | null }).country ?? null,
+            industry: (client as { industry?: string | null }).industry ?? null,
+          }),
         })
       },
     })

@@ -1,15 +1,17 @@
 /**
- * Ask for the paused-draft confirmation card. Does not write Meta.
+ * Ask for the paused-draft confirmation card.
+ * When the client's frame lets AI act inside it, the card is confirmed under that
+ * standing rule and the PAUSED draft is built at once (PM 2026-12-10). Never goes live.
  */
 
 import { NextResponse } from 'next/server'
 import { publicError } from '@/lib/confirmation-card/http'
-import { issuePausedDraftCard } from '@/lib/ads-strategy/paused-draft-submit'
+import { issuePausedDraftCardOrBuild } from '@/lib/ads-strategy/paused-draft-submit'
 import type { AdDraft } from '@/lib/ads-strategy/ad-draft'
 import { draftStampedWithIdentity } from '@/lib/ads-strategy/partner-page'
 import { readExistingAdSetSpend } from '@/lib/meta/existing-adset-spend'
 import { getMetaTokenForClient } from '@/lib/meta/token-manager'
-import { cardContext, clientAds, kernel, pausedDraftGate } from './access'
+import { cardContext, clientAds, draftBuildDeps, kernel, pausedDraftGate } from './access'
 
 export async function POST(
   req: Request,
@@ -39,7 +41,7 @@ export async function POST(
     const context = await cardContext(id, ads.adAccountId)
     const readSpend = await spendReader(id, ads.adAccountId, draft)
     if (!readSpend.ok) return readSpend.response
-    const card = await issuePausedDraftCard({
+    const asked = await issuePausedDraftCardOrBuild({
       kernel: kernel(),
       clientId: id,
       clicker: gate.clicker,
@@ -47,8 +49,10 @@ export async function POST(
       accountLabel: context.accountLabel,
       review: context.review,
       readSpend: readSpend.read,
+      resolveDeps: () => draftBuildDeps(id, ads),
     })
-    return NextResponse.json(card)
+    if (!asked.built) return NextResponse.json({ ...asked.card, waitingReason: asked.waitingReason })
+    return NextResponse.json({ ...asked.card, statusLine: asked.built.resultLine, queued: asked.built.queued })
   } catch (error) {
     const mapped = publicError(error)
     if (mapped.status === 500) console.error('[paused-draft-card] issue failed')
