@@ -43,10 +43,15 @@ export function grantFingerprint(ctx: PromoteContext): string {
   return computeFingerprint({ videoId: ctx.videoId, description: ctx.view.description, firstComment: ctx.firstComment, approvedAt: ctx.approvedAt })
 }
 
-async function setGrant(deps: PromoteDeps, row: TrafficRow, status: ScheduledGrantStatus, reason: string): Promise<void> {
+/** `from`: only move a grant that is (still) in one of these states, judged on the latest payload. */
+async function setGrant(
+  deps: PromoteDeps, row: TrafficRow, status: ScheduledGrantStatus, reason: string, from?: readonly ScheduledGrantStatus[],
+): Promise<void> {
   await mutatePayload(deps, row, (cur) => {
     const g = readGrant(cur)
-    return g ? withGrant(cur, grantWithStatus(g, status, reason, deps.now())) : 'no_grant'
+    if (!g) return 'no_grant'
+    if (from && !from.includes(g.status)) return 'grant_moved_meanwhile'
+    return withGrant(cur, grantWithStatus(g, status, reason, deps.now()))
   }, 3)
 }
 
@@ -81,7 +86,7 @@ async function settleWithoutClaim(
     }
     // An earlier attempt died part-way. Re-arm and carry on: the run reads Facebook first, so a reel that did go
     // public is only synced (never published twice), and one that did not is promoted now.
-    await setGrant(deps, row, 'armed', 'rearmed_after_interrupt')
+    await setGrant(deps, row, 'armed', 'rearmed_after_interrupt', ['claimed'])
   }
   return null
 }
@@ -143,7 +148,8 @@ async function contextFailed(
   // Unreadable catalog (503) or a passing Facebook read error (502): try again at the next wake-up; past the day it becomes "missed".
   if (status === 503 || status === 502) return result(order.id, 'blocked_retry', error.slice(0, 200), false)
   const next: ScheduledGrantStatus = status === 422 || status === 409 ? 'stale' : 'failed'
-  if (!dryRun) await setGrant(deps, row, next, error.slice(0, 200))
+  // Only an armed grant becomes stale / failed: one a person revoked meanwhile stays revoked (never re-armed).
+  if (!dryRun) await setGrant(deps, row, next, error.slice(0, 200), ['armed'])
   return result(order.id, next, error.slice(0, 200), true)
 }
 
