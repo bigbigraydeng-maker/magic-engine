@@ -228,6 +228,12 @@ export const CampaignDailyPublishMetaSchema = z.object({
     recalled_at: z.string().datetime(),
     already_gone: z.boolean(),
   })).optional(),
+  /** Dates sent with no approved weekly plan because the client waived it (publish-gate.ts). */
+  week_pack_waived: z.array(z.object({
+    date: dateStringSchema,
+    basis: z.string().min(1).max(300),
+    at: z.string().datetime(),
+  })).optional(),
 })
 
 /**
