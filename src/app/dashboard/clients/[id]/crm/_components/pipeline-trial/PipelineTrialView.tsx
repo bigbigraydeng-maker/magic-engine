@@ -9,7 +9,7 @@ import { LANES, laneMeta, type Lane, type PipelineTrial } from '@/lib/crm/pipeli
 import type { SystemSendDay } from '@/lib/crm/pipeline-trial/system-sends'
 
 /** How many guests one lane lists. The page says so when there are more. */
-export const LANE_LIST_MAX = 200
+export const LANE_LIST_MAX = 400
 
 function LaneCard({ href, active, label, total, overdue, overdueLabel, rule, available }: { href: string; active: boolean; label: string; total: number; overdue: number; overdueLabel: string | null; rule: string; available: boolean }): JSX.Element {
   const body = (
