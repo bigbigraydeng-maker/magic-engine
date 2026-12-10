@@ -4,11 +4,11 @@ title: 新版 ME 广告健康「回头看效果」改到能出结论，已上线
 status: done
 owner: agent
 decided_on: 2026-12-10
-source: pr:magic-engine-dev/magic-engine-platform#210
+source: session:611c953d
 verify_by: 2026-12-15
 verify_how: 只读查新版 ME 正式库 core.ad_action_checks：12-11 上线时 13 条待出结论（到期日 12-10 至 12-13）是否都已出结果；数出「有结论 / 初步迹象 / 判不了」各几条，判不了的看 result.reason 是否写了原因；再打开后台任一客户「广告健康」页确认「操作核验与经验」这块能显示。13 条都处理完且每条有结论或写明原因算成；仍全是空白「判不了」算不成，第一步看每日体检那次运行的日志
 done_on: 2026-12-11
-done_ref: pr:magic-engine-dev/magic-engine-platform#210
+done_ref: url:https://github.com/magic-engine-dev/magic-engine-platform/pull/210/files
 ---
 PM 12-10「只做新版」「开工」，12-11 回「上线」。改动单 210 合并提交 6255d5a，12-11 部署运行 48552917216 成功（连带上线 192、198、199、202）。
 上线前底数：122 条核验，109 条到期全是「判不了」、0 条有结论；回放估算新规则下 7 条有结论、15 条初步迹象。旧 109 条没有重判（改正式库数据要 PM 点头）。
