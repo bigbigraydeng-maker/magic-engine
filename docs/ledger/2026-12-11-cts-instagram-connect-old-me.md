@@ -11,7 +11,7 @@ verify_by: 2026-12-18
 verify_how: 打开 CTS 的 Instagram（chinatravelservices），看 12-11 以后有没有一条是老版 ME 发的；查老版 ME 库：CTS 发布主页那条 Meta 连接的权限里有 instagram_content_publish，发布回执里有 Instagram 那条的编号。没有时看卡在哪一步（等 PM 合第 1 刀、等重新授权、等首发清单点头）。
 done_on: 2026-12-11
 done_ref: pr:4199
-verified_ref: doc:docs/ledger/2026-12-11-cts-instagram-connect-old-me.md
+verified_ref: pr:4219
 last_checked: 2026-12-12
 check_note: 作废归档，不是验成功：PM 12-12 叫停（原话「是总号的授权问题，这个问题一直没有解决，现在也不需要管 IG 了」，169 号核过是本人的字）；第 2-4 刀（快拍、图文、Reel 跟发）不做，不再等重新授权，不出首发清单；已合的第 1 刀 4199 保留不撤；用 verified 只为夜巡不再催，expired 要到期两周后才许标
 ---
