@@ -241,6 +241,11 @@ export interface FollowupInput {
   outsideWindow: number
   /** null = 还没有够老的线索，或这一段读不到。 */
   rateWithin24h: number | null
+  /**
+   * 窗口内那几位里，留资之后 AI 已经发过目录信的人数（只有卫青早报读）。
+   * 没读 = 不写；读了但读不到 = null。
+   */
+  aiCatalogue?: number | null
 }
 
 export type ActionSeverity = 'red' | 'yellow' | 'info'

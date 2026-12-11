@@ -145,9 +145,13 @@ describe('早报', () => {
     expect(text).toContain('\n  （开聊、攒播放量、官网点击这些广告同一段花了 NZ$600，带来的人对不上组，没算进去；另有 NZ$30 花在认不出种类的组上，也没算；另有 1 个合格客人来自不收表单的组，没算进来）')
   })
 
-  it('本月那一行：读得到的花了多少、离上限还剩多少；读不到的几样写明没算进去', () => {
+  it('本月那一行：三样都读到 → 写合计、各花多少、还剩多少；有一样没读到 → 写原因，不写还剩多少', () => {
+    const g = ok({ from: '2026-12-01', to: YESTERDAY, currency: 'NZD', byChannel: { SEARCH: 500, VIDEO: 2430 } })
+    const all = buildMessage({ label: 'X', progress: progress({ frame: ok(frame()), googleSpend: g }), candidates: [], rank: none, patrolUnusable: false })
+    expect(all).toContain('· 本月花钱（脸书和 Instagram、谷歌搜索、YouTube 合计每月最多 NZ$8,000，截至 12-14，本月过去 45%）：已花 NZ$4,330（脸书和 Instagram NZ$1,400、谷歌搜索 NZ$500、YouTube NZ$2,430），还剩 NZ$3,670\n')
     const text = buildMessage({ label: 'X', progress: progress({ frame: ok(frame()) }), candidates: [], rank: none, patrolUnusable: false })
-    expect(text).toContain('· 本月花钱（脸书和 Instagram、谷歌搜索、YouTube 合计每月最多 NZ$8,000）：脸书和 Instagram 已花 NZ$1,400（截至 12-14，本月过去 45%），离上限还剩 NZ$6,600；谷歌搜索、YouTube 的花费 ME 还读不到，没算进去，实际剩的更少')
+    expect(text).toContain('· 本月花钱（脸书和 Instagram、谷歌搜索、YouTube 合计每月最多 NZ$8,000，截至 12-14，本月过去 45%）：读到的已花 NZ$1,400；谷歌搜索、YouTube 没读到（谷歌的花费这次没读），没算进去，算不出还剩多少')
+    expect(text).not.toContain('还剩 NZ$')
     const over = buildMessage({ label: 'X', progress: progress({ frame: ok(frame({ monthlyCap: { amount: 1000, channels: ['meta'] } })) }), candidates: [], rank: none, patrolUnusable: false })
     expect(over).toContain('，已超上限 NZ$400')
     expect(over).not.toContain('读不到')

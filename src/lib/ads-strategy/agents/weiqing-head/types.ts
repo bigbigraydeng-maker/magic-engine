@@ -142,11 +142,15 @@ export interface MonthSpend {
   currency: string
   /** ME 读得到花费的那几样，各花了多少 */
   readable: Array<{ channel: FrameChannel; spent: number }>
-  /** 框里算在内、但 ME 还读不到花费的那几样 */
+  /** 框里算在内、但这次没读到花费的那几样 */
   unreadable: FrameChannel[]
+  /** 没读到的原因（一句话）；都读到了 = null */
+  unreadableReason: string | null
+  /** 谷歌账户里既不是搜索、也不是视频的系列花的钱：算进已花（宁可说多，不说少） */
+  otherGoogle: number
   spentReadable: number
-  /** 上限减去读得到的花费；负数 = 已超 */
-  remaining: number
+  /** 上限减去已花；负数 = 已超。有任何一样没读到 = null：不知道还剩多少，绝不拿 0 顶 */
+  remaining: number | null
 }
 
 export interface HeadProgress {
