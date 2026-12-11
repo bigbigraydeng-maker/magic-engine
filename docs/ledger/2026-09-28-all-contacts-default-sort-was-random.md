@@ -1,12 +1,14 @@
 ---
 id: 2026-09-28-all-contacts-default-sort-was-random
 title: 「全部客人」默认第一页按 UUID 排——等于随机抽 20 人，今天刚进来的客人怎么翻都翻不到
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-09-28
 source: session:5b9407a2
 verify_by: 2026-10-05
 verify_how: 打开「全部客人」不带任何搜索词，第一页应该是今天/昨天有新动静的人排在前面，不是随机出现的老客人；有真实新客人进来时最直接——PM 当场测试 WhatsApp 时撞到的就是这条
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 
 ## 怎么发现的

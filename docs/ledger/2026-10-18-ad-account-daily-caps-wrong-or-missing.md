@@ -1,12 +1,14 @@
 ---
 id: 2026-10-18-ad-account-daily-caps-wrong-or-missing
 title: 广告账户的「每天最多花多少」要 PM 给金额——NAL 的是空的、CTS 填的 $40 跟实际差 2.8 倍，熔断的基准现在是假的
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-10-18
 source: session:c668eb35
 verify_by: 2026-10-27
 verify_how: 卡在 PM 给数这一步，不是技术问题。PM 给出 NAL 与 CTS 两个账户的每天上限金额后，三件才算成：①三个在投账户的日上限都是 PM 给的真实值（不是窗口猜的）②这个字段有后台界面能填，不许让人去数据库直填（铁律 8）③填完回跑一次历史分布，确认按真实上限算出的 trip 天数合理（不是天天 trip、也不是永不 trip）。
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 🔴 这张卡的 owner 是 PM，因为缺的是金额这个业务事实，不是代码。18 号 10-18 定：NAL 目前没有负责窗口，这条挂着，他下次找 PM 一并问。
 生产库实查（10-18，口径同判据 #1，只算 campaign 级）：NAL 唯一在投账户的日上限是空的 —— 绝对硬顶判据对它永远判不了。

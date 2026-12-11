@@ -1,12 +1,14 @@
 ---
 id: 2026-10-27-weekly-check-unreadable-not-success
 title: 周二复查读库出错时，那一份标成数据读不到，不算成功或失败
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-27
 source: issue:3240
 verify_by: 2026-11-03
 verify_how: 看下次周二复查运行记录。读库出错的那一份结果是数据读不到，不计入成功条数也不计入失败条数，同一轮其它方案仍有复查人话。阶段确实是 0 时人话仍写 0 条阶段。
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 #3160 的读出错被写成 0 条阶段。#3203 改了文案，结果仍算复查成功。
 这次读出错的那一份标成数据读不到，报告写明，其它方案继续复查。

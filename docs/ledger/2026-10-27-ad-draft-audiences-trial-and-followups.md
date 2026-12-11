@@ -1,12 +1,14 @@
 ---
 id: 2026-10-27-ad-draft-audiences-trial-and-followups
 title: 受众刀（3190）已合并：两次试跑证明开启前复核不会堵死正常草稿；不存在游离创意（那个创意正被正式广告使用，不得删）；仍欠开启那一步的真实复核
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-27
 source: pr:3190
 verify_by: 2026-11-10
 verify_how: 到期时核三件事：①开启那一步（approveDraft 的开启前复核）目前只有单元测试覆盖，两次试跑都没有走 approveDraft；下一次真实经本链路建出的带名单草稿被 PM 开启时，看账本里该草稿的回读与开启结果，确认复核没有把正常草稿误拦；②只读核对 CTS 旧广告账户上所有在投广告的创意都存在且未被删除（试跑清理脚本曾按「读回的创意编号」发过删除请求，被 Meta 拒绝，正式广告毫发无损，但这类脚本必须先反查引用）；③再读一次 PR 3190 合并后第一条真实建出的带名单草稿的回读，确认 targeting_relaxation_types 与 advantage_audience 仍被回显（开启前复核是读不到就拒开，Meta 若哪天不再回显会堵死草稿）。
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 3190（起草器支持自定义受众与排除受众）已合并。两次一次性试跑（PM/OPC 授权，由 74 号窗口执行，CTS 旧广告账户，2 美元每天、2 天、全程暂停、不进审批页、不调开启；只挂已有的包含/排除受众，不上传名单；唯一的库写入换成内存假记录，生产库一行没写）：**第一次（2026-10-27 00:47 NZDT，包含+排除）**：Meta 收下并原样回显 targeting_relaxation_types（{lookalike:0, custom_audience:0}），advantage_audience 回显 0，排除名单在 targeting 顶层，建完立刻回读排除项已在，建后闸直接通过；包含受众人数下限 2800、排除 1000，状态均正常。**第二次（只给排除、不给包含，试跑第五项，已验证 2026-10-27，OPC 授权）**：excluded_custom_audiences 在 targeting 顶层、custom_audiences 不存在、advantage_audience 回显 0、targeting_relaxation_types 没出现（预期：没有包含名单时 ME 本来就不传），建后闸直接通过，排除受众人数下限 1000、状态均正常。结论：「开启前读不到就拒开」这道闸不会堵死这两类草稿，保留。系列、广告组、广告三层已删除并只读复核。
 

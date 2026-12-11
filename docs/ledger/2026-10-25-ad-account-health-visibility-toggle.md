@@ -1,7 +1,7 @@
 ---
 id: 2026-10-25-ad-account-health-visibility-toggle
 title: 目标与设置里可以开关「在广告健康页显示」，被藏住的账户才能重新被超支提醒盯上
-status: done
+status: expired
 owner: agent
 decided_on: 2026-10-25
 source: issue:3087
@@ -9,6 +9,8 @@ verify_by: 2026-11-01
 done_on: 2026-10-25
 done_ref: pr:3161
 verify_how: 草稿合进主干后，在该客户广告健康页的「目标与设置」里把被藏住的主账户「在广告健康页显示」打开。刷新后广告健康页应能看到它，下一次心跳不应再因隐藏跳过它的超支提醒。合之前以本卡对应的接口测试为准。
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 开关只改显示不显示，不改预算、不改投放。
 藏起来的账户，心跳会整户跳过，超支提醒不会响。

@@ -1,12 +1,14 @@
 ---
 id: 2026-10-11-ads-agent-playbook-pm-decisions
 title: 广告 agent 手册：PM 已定的授权与口径写进了手册，对应的代码闸还没改
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-11
 source: pr:2425
 verify_by: 2026-10-18
 verify_how: 看手册第十一节行 A1（授权四档装闸）有没有开实施卡并动工；动工了就把本卡改 done 并指向那个 PR，没动工就在今日待办里继续提醒。另看手册第十节还剩几问没回。查不动就只盖章。
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 手册位置：doc:docs/sops/2026-10-10-ads-agent-playbook-and-rules-v1.0.md（新增三层工作流、多平台与 ROI、开发工作包；审查回执在第十三节）。
 PM 已定：开投、加预算、改受众、关整个系列只认 PM 本人，加预算不设条数上限；换素材系统自己换、事后报，且只限素材池里已过审的素材。

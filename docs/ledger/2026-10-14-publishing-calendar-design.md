@@ -1,12 +1,14 @@
 ---
 id: 2026-10-14-publishing-calendar-design
 title: 发布日历设计稿：谁都能报名、名额封顶、挑选封闭；模型挑选先不做
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-10-14
 source: session:90a50c3b
 verify_by: 2026-10-21
 verify_how: PM 看过设计稿并拍板日历方向；第 1 步只读日历页上线后，PM 打开能看懂这一周发什么、每天名额用了几个、哪些候选被挡在外面
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 PM 10-13 问「是不是该有一个每日发布日历，各推广活动报名、模型挑选、总量封顶」。
 设计：候选→日历（名额封顶）→发布器三层；报名开放、挑选封闭；硬规则与分配是程序，模型只在报名多于名额时挑。

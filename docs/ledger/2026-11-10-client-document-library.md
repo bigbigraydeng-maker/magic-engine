@@ -1,7 +1,7 @@
 ---
 id: 2026-11-10-client-document-library
 title: 后台新增「资料库」：每个客户一个能下载手册、单页资料的私有文件库（PM 11-10 要求；代码已写好、本机测过，还没合并、没上线）
-status: done
+status: expired
 owner: agent
 decided_on: 2026-11-10
 source: session:940bdb1b
@@ -9,6 +9,8 @@ verify_by: 2026-11-17
 verify_how: 一周内这张卡必须动：要么这条改动已合并，并在线上按设计稿第 10 节四步走完（建表建桶、放入 CTS 的 9 个文件、内部账号和客户员工账号各点一次下载），要么 PM 明确说不做。线上点一次下载拿到 PDF 才算成。
 done_on: 2026-11-13
 done_ref: pr:3734
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 起因：PM 要把 CTS 的 2027 手册和 8 个单团 PDF 放进后台，成为企业内部可下载的资料库。设计稿：doc:docs/specs/2026-11-10-client-document-library-v0.1.md
 做法：客户页新增「资料库」页 + 私有文件桶 + 一张新表；内部账号能传能改，客户员工只能下载标了「客户员工可见」的现行文件；每次下载现场核对身份再发 60 秒临时链接。

@@ -1,13 +1,15 @@
 ---
 id: 2026-10-26-cts-lead-form-ad-live-via-me
 title: CTS 留资表单广告第一次整条走 ME 开投（处方→计划→起草→审批→投放）
-status: done
+status: expired
 owner: agent
 decided_on: 2026-10-26
 source: session:90a50c3b
 verify_how: 本卡只记录「这条链路第一次整条跑通了」这件事，开投后的结果验证挂在两张姊妹卡上（2026-10-26-cts-formal-lead-ad-live-check / 2026-10-26-cts-formal-lead-ad-renew-1125），所以这里不另排验证日。要回头核「跑通过」这件事本身：在 flywheel_actions 查账本行 881d74c5 的 status=active、activation=executed，并在 marketing_plans 查计划 7a8bee93 status=approved、prescriptions 查 89cb61eb status=approved——三处同时成立即为真，任一不成立说明记错了。
 done_on: 2026-10-26
 done_ref: pr:3182
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 PM 2026-10-26 在 ME 后台亲手走完四步：批处方 89cb61eb（07:25）→ 批素材（兵马俑视频，07:33:18）→ 批计划 7a8bee93（07:33:54）→ 在广告审批页点「开始投放」（07:40 UTC / 20:40 NZ）。ME 自己的起草-审批-投放链路第一次在生产上跑完，之前 CTS 广告全是在 Meta 后台手工建的。
 投的是：旧账户 7274，$50/天、30 天到 11/25、NZ 45-65 岁新客、兵马俑视频 + 封面、留资表单 v6.1、106 号文案（不写日期价格）。119 号直读 Meta：系列 / 广告组 / 广告三层均 ACTIVE 未被拒，日预算 5000、受众仅 NZ 45-65、advantage_audience=0。账本 flywheel_actions 881d74c5 status=active、activation=executed。

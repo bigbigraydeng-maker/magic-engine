@@ -1,13 +1,15 @@
 ---
 id: 2026-11-05-cts-new-tour-winner-skeleton-brief
 title: "CTS 新团广告片资料包：照 winner 骨架做 Tale of Two Cities / Best of China"
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-11-05
 source: session:90a50c3b
 risk: C
 verify_by: 2026-11-10
 verify_how: "PM 看过简报并选定先做哪个团，交给制作方出片"
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 
 PM 11-05 要解决 winner 频次到 2.6、线索成本上涨：新素材角度 = 同骨架换团换景点。

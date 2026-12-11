@@ -1,11 +1,13 @@
 ---
 id: 2026-10-09-cts-tour-management-source-in-me
 title: CTS 的团目录（名字/行程/展示价/出发日期/班期状态）由 Magic Engine 统一管理，网站、邮件、广告、社媒、内容工厂、客户回复都读同一份，与客户将来的下单系统用 CSV 对接；表单先做三项（房型 Double/Twin、两层团下拉、护照自查）
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-09
 source: session:1a85e0eb
 verify_how: 打开 CTS traveller-details 表单，确认有 Double/Twin 房型、两层团下拉、护照自查三项；ME 后台能看到团目录，且网站、邮件、内容工厂、客户回复读到的是同一份；订单/付款/剩余座位数/正式报价单不在 ME 里
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 PM 2026-10-09 拍板并明确同意边界：团目录源头放 ME（CTS 无团管理系统，团数据全写在网站代码里），ME 只存对外展示的团目录（团名/行程/展示价/出发日期/班期可售状态快照），不存订单、付款、剩余座位数、正式报价单；客户自建的下单系统是交易事实源，双方用 CSV 同步。此决定覆盖 2026-09-14 方案「价格/出发日期不进 ME」的旧口径；待办：另开 A 级 PR 改 ME_PRODUCT_DEFINITION §3.2，问 PM 后才合。
 设计稿 docs/specs/2026-10-09-cts-tour-catalog-in-me-design-v0.3.md（子牙+魏征两轮复审已吸收，未授权实施）；2027 出团表与官网班期差异见 docs/clients/cts/2026-10-09-2027-departures-vs-website.md。PM 补充：CTS 网站没有后台，放进 ME 正好补上"能在页面里管理"这一块；护照自查方案 PM 已看过认可，做好后由 PM 直接验收。

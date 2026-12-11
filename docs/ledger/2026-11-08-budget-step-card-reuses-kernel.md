@@ -1,7 +1,7 @@
 ---
 id: 2026-11-08-budget-step-card-reuses-kernel
 title: 批准后的处方才能出预算步骤卡，执行走已有的预算路径
-status: done
+status: expired
 owner: agent
 decided_on: 2026-11-08
 source: pr:3516
@@ -9,6 +9,8 @@ verify_by: 2026-11-15
 verify_how: 相关测试里，处方版本或现预算变了不写；同一张卡第二次不写；停在正在写不再自动写；回读不一致标失败且不再写。
 done_on: 2026-11-08
 done_ref: pr:3516
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 
 已批准处方的版本、目标和计划，加上当时的日预算，写在卡上。执行只提交已有的加预算或减预算动作。

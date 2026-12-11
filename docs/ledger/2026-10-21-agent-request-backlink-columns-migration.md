@@ -1,12 +1,14 @@
 ---
 id: 2026-10-21-agent-request-backlink-columns-migration
 title: 广告请求回执台账第 0 步迁移：给执行项和成片工单各加一个「挂在哪条广告请求上」的列，只能写一次（工单允许后继请求接手一次）；迁移只写文件，PM 点头后才 apply
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-21
 source: session:1f83deb6
 verify_by: 2026-11-04
 verify_how: PM 点头并 apply 之后，读生产库核对：execution_items 有 agent_request_id，content_work_orders 有 agent_request_id 和 agent_request_prev_id（都是 uuid、可空）；五个触发器函数都在、search_path 配置为空串；content_work_orders 上四个触发器（只写一次 / 禁止删除已绑定的 / 插入守卫 / 禁止 TRUNCATE）和 execution_items 上一个都在且启用（pg_trigger.tgenabled = O）；两张表的属主就是将来台账函数的属主；两个部分索引都在。PM 到 11-04 还没点头就顺延，不算失败。
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 台账设计稿 §3.3 §6 §10「第 0 步」：回链列迁移，独立 PR，先于一切（后面的台账迁移要靠它把工单和执行项挂到广告请求上）。
 改动：两张表各加可空列 agent_request_id（不挂外键，因为请求表还不存在），工单表再加 agent_request_prev_id；触发器保证回链列只能写一次，唯一例外是后继请求接手前任工单一次（会话标记 + 表属主角色 + prev 原为空）；另有四道守卫：已绑定的工单不许删、不许 TRUNCATE，已绑定的行不许改主键 id，插入工单时不许带 prev（两位独立审查指出这些写法能绕过只管 UPDATE 的触发器）。

@@ -1,12 +1,14 @@
 ---
 id: 2026-10-13-kazakhstan-export-opportunities-research
 title: 哈萨克斯坦出口机会调研写完：没有马上投钱的机会，第一步是核实能否给哈国投广告
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-10-13
 source: doc:docs/research/2026-10-13-kazakhstan-export-opportunities.md
 verify_by: 2026-10-21
 verify_how: 看 PM 有没有定「是否做零成本核实：新西兰或中国公司能否给哈萨克斯坦投 Meta 广告、哈国发行卡能否付款」。定了就按结果推进或关掉这条线；没定就提醒一次。同时确认品类数据有没有从二手转述换成联合国贸易库的可回查数字（该免费接口已当场验证可用，不花钱、不开户）。文档里标「未核实」的一律不得当事实用。
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 调研结论：三个机会按三维打分为 P2 / P2 / P3（服务出海 · 家电预约页 · 汽配桌面摸底），没有 P0 / P1。
 待 PM 决定：①是否同意零成本核实「非哈国公司能否开户投 Meta 广告」②之后是否允许联系本地代理 / 收单商 ③试验预算上限。

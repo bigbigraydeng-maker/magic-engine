@@ -1,11 +1,13 @@
 ---
 id: 2026-10-29-cts-audience-lists-ad-form-only-new-adsets
 title: CTS 上传给 Meta 的客人名单只用广告表单客人；在投广告组的旧名单先不动，新建广告组只用新名单
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-29
 source: doc:docs/specs/2026-10-29-ads-crm-signal-to-meta-design-v0.3.md
 verify_how: 之后新建的 CTS 广告组没有一个用到含邮件订阅者的旧名单或其相似受众；旧名单在挂着它的广告组都结束后删除（按广告组定向回读核对）
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 PM 2026-10-29 定：只用广告表单客人（邮件订阅者、老客人不上传）；随后回"按建议"：在投的不动，新组只用新名单。
 只读实查：官方账户旧名单是 193 个表单客人加 337 个邮件订阅者；它和它的相似受众、10-20 排除名单合计挂在 31 个广告组上，含在投系列，换掉会让在投广告组重新学习、短期掉表单量，所以不动。
