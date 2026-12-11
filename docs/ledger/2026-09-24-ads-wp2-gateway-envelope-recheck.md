@@ -6,7 +6,7 @@ owner: agent
 decided_on: 2026-09-24
 source: session:31cdcfa9
 verify_by: 2026-09-28
-verify_how: PR #1979 合并且迁移 kernel_recovery_outside_autonomy_envelope 已 apply 后改 done；验：变异测试「删 gateway.ts 的 preProviderEnvelopeBlockReason 分支 → pre-provider-envelope.test.ts 最后一条变红」可复现；4 家客户 autonomy_mode 仍为 observe
+verify_how: "PR #1979 合并且迁移 kernel_recovery_outside_autonomy_envelope 已 apply 后改 done；验：变异测试「删 gateway.ts 的 preProviderEnvelopeBlockReason 分支 → pre-provider-envelope.test.ts 最后一条变红」可复现；4 家客户 autonomy_mode 仍为 observe"
 last_checked: 2026-12-11
 check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---

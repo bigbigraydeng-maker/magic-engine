@@ -6,7 +6,7 @@ owner: pm
 decided_on: 2026-09-27
 source: session:5b9407a2
 verify_by: 2026-10-01
-verify_how: ① 跑一次私信同步、看 NAL 那条是不是还报 `page_not_verified`（有人点过「重新核实」就不报了）；② `select max(last_message_at) from conversations where client_id='4ae76381-...' and channel='messenger'` 应该追到近几天，而不是停在 2026-09-16；③ 看 PR #2065（今日待办砍到 5 类）合没合 —— 没合的话这张卡还是会继续埋在上百件里
+verify_how: "① 跑一次私信同步、看 NAL 那条是不是还报 `page_not_verified`（有人点过「重新核实」就不报了）；② `select max(last_message_at) from conversations where client_id='4ae76381-...' and channel='messenger'` 应该追到近几天，而不是停在 2026-09-16；③ 看 PR #2065（今日待办砍到 5 类）合没合 —— 没合的话这张卡还是会继续埋在上百件里"
 last_checked: 2026-12-11
 check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---

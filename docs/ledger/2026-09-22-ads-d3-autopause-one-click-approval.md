@@ -6,7 +6,7 @@ owner: pm
 decided_on: 2026-09-22
 source: session:3799d401
 verify_by: 2026-09-29
-verify_how: 查 PR #2010 是否已经过两位复审人看过并合并；超过一周没动要问一下卡在哪
+verify_how: "查 PR #2010 是否已经过两位复审人看过并合并；超过一周没动要问一下卡在哪"
 last_checked: 2026-12-11
 check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---

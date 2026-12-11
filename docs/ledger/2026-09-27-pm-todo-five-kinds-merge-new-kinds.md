@@ -1,6 +1,6 @@
 ---
 id: 2026-09-27-pm-todo-five-kinds-merge-new-kinds
-title: 接手 PR #2065 解冲突：主干新增的 4 种待办类型分进五类车道表
+title: "接手 PR #2065 解冲突：主干新增的 4 种待办类型分进五类车道表"
 status: expired
 owner: agent
 decided_on: 2026-09-27

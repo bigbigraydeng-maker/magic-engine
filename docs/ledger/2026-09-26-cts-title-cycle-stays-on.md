@@ -1,6 +1,6 @@
 ---
 id: 2026-09-26-cts-title-cycle-stays-on
-title: CTS 网站「标题每周自动改」开关保持开着，等子牙审完修「范围改窄」的 PR #1948；周二核对周一那一轮改了什么
+title: "CTS 网站「标题每周自动改」开关保持开着，等子牙审完修「范围改窄」的 PR #1948；周二核对周一那一轮改了什么"
 status: expired
 owner: pm
 decided_on: 2026-09-26
