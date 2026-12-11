@@ -1,7 +1,7 @@
 ---
 id: 2026-11-03-ads-scorecard-k1-qualified-customers
 title: 成绩单「合格客人」（第 1 刀 ③）：每个广告组近 30 天带来的客人里几个走到「已报价」及以后、谁标的、几个在 ME 里没跟进记录
-status: done
+status: expired
 owner: agent
 decided_on: 2026-11-03
 source: session:f765a75f
@@ -9,6 +9,8 @@ verify_by: 2026-11-10
 verify_how: 改表在生产应用、CTS 在设置页勾好五个合格阶段、巡察跑过一次后，用员工账号打开 CTS 广告健康页「今天看这里」，「近 30 天带来的客人质量」每组一行，四格加起来等于带来客人数，合格数跟当天查库对得上；客户账号看不到
 done_on: 2026-11-03
 done_ref: pr:3550
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 设计 docs/specs/2026-11-03-ads-scorecard-qualified-column-v0.md（v0.3，子牙审三轮通过）。不进「钱花多了 / 该多给钱」，不当加钱依据。
 合格 = 现在或曾经到过客户登记的合格阶段；谁标的分人 / 系统 / AI / 来源认不出（认不出的不兜底算人）；没合格的再分跟进过没合格 / ME 里没跟进记录 / 观察中（第一次跟进不满 14 天）。跟进判据复用 CRM 现有的。

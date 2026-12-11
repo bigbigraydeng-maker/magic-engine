@@ -1,12 +1,14 @@
 ---
 id: 2026-09-27-messenger-sync-completed-while-five-clients-fail
 title: 每小时私信同步 5 个客户失败、任务状态照写 completed——监控看着一切正常
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-09-27
 source: session:5b9407a2
 verify_by: 2026-10-06
 verify_how: "查 `cron_run_logs` 里 `messenger-sync-hourly` 最近 5 次的 status 和 failed_count —— 只要 failed_count > 0 而 status='completed' 还同时出现，这个盲区就还在；修好之后应该是「部分失败」这类能被告警认出来的状态"
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 小秘书 2026-09-27 要求把这条从 CRM 接入那轮里拆出来单独立卡。
 

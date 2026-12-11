@@ -1,11 +1,13 @@
 ---
 id: 2026-10-29-cts-quoted-stage-not-real-for-travel
 title: CTS 客户系统里有个"已报价"阶段，但旅游业务没有报价这一步，AI 却在自己往里填，要改掉或改成真实含义
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-29
 source: doc:docs/specs/2026-10-29-ads-crm-signal-to-meta-design-v0.3.md
 verify_how: CTS 的阶段配置里不再有业务上不存在的"已报价"，或已改成真实含义；之后 14 天内 AI 不再写入旧的"已报价"（按阶段流水里 AI 身份的记录核对）
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 PM 2026-10-29：旅游行业不存在报价逻辑，填表即潜在客人，后续持续种草。
 只读实查：CTS"已报价"84 次进入记录里 75 次是 AI 读通话邮件后自己填的，人改 9 次；这批数据不能当广告信号用。

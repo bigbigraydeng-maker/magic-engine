@@ -1,12 +1,14 @@
 ---
 id: 2026-09-26-facebook-sync-failure-visible
 title: Facebook 私信和表单留资同步失败不再静默——读取失败要报错，同一客户连续失败 3 次进今日待办（起因：NAL 从 9 月 16 日起断流）
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-09-26
 source: session:5b9407a2
 verify_by: 2026-10-01
 verify_how: 合并部署后 3 小时内，今日待办出现 NAL「Facebook 同步连续失败，请主页管理员重新连接 Meta」一条；有人重新连接后的下一个整点，cron_run_logs 里 NAL 的私信同步和表单留资同步都不再带 error，conversations 表里 NAL 最新私信时间晚于 9 月 16 日。三项都成立算成
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 查实（生产库只读）：NAL 的 Facebook 主页授权在 9 月 16 日 14:25 到 15:25（新西兰时间）之间失效；表单留资同步从那以后每小时报授权错误，私信同步把同一个错误吞成「0 条新对话」，9 天里新私信都没进 CRM。
 本卡改动：私信读取失败直接报错，不再装成空收件箱；按客户看最近 3 次同步，次次失败就下发今日待办（授权失效 → 请主页管理员重新点「连接 Meta」）。

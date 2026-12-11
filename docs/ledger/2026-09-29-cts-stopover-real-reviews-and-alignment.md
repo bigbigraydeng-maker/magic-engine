@@ -1,12 +1,14 @@
 ---
 id: 2026-09-29-cts-stopover-real-reviews-and-alignment
 title: CTS官网China Stopover行程卡片——布局对齐已修，评价来源改为真实Google评价；待复核合并
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-09-29
 source: session:6a554a1d
 verify_by: 2026-10-03
 verify_how: 用无头浏览器（如 Playwright）在固定视口（如 1280×800）打开 https://www.ctstours.co.nz/tours/china/stopover，按 doc:docs/clients/cts/2026-09-29-china-stopover-real-reviews.md 的「验收清单」逐项核对（卡片渲染尺寸对齐、评价来源与内容真实性、自动更新回执或前后对比证据）；清单中任一项不满足＝没生效或没合并。
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 CTS 网站仓 chinatravel（不是 magic-engine）的一次改动，改动范围、验收细节与客户业务事实见
 doc:docs/clients/cts/2026-09-29-china-stopover-real-reviews.md，本卡只留指针。

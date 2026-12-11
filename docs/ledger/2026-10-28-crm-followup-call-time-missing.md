@@ -1,11 +1,13 @@
 ---
 id: 2026-10-28-crm-followup-call-time-missing
 title: 销售电话记录没有发生时间（694 条全盖进线时间），表格里 10/9 之后没有新的备注行（原因不明，不等于没人打）：先问同事电话现在记在哪，再补日期列或改用 ME 拨号
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-10-28
 source: doc:docs/audits/2026-10-28-crm-followup-flow-audit.md
 verify_how: CTS 同事回答 SOP v1 末尾第 1 和第 3 个问题（10/9 之后电话记在哪；打完电话记在表格并加日期列，还是在 ME 里点按钮）。之后查 contact_touchpoints 里 source 为 sheet_followup 的新增记录，time_is_approximate 占比应明显下降；规则层同时要改成带近似时间的触点不参与「X 天没动静」的计算。
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 表格没有通话时间列，ME 同步时只能盖进线时间；近 120 天表单客人名下 594 条全部落在进线后 1 小时内，所以 15 分钟确认、几天没动静、第 2/3 次间隔都算不了。
 表格有备注的行数 10/18 到 10/27 一直是 689，但同期没有新的表单线索，而且同步只认每行第一次写的备注，同事在同一格追加的后续电话系统看不见；所以只能说看不见，不能说没人打，要问人，不要猜。

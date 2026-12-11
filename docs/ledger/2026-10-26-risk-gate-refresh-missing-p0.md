@@ -1,12 +1,14 @@
 ---
 id: 2026-10-26-risk-gate-refresh-missing-p0
 title: 合并闸「检查跑完后的重判」入口漏传 PR_IS_P0，每次重判都报「缺少必需的环境变量」判红，会把全仓每条 PR 都挡住；是我上次改合并规则（第 3155 号）时只改了一个入口造成的
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-26
 source: session:96dc6edf
 verify_by: 2026-11-02
 verify_how: 合并后开一条普通 B 级小 PR（只改一份文档，不打任何标签）：①刚开 PR 时 Risk gate 变绿且自动合并已开启；②等普通检查跑完触发「重判」后，Risk gate 仍是绿的、检查详情里没有「缺少必需的环境变量」；③PR 自己合掉。再给一条打上 P0 标签的 PR 验证重判入口也能读出标签（重判后摘要应写「标了 p0」）
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 起因：#3155 把「PR 是否带 p0 标签」做成闸门脚本的必需变量，只给 pr-risk-gate.yml 传了，漏了 pr-risk-gate-refresh.yml。检查跑完后的重判走后者，于是 #3157 在 CI 全绿后唯一的红就是 Risk gate「缺少必需的环境变量 PR_IS_P0」，自动合并被关掉。
 修法：重判入口同样传 PR_IS_P0（事件路径与 gh pr view 路径都读，并忽略大小写，因为仓库现有标签是大写 P0）。

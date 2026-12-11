@@ -1,12 +1,14 @@
 ---
 id: 2026-10-08-cts-email-two-per-week-cap
 title: CTS 邮件铁规：同一个客人任何 7 天内收到我们的邮件不得超过 2 封
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-10-08
 source: session:40c03683-e40b-4e2b-ac11-f05344f98a9e
 verify_by: 2026-10-14
 verify_how: "查 Mailchimp 近 7 天发信记录，数每位收件人收到几封（含每日 8:02 欢迎批次和欢迎流程）；有人超过 2 封就说明规则没守住，要补发送前自动数数的检查"
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 PM 原话：邮件类型可以很多（南岛咨询、其他团等），但每个客户一周内严格不超过两次。
 范围：newsletter、欢迎批次、欢迎流程、评价邮件、各类促成邮件，凡是对客人群发都算。

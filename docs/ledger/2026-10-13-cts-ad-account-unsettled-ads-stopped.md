@@ -1,12 +1,14 @@
 ---
 id: 2026-10-13-cts-ad-account-unsettled-ads-stopped
 title: CTS 在投的广告账户 10-10 晚被 Meta 停投（欠费未结清），询盘从 10-11 起归零，只有 PM 能去结清
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-10-13
 source: session:90a50c3b
 verify_how: 账户状态从「未结清」回到正常投放；库里出现 10-11 之后的每日广告数据行；广告表单带来的客人私信恢复到每天 3 条以上；三项都看到才算成
 verify_by: 2026-10-15
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 停投时间 10-10 晚 22:57，Meta 系统自动停，不是有人改设置；最后一次成功扣款 10-06。
 影响：停投前每天花约 95–121 纽币、带来 3–17 条线索；10-11 起每日数据与广告线索都是 0，已停约 3 天。

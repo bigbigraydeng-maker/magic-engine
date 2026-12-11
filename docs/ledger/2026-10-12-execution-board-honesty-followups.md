@@ -1,11 +1,13 @@
 ---
 id: 2026-10-12-execution-board-honesty-followups
 title: 执行看板如实显示第二步：账上没写状态但其实没做完的记录、客户看到的标题改人话、批准后失败不该从客户眼前消失
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-12
 source: session:65be206b
 verify_how: 每一项要么修掉并有测试，要么写明为什么不修；修之前先查生产库各类记录条数，别凭代码推断
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 三方审查（子牙 / 魏征 / 板桥）查出、第一步没改的：
 ① 诸葛建议、主动信号、只开了 PR 的 SEO 修复和博客、未来才发的排期帖——账上没写状态，看板仍显示已完成（可复用 src/lib/flywheel/attribution/execution-evidence.ts 的判定）。

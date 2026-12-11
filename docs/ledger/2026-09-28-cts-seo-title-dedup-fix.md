@@ -1,7 +1,7 @@
 ---
 id: 2026-09-28-cts-seo-title-dedup-fix
 title: CTS 网站6个页面标题改动+2组"两页打一件事"去重，网站已上线，标题在线核对；效果判定交排名回看（未接）
-status: done
+status: expired
 owner: agent
 decided_on: 2026-09-28
 source: session:065e0f34
@@ -9,8 +9,8 @@ verify_by: 2026-10-29
 verify_how: 2026-10-29 起只查三件。①6页里除签证指南页外的5页，线上实读 title 仍是 seo_meta_log 记录的新标题。②签证指南页已在 10-06 被 chinatravel 仓库另一个改动换了标题，单独看那边的卡，本卡不据它下结论，并建议有权限的人给它这行设 reverted_at 结束旧记录。③不做页级点击率前后对比，也不据此转 failed 或回退：旧点击率回看自 10-04 起关闭（空窗期对照里 41% 的页面被误判），GSC 又滞后 2 到 3 天，完整 28 天上线后数据最早 10-29 前后才齐，且没有对照组。效果结论要等排名回看，前提是先给这5行补排名基线（后续开发事项，本卡不做）。①成立就转 verified，check_note 必须写明「只验标题在线，效果未判」。
 done_on: 2026-09-28
 done_ref: doc:docs/ledger/evidence/2026-09-28-cts-seo-title-dedup-fix--2026-09-27.md
-last_checked: 2026-10-10
-check_note: 2026-10-10 只读核对：网站改动 chinatravel 仓库 PR 212 已合并上线（2026-09-27 15:43 UTC）；6行 optimised_at 为上线时间、checked_at 与 outcome 为空、排名基线为空；旧点击率回看已停用，原先「10-12 自动判定」的说法已更正；线上 title 实读见证据文档。
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）；原记：2026-10-10 只读核对：网站改动 chinatravel 仓库 PR 212 已合并上线（2026-09-27 15:43 UTC）；6行 optimised_at 为上线时间、checked_at 与 outcome 为空、排名基线为空；旧点击率回看已停用，原先「10-12 自动判定」的说
 ---
 标题改动 3 处加 2 组「独立页与博客抢同一话题」去重，改动在 chinatravel 仓库（跨仓指针见证据文档，不写 pr: 以免被解析成本仓编号）。
 基线：seo_meta_log 这6行的 baseline 三项取自 GSC 07-01 至 09-25（12 周），与 28 天窗口长度不同，只作粗判。
