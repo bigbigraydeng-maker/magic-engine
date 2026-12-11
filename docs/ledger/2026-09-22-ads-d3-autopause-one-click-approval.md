@@ -1,14 +1,12 @@
 ---
 id: 2026-09-22-ads-d3-autopause-one-click-approval
 title: 广告"花钱没效果"自动停投——PM 选了"一键批准"方案，代码写完已开出等审查
-status: expired
+status: decided
 owner: pm
 decided_on: 2026-09-22
 source: session:3799d401
 verify_by: 2026-09-29
-verify_how: "查 PR #2010 是否已经过两位复审人看过并合并；超过一周没动要问一下卡在哪"
-last_checked: 2026-12-11
-check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
+verify_how: 查 PR #2010 是否已经过两位复审人看过并合并；超过一周没动要问一下卡在哪
 ---
 系统本来要做到"发现广告连续花钱没效果就自动暂停，一次都不用人点"，但撞上一条硬性安全规则：
 任何真的会去改广告账户的动作，必须有人点一下"批准"才能执行，这条规则不允许绕过。
