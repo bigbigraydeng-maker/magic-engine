@@ -58,8 +58,8 @@ function frameLines(p: HeadProgress): string[] {
   const lines = [`每个合格客人花了：${now}；${perQualified}`]
   if (p.month?.ok) {
     const m = p.month.value
-    const missing = m.unreadable.length > 0 ? `；${m.unreadable.length} 样读不到花费，实际剩得更少` : ''
-    lines.push(`本月：读得到的花了 ${m.spentReadable} ${m.currency}，每月上限 ${m.cap}，还剩 ${m.remaining}，本月过去 ${m.pctTime}%${missing}`)
+    const left = m.remaining === null ? `${m.unreadable.length} 样没读到花费，算不出还剩多少` : m.remaining >= 0 ? `还剩 ${m.remaining}` : `已超 ${-m.remaining}`
+    lines.push(`本月：已花 ${m.spentReadable} ${m.currency}，每月上限 ${m.cap}，${left}，本月过去 ${m.pctTime}%`)
   }
   return lines
 }

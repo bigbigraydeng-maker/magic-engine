@@ -164,15 +164,43 @@ describe('🔴 每个合格客人花了：分子只算收表单的组（分子�
 })
 
 describe('本月框里那几样花了多少', () => {
-  it('框定了每月上限：读得到的（脸书）照算，读不到的（谷歌、YouTube）单列；剩多少 = 上限 − 读得到的', () => {
+  it('🔴 谷歌这次没读：脸书照算，谷歌那两样单列成没读到；不写还剩多少（null），不拿 0 顶', () => {
     const p = buildProgress(input({ frame: ok(frame()) }))
     expect(p.month).toEqual({
       ok: true,
       value: {
         monthStart: '2026-12-01', through: YESTERDAY, pctTime: 45, cap: 8000, currency: 'NZD',
-        readable: [{ channel: 'meta', spent: 1400 }], unreadable: ['google_search', 'youtube'], spentReadable: 1400, remaining: 6600,
+        readable: [{ channel: 'meta', spent: 1400 }], unreadable: ['google_search', 'youtube'], unreadableReason: '谷歌的花费这次没读',
+        otherGoogle: 0, spentReadable: 1400, remaining: null,
       },
     })
+    const failed = buildProgress(input({ frame: ok(frame()), googleSpend: no('谷歌广告接口没读成：403') }))
+    expect(failed.month?.ok && [failed.month.value.unreadableReason, failed.month.value.remaining]).toEqual(['谷歌广告接口没读成：403', null])
+  })
+
+  it('谷歌读到了：搜索、视频各归各的，别的类型算「谷歌其他」也算进已花；剩多少 = 上限 − 三样合计', () => {
+    const g = ok({ from: '2026-12-01', to: YESTERDAY, currency: 'NZD', byChannel: { SEARCH: 500.5, VIDEO: 2430, DISPLAY: 10 } })
+    const p = buildProgress(input({ frame: ok(frame()), googleSpend: g }))
+    expect(p.month).toEqual({
+      ok: true,
+      value: {
+        monthStart: '2026-12-01', through: YESTERDAY, pctTime: 45, cap: 8000, currency: 'NZD',
+        readable: [{ channel: 'meta', spent: 1400 }, { channel: 'google_search', spent: 500.5 }, { channel: 'youtube', spent: 2430 }],
+        unreadable: [], unreadableReason: null, otherGoogle: 10, spentReadable: 4340.5, remaining: 3659.5,
+      },
+    })
+  })
+
+  it('谷歌这个月一分没花（一行都没有）→ 两样都记 0，不当没读到', () => {
+    const p = buildProgress(input({ frame: ok(frame()), googleSpend: ok({ from: '2026-12-01', to: YESTERDAY, currency: null, byChannel: {} }) }))
+    expect(p.month?.ok && [p.month.value.spentReadable, p.month.value.remaining, p.month.value.unreadable]).toEqual([1400, 6600, []])
+  })
+
+  it('🔴 谷歌的日子或币种跟框对不上 → 当没读到，不拿来比', () => {
+    const wrongDays = buildProgress(input({ frame: ok(frame()), googleSpend: ok({ from: '2026-12-02', to: YESTERDAY, currency: 'NZD', byChannel: { SEARCH: 5 } }) }))
+    expect(wrongDays.month?.ok && [wrongDays.month.value.remaining, wrongDays.month.value.unreadableReason]).toEqual([null, '谷歌读到的是 12-02~12-14，跟脸书的日子对不上'])
+    const wrongCur = buildProgress(input({ frame: ok(frame()), googleSpend: ok({ from: '2026-12-01', to: YESTERDAY, currency: 'AUD', byChannel: { SEARCH: 5 } }) }))
+    expect(wrongCur.month?.ok && [wrongCur.month.value.remaining, wrongCur.month.value.unreadableReason]).toEqual([null, '谷歌账户是 AUD，框写的是 NZD，不比'])
   })
 
   it('没配框、或框里没定每月上限 → 不写这一行（null）', () => {
