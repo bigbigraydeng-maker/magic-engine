@@ -41,6 +41,9 @@ export interface FollowupsToday {
 
 /** Activity window: a guest with no touch in this long is not a "today" follow-up. */
 export const FOLLOWUP_LOOKBACK_DAYS = 30
+/** The email only lists emails from the last two weeks (3rd to 14th day); older ones stay on the CRM list. A first
+ *  dry run on CTS data listed 203 guests, some emailed 200 days ago: a list that long is not read. */
+export const EMAIL_NO_REPLY_EMAIL_DAYS = 14
 const DAY_MS = 86_400_000
 const IN_CHUNK = 100
 
@@ -70,7 +73,13 @@ export function followupsToday(
       const n = Number(/打过 (\d+) 通/.exec(seg.reason)?.[1] ?? calls.length)
       secondCall.push({ contactId: c.id, name: digestName(c.display_name), sinceMs: lastMs(calls, () => true), calls: n })
     } else if (seg.followUp === 'email_no_reply') {
-      const sinceMs = lastMs(own, (t) => t.channel === 'email' && t.direction === 'outbound')
+      const lastMail = own.filter((t) => t.channel === 'email' && t.direction === 'outbound')
+        .sort((a, b) => Date.parse(b.occurred_at) - Date.parse(a.occurred_at))[0]
+      // Only a letter staff wrote in the shared mailbox (synced rows carry the other party), e.g. a quote. Letters the
+      // CRM sent from a template or an AI draft are follow-ups themselves; the dry run listed dozens of those.
+      if (lastMail === undefined || typeof lastMail.metadata?.counterparty !== 'string') continue
+      const sinceMs = Date.parse(lastMail.occurred_at)
+      if (now.getTime() - sinceMs > EMAIL_NO_REPLY_EMAIL_DAYS * DAY_MS) continue
       emailNoReply.push({ contactId: c.id, name: digestName(c.display_name), sinceMs, calls: 0 })
     }
   }

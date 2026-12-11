@@ -12,13 +12,24 @@ const tp = (contact: string, channel: string, direction: 'inbound' | 'outbound',
 const form = (c: string, at = '2026-12-08T02:00:00Z') => tp(c, 'meta_lead_form', 'inbound', at, 'meta')
 const missed = (c: string, at = '2026-12-09T03:00:00Z') => tp(c, 'phone', 'outbound', at, 'twilio', { answered: false, outcome: 'no_answer' })
 const spoke = (c: string, at = '2026-12-01T03:00:00Z') => tp(c, 'phone', 'outbound', at, 'twilio', { outcome: 'spoke', customer_spoke: 'yes', talk_seconds: 200 })
-const mail = (c: string, at = '2026-12-05T03:00:00Z') => tp(c, 'email', 'outbound', at, 'microsoft_mail', { automated: false })
+const mail = (c: string, at = '2026-12-05T03:00:00Z') => tp(c, 'email', 'outbound', at, 'microsoft_mail', { automated: false, counterparty: 'guest@example.org' })
 
 describe('followupsToday（PM 2026-12-11：早报里提示今天要跟的人）', () => {
   it('打了一通没接 → 「该打第二通」；报价邮件发了 5 天没回 → 「邮件没回音」', () => {
     const r = followupsToday([person('a'), person('b')], [form('a'), missed('a'), form('b', '2026-11-28T02:00:00Z'), spoke('b'), mail('b')], new Map(), NOW)
     expect(r.secondCall.map((x) => [x.contactId, x.calls])).toEqual([['a', 1]])
     expect(r.emailNoReply.map((x) => x.contactId)).toEqual(['b'])
+  })
+
+  it('CRM 里用模板 / AI 草稿发的信不算（只算员工在 info@ 自己写的）', () => {
+    const crmLetter = tp('b', 'email', 'outbound', '2026-12-05T03:00:00Z', 'microsoft_mail', { automated: false, logged_by: null })
+    const r = followupsToday([person('b')], [form('b', '2026-11-28T02:00:00Z'), spoke('b'), crmLetter], new Map(), NOW)
+    expect(r.emailNoReply).toEqual([])
+  })
+
+  it('邮件发了两周以上的不进早报（名单上照旧有）', () => {
+    const r = followupsToday([person('b')], [form('b', '2026-10-01T02:00:00Z'), spoke('b', '2026-10-02T03:00:00Z'), mail('b', '2026-11-20T03:00:00Z')], new Map(), NOW)
+    expect(r.emailNoReply).toEqual([])
   })
 
   it('AI 已经在跟的、客人回了信的，不列', () => {
@@ -42,7 +53,7 @@ describe('早报里的「Follow up today」一段', () => {
     } })
     expect(html).toContain('Second call due — 1')
     expect(html).toContain('Our email, no reply — 1')
-    expect(html).toContain('Bob</b> · emailed, 5 days ago')
+    expect(html).toContain('Bob</b> · we emailed 5 days ago')
     expect(html).toContain('handed to the automatic follow-up')
     expect(html).not.toContain('@example.com')
     expect(buildEnquiryBody({ ...base, followups: null })).toContain('could not be loaded')

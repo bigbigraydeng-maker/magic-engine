@@ -104,7 +104,7 @@ function daysAgo(ms: number, nowMs: number): string {
 
 function followupList(rows: readonly FollowupRow[], clientId: string, nowMs: number, what: (r: FollowupRow) => string): string {
   const shown = rows.slice(0, FOLLOWUP_SHOWN).map((r) => `
-    <div style="padding:5px 0;border-top:1px solid #e2e8f0;font-size:14px"><b>${esc(r.name)}</b> · ${esc(what(r))}, ${esc(daysAgo(r.sinceMs, nowMs))} · <a href="${esc(contactUrl(clientId, r.contactId))}" style="color:#2563eb">open in CRM</a></div>`).join('')
+    <div style="padding:5px 0;border-top:1px solid #e2e8f0;font-size:14px"><b>${esc(r.name)}</b> · ${esc(what(r))} ${esc(daysAgo(r.sinceMs, nowMs))} · <a href="${esc(contactUrl(clientId, r.contactId))}" style="color:#2563eb">open in CRM</a></div>`).join('')
   const more = rows.length > FOLLOWUP_SHOWN ? `<p style="font-size:13px;color:#64748b;margin:4px 0 0">…and ${rows.length - FOLLOWUP_SHOWN} more on today's list in the CRM.</p>` : ''
   return shown + more
 }
@@ -120,11 +120,11 @@ function renderFollowups(f: FollowupsToday | null, clientId: string, nowMs: numb
   const parts: string[] = []
   if (f.secondCall.length > 0) {
     parts.push(`<p style="font-size:14px;font-weight:600;margin:10px 0 2px">Second call due — ${f.secondCall.length}</p><p style="font-size:12px;color:#64748b;margin:0 0 2px">Rang, no answer. Try again at a different time of day.</p>`
-      + followupList(f.secondCall, clientId, nowMs, (r) => `${plural(r.calls, 'unanswered call', 'unanswered calls')}, last`))
+      + followupList(f.secondCall, clientId, nowMs, (r) => `${plural(r.calls, 'unanswered call', 'unanswered calls')}, last tried`))
   }
   if (f.emailNoReply.length > 0) {
     parts.push(`<p style="font-size:14px;font-weight:600;margin:12px 0 2px">Our email, no reply — ${f.emailNoReply.length}</p><p style="font-size:12px;color:#64748b;margin:0 0 2px">A quote or itinerary went out and the guest has not answered. A quick call to ask if they have any questions.</p>`
-      + followupList(f.emailNoReply, clientId, nowMs, () => 'emailed'))
+      + followupList(f.emailNoReply, clientId, nowMs, () => 'we emailed'))
   }
   if (f.aiChanges.length > 0) {
     const rows = f.aiChanges.map((a) => `
