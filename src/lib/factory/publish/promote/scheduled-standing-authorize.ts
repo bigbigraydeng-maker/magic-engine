@@ -1,7 +1,8 @@
 // Reel scheduled go-public — the standing-authorisation side (rules: standing-reel-grant.ts).
 // For a client whose standing authorisation is on, arms the same grant the week card arms, after running the same
 // gates the week card relies on (buildContext: order approved + review checklist + on-camera consent + one draft only
-// + draft content red lines + tour catalog re-check). Nothing is published here: the executor
+// + draft content red lines + tour catalog re-check), plus the face rule that only system grants carry (a Reel showing
+// an identifiable person needs recorded consent; see standing-reel-grant.ts). Nothing is published here: the executor
 // (scheduled-action.ts) re-runs every gate at the client's publish hour.
 
 import { buildContext } from './context'
@@ -9,7 +10,7 @@ import { mutatePayload } from './payload-lock'
 import { grantFingerprint } from './scheduled-action'
 import { isExcludedByCard } from './scheduled-authorize-list'
 import { readGrant, withGrant } from './scheduled-grant'
-import { standingArmDecision, standingGrant } from './standing-reel-grant'
+import { isFaceHold, standingArmDecision, standingFaceHold, standingGrant } from './standing-reel-grant'
 import { readPublishOn } from '@/lib/social/week-pack/manifest'
 import type { PromoteDeps } from './types'
 
@@ -37,9 +38,11 @@ export async function armStandingReel(
   const publishOn = readPublishOn(order.brief)
   const day = typeof publishOn === 'string' ? publishOn : null
   const rows = await deps.store.loadTrafficRows(order.id, order.client_id)
-  const base = { publishOn, today: input.today, excluded: isExcludedByCard(order.brief) }
+  const base = { publishOn, today: input.today, excluded: isExcludedByCard(order.brief), faceHold: standingFaceHold(order) }
   // Cheap pre-check before reading Facebook: most hourly visits end here (already armed, not due yet).
   const pre = standingArmDecision({ ...base, prior: rows.length === 1 ? readGrant(rows[0].payload) : null, fingerprint: null })
+  // A face hold is a gate, not routine: it stays on the daily list for a person, who must look once it is due today.
+  if (!pre.arm && isFaceHold(pre.reason)) return out(order.id, 'blocked', `face_hold:${pre.reason}`, day, day === input.today)
   if (!pre.arm) return out(order.id, 'skipped', pre.reason, day, false)
 
   const ctx = await buildContext(deps, order)

@@ -10,6 +10,7 @@ import {
   FIRST_COMMENT_FAILED, checkGrant, claimedGrant, grantWithStatus, isLeaseExpired, nzToday, readGrant, withGrant,
   type ScheduledGrant, type ScheduledGrantStatus,
 } from './scheduled-grant'
+import { REEL_STANDING_AUTHORIZER, standingFaceHold } from './standing-reel-grant'
 import { readPublishOn } from '@/lib/social/week-pack/manifest'
 import { CLAIM_LEASE_MS, type PromoteDeps, type PromoteOrder, type TrafficRow } from './types'
 
@@ -101,6 +102,12 @@ function finishedBeforeInterrupt(order: PromoteOrder, row: TrafficRow): 'consume
 async function claimAndRun(deps: PromoteDeps, order: PromoteOrder, row: TrafficRow, input: ScheduledInput): Promise<ScheduledResult> {
   const ctx = await buildContext(deps, order)
   if ('ok' in ctx) return contextFailed(deps, order, row, ctx.status, ctx.error, input.dryRun)
+  const held = systemGrantFaceHold(order, readGrant(row.payload))
+  if (held) {
+    // Consent withdrawn or faces found after the system armed it: never public on a system grant; back to a person.
+    if (!input.dryRun) await setGrant(deps, row, 'stale', held, ['armed'])
+    return result(order.id, 'stale', held, true)
+  }
   const today = input.dryRun && input.asOf ? input.asOf : nzToday(deps.now())
   const publishOn = readPublishOn(order.brief)
   const current = {
@@ -129,6 +136,13 @@ async function claimAndRun(deps: PromoteDeps, order: PromoteOrder, row: TrafficR
   const commentFailed = 'first_comment_status' in done.data && done.data.first_comment_status === 'failed'
   await setGrant(deps, row, 'consumed', commentFailed ? FIRST_COMMENT_FAILED : done.kind)
   return result(order.id, done.kind === 'synced' ? 'synced' : 'published', commentFailed ? FIRST_COMMENT_FAILED : done.kind, commentFailed)
+}
+
+/** The face rule binds system grants only; a person's grant is the person's call (standing-reel-grant.ts). */
+function systemGrantFaceHold(order: PromoteOrder, grant: ScheduledGrant | null): string | null {
+  if (grant?.authorized_by !== REEL_STANDING_AUTHORIZER) return null
+  const hold = standingFaceHold(order)
+  return hold ? `face_hold:${hold}` : null
 }
 
 async function platformWasCalled(deps: PromoteDeps, row: TrafficRow): Promise<boolean> {

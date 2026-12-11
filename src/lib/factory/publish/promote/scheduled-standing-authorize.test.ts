@@ -35,6 +35,9 @@ interface World {
   orderStatus: string
   publishOn: string | null
   excluded: boolean
+  /** Identifiable faces per 马良 v2 check; null = not checked. */
+  faces: number[] | null
+  consent: Record<string, unknown> | null
   row: TrafficRow
   meta: MetaReelView
   log: string[]
@@ -50,7 +53,7 @@ interface World {
 function makeWorld(): World {
   return {
     endcard: { cta: 'Book now', url: 'https://example.com/tour' }, alerts: [],
-    orderStatus: 'published', publishOn: TODAY, excluded: false,
+    orderStatus: 'published', publishOn: TODAY, excluded: false, faces: [], consent: null,
     row: { id: ROW_ID, client_id: CLIENT_ID, payload: { work_order_id: ORDER_ID, platform: 'facebook', page_id: PAGE, video_id: VIDEO, video_state: 'DRAFT', published_at: '2026-10-19T00:00:00.000Z' } },
     meta: { published: false, fromId: PAGE, description: `${CAPTION}⁣​‌`, updatedTime: '2026-10-19T12:00:00.000Z', permalink: '/reel/2222222222/' },
     log: [], readError: null, redlineWord: 'badword', seq: 0, orderUpdatedAt: 'u1',
@@ -67,10 +70,14 @@ function makeDeps(w: World): PromoteDeps {
         const brief = {
           copy: { caption: CAPTION, endcard: w.endcard },
           ...(w.publishOn ? { weekly_pack: { publish_on: w.publishOn, ...(w.excluded ? { excluded_by_card: { run_id: 'card-1' } } : {}) } } : {}),
+          ...(w.consent ? { talent_consent: w.consent } : {}),
+        }
+        const maliang = w.faces === null ? {} : {
+          maliang_check: { check_version: 'v2', status: 'pass', identifiable_faces: w.faces.map((count) => ({ count, t_start: 0, t_end: 5 })) },
         }
         return {
           id: ORDER_ID, client_id: CLIENT_ID, status: w.orderStatus, master_brief_id: 'mb1', brief,
-          output: { quality_checklist_auto: [] }, review_ref: { approved_at: '2026-10-19T01:00:00.000Z', checklist_human: [] },
+          output: { quality_checklist_auto: [], ...maliang }, review_ref: { approved_at: '2026-10-19T01:00:00.000Z', checklist_human: [] },
           published_ref: structuredClone(w.publishedRef), updated_at: w.orderUpdatedAt,
         }
       },
@@ -263,6 +270,61 @@ describe('常设授权：系统写跟周卡一样的「到点公开」授权', (
     const r = await arm()
     expect(r.outcome).toBe('skipped')
     expect(grant()).toMatchObject({ authorized_by: ADMIN, fingerprint: 'fp-person' })
+  })
+})
+
+describe('客人正脸片：没登记出镜同意，系统不授权、到点也不公开（PM 12-11）', () => {
+  const GUEST_CONSENT = {
+    status: 'granted', scope: ['facebook_organic'], subject: 'guest couple', confirmed_by: ADMIN,
+    confirmed_at: '2026-12-11T00:00:00.000Z', evidence: 'client confirmed by email',
+  }
+
+  it('当天的正脸片、没登记同意 → 不授权、不读 Facebook、要人看；到点也不公开', async () => {
+    w.faces = [1]
+    expect(await arm()).toMatchObject({ outcome: 'blocked', reason: 'face_hold:faces_need_consent', needs_person: true })
+    expect(grant()).toBeNull()
+    expect(w.log).toEqual([])
+    expect(await run(true)).toMatchObject({ outcome: 'no_grant' })
+    expect(w.log).not.toContain('meta.promote')
+  })
+
+  it('明天的正脸片 → 一样不授权，但先不打扰人', async () => {
+    w.faces = [1]
+    w.publishOn = '2026-10-21'
+    expect(await arm()).toMatchObject({ outcome: 'blocked', reason: 'face_hold:faces_need_consent', needs_person: false })
+    expect(grant()).toBeNull()
+  })
+
+  it('马良还没看过这条 → 不授权', async () => {
+    w.faces = null
+    expect(await arm()).toMatchObject({ outcome: 'blocked', reason: 'face_hold:faces_unchecked' })
+    expect(grant()).toBeNull()
+  })
+
+  it('登记了主页可用的同意 → 照常授权、到点公开', async () => {
+    w.faces = [1]
+    w.consent = GUEST_CONSENT
+    expect(await arm()).toMatchObject({ outcome: 'armed' })
+    expect(await run(true)).toMatchObject({ outcome: 'published' })
+  })
+
+  it('授权后同意被撤回 → 到点不公开，系统授权作废，要人看', async () => {
+    w.faces = [1]
+    w.consent = GUEST_CONSENT
+    expect(await arm()).toMatchObject({ outcome: 'armed' })
+    w.consent = null
+    expect(await run(true)).toMatchObject({ outcome: 'stale', reason: 'face_hold:faces_need_consent', needs_person: true })
+    expect(w.log).not.toContain('meta.promote')
+    expect(grant()?.status).toBe('stale')
+    expect(await arm()).toMatchObject({ outcome: 'blocked' })
+    expect(grant()?.status).toBe('stale')
+  })
+
+  it('人在周卡上亲手批的正脸片 → 按人的决定公开（这条规则只管系统授权）', async () => {
+    expect(await arm()).toMatchObject({ outcome: 'armed' })
+    putGrant({ fingerprint: grant()?.fingerprint })
+    w.faces = [1]
+    expect(await run(false)).toMatchObject({ outcome: 'published' })
   })
 })
 

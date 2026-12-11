@@ -4,8 +4,13 @@
  * Why (PM 2026-12-10/11): a Reel waited for a person to approve the whole week on the week card; when nobody did, it
  * never went public. A client may now let the system arm the same "go public on its day" grant the week card arms,
  * for every Reel that passes the existing gates (factory review checklist, on-camera consent, tour catalog re-check,
- * one draft only, content fingerprint). Nothing here adds or removes a gate: the executor re-runs all of them at the
- * client's publish hour exactly as for a week-card grant.
+ * one draft only, content fingerprint). The executor re-runs all of them at the client's publish hour exactly as for a
+ * week-card grant.
+ *
+ * One gate is added for system grants only (PM 2026-12-11: "可以带正脸，都应拿到客户的 consent"): the system never
+ * arms a Reel in which the face check saw an identifiable person unless that work order records on-camera consent
+ * covering the Facebook Page — and never one whose faces were not checked. Such a Reel stays with a person on the
+ * week card. The executor checks it again before going public, so consent withdrawn after arming still stops it.
  *
  * Switches: per client `publishing_calendar_config.reel_auto_authorize = { enabled: true, basis: "<who said so>" }`
  * (default off; no basis = off), plus one global kill switch (`REEL_AUTO_AUTHORIZE_OFF`) that sends every client back
@@ -13,6 +18,7 @@
  * Nothing here names a client or an industry.
  */
 import { isAutoAuthorizeKilled } from '@/lib/social/story-lite/auto-authorize-rules'
+import { identifiableFaceCount, readTalentConsent } from '@/lib/factory/talent-consent'
 import type { ScheduledGrant } from './scheduled-grant'
 
 /** Global kill switch. Unset, empty or 'false' = standing authorisation allowed; ANY other value = off. */
@@ -67,8 +73,28 @@ export function addDays(date: string, days: number): string {
   return new Date(t).toISOString().slice(0, 10)
 }
 
+/** Why a system grant must not stand behind this Reel; null = the face rule is met. */
+export type FaceHold = 'consent_invalid' | 'faces_unchecked' | 'faces_need_consent'
+
+/**
+ * The face rule for system grants (see the file header). Fail-closed: an unreadable consent record or a Reel the face
+ * check has not looked at is held. Consent counts only when granted for the Facebook Page (`facebook_organic`).
+ */
+export function standingFaceHold(order: { brief: unknown; output: unknown }): FaceHold | null {
+  const consent = readTalentConsent(order.brief)
+  if (consent === 'invalid') return 'consent_invalid'
+  const faces = identifiableFaceCount(order.output)
+  if (faces === null) return 'faces_unchecked'
+  if (faces === 0) return null
+  return consent !== null && consent.status === 'granted' && consent.scope.includes('facebook_organic') ? null : 'faces_need_consent'
+}
+
+export function isFaceHold(reason: string): reason is FaceHold {
+  return reason === 'consent_invalid' || reason === 'faces_unchecked' || reason === 'faces_need_consent'
+}
+
 export type ArmSkip =
-  | 'excluded_by_card' | 'no_publish_day' | 'day_passed' | 'too_far_ahead'
+  | FaceHold | 'excluded_by_card' | 'no_publish_day' | 'day_passed' | 'too_far_ahead'
   | 'already_armed' | 'person_grant_kept' | 'revoked_by_person' | 'grant_in_progress' | 'grant_needs_person'
 
 export type ArmDecision = { arm: true } | { arm: false; reason: ArmSkip }
@@ -89,13 +115,16 @@ export function standingArmDecision(input: {
   publishOn: unknown
   today: string
   excluded: boolean
+  /** The face rule's verdict for this Reel (standingFaceHold). */
+  faceHold: FaceHold | null
   fingerprint: string | null
 }): ArmDecision {
-  const { prior, publishOn, today, excluded, fingerprint } = input
+  const { prior, publishOn, today, excluded, faceHold, fingerprint } = input
   if (excluded) return skip('excluded_by_card')
   if (typeof publishOn !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(publishOn)) return skip('no_publish_day')
   if (publishOn < today) return skip('day_passed')
   if (publishOn > addDays(today, STANDING_ARM_DAYS_AHEAD)) return skip('too_far_ahead')
+  if (faceHold) return skip(faceHold)
   if (!prior) return { arm: true }
   switch (prior.status) {
     case 'revoked': return skip('revoked_by_person')
