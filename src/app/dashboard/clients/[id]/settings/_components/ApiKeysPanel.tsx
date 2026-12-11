@@ -43,6 +43,7 @@ const NAME_MAX = 80
 export function ApiKeysPanel({ clientId }: Props) {
   const [state,       setState]       = useState<PanelState>({ phase: 'loading' })
   const [nameDraft,   setNameDraft]   = useState('')
+  const [deskDevice,  setDeskDevice]  = useState(false)
   const [issuing,     setIssuing]     = useState(false)
   const [issueErr,    setIssueErr]    = useState<string | null>(null)
   const [reveal,      setReveal]      = useState<IssuedKey | null>(null)
@@ -85,7 +86,7 @@ export function ApiKeysPanel({ clientId }: Props) {
       const res = await fetch(`/api/clients/${clientId}/api-keys`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name }),
+        body: JSON.stringify(deskDevice ? { name, purpose: 'desk_device' } : { name }),
       })
       if (!res.ok) {
         const { error } = (await res.json().catch(() => ({}))) as { error?: string }
@@ -94,6 +95,7 @@ export function ApiKeysPanel({ clientId }: Props) {
       const { key } = (await res.json()) as { key: IssuedKey }
       setReveal(key)               // plaintext lives ONLY in this local state
       setNameDraft('')
+      setDeskDevice(false)
       await load()                 // refresh list to show the new key
     } catch (err) {
       setIssueErr(err instanceof Error ? err.message : String(err))
@@ -111,7 +113,7 @@ export function ApiKeysPanel({ clientId }: Props) {
     // confirm dialog blocks the thread, so a double-click still can't slip
     // past the line-107 guard while the dialog is open.
     if (!confirm(
-      `吊销 "${row.name}" (${row.key_prefix}…) 后，客户的 Claude 将立即断连，不可恢复。\n\n确定吊销？`,
+      `吊销 "${row.name}" (${row.key_prefix}…) 后，${row.scopes.includes('read:device') ? '这台桌面设备' : '客户的 Claude'}将立即断连，不可恢复。\n\n确定吊销？`,
     )) return
     revokingIdRef.current = row.id
     setRevokingId(row.id)
@@ -244,6 +246,15 @@ export function ApiKeysPanel({ clientId }: Props) {
             {issuing ? '生成中…' : '生成 Key'}
           </button>
         </div>
+        <label className="mt-2 flex items-center gap-2 text-xs text-slate-600">
+          <input
+            type="checkbox"
+            checked={deskDevice}
+            onChange={(e) => setDeskDevice(e.target.checked)}
+            disabled={issuing}
+          />
+          桌面小精灵设备钥匙（只能读桌面看板数据，不能用于 Claude）
+        </label>
         {issueErr && (
           <p className="mt-2 text-xs text-red-600">⚠ {issueErr}</p>
         )}
@@ -270,6 +281,11 @@ export function ApiKeysPanel({ clientId }: Props) {
                     <span className="truncate text-sm font-bold text-slate-800">
                       {row.name}
                     </span>
+                    {row.scopes.includes('read:device') && (
+                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-700">
+                        桌面设备
+                      </span>
+                    )}
                     {isRevoked ? (
                       <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600">
                         ● 已吊销
