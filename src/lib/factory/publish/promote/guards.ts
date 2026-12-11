@@ -3,11 +3,12 @@
 // 本文件只放纯函数:无网络、无数据库、无时钟、无随机。所有外部依赖由调用方注入。
 // 目的:把「能不能转公开」的判断集中到一处,便于单测穷举,也便于 fail-closed 审计。
 
+import { reviewReceiptPasses } from '../../ai-review'
 import { createHash, timingSafeEqual } from 'node:crypto'
 import {
   REEL_AUTO_CHECK_KEYS,
   checklistPasses,
-  humanKeysForReviewRef,
+  
   validateContentChecklist,
 } from '@/lib/social/content-review'
 import { isOnPlatformOrderStatus, isUploadedUnpublishedDraft } from '@/lib/factory/platform-draft-status'
@@ -127,24 +128,18 @@ function checkOrderState(order: PromoteOrder): PrecheckResult | null {
   return null
 }
 
-/** 审片清单:人工清单与自动清单都必须存在、完整且全部通过。 */
+/** 审片清单:审核回执(真人，或如实记为 AI 审核)与自动清单都必须存在、完整且全部通过。 */
 function checkChecklists(order: PromoteOrder): PrecheckResult | null {
   const reviewRef = asRecord(order.review_ref)
   const output = asRecord(order.output)
-  const humanChecklist = validateContentChecklist(
-    reviewRef['checklist_human'],
-    humanKeysForReviewRef(reviewRef),
-    'HUMAN',
-  )
   const autoChecklist = validateContentChecklist(
     output['quality_checklist_auto'],
     REEL_AUTO_CHECK_KEYS,
     'AUTO',
   )
   if (
-    !humanChecklist.ok ||
+    !reviewReceiptPasses(reviewRef) ||
     !autoChecklist.ok ||
-    !checklistPasses(humanChecklist.items) ||
     !checklistPasses(autoChecklist.items)
   ) {
     return { ok: false, status: 409, error: '审片清单缺失、未完成或未通过,不能转公开' }
