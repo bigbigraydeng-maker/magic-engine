@@ -4,6 +4,7 @@
 //   published_ref 硬事务(先落回执再三落库,三落库尽力而为可后补)。
 // P0.1a 只实现 FacebookReelAdapter(Oztop);加新平台 = 多注册个 adapter,主体不改。
 
+import { reviewReceiptPasses } from '../ai-review'
 import { randomUUID } from 'node:crypto'
 import { ZodError } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase'
@@ -19,7 +20,7 @@ import {
   recordReelContractFailure,
 } from './reel-event-contract-failure'
 import { sendInngestEvent } from '@/lib/workflows/inngest-event'
-import { REEL_AUTO_CHECK_KEYS, checklistPasses, humanKeysForReviewRef, validateContentChecklist } from '@/lib/social/content-review'
+import { REEL_AUTO_CHECK_KEYS, checklistPasses,  validateContentChecklist } from '@/lib/social/content-review'
 import { buildReelFirstComment, buildReelPostCaption } from '@/lib/social/reel-publishing'
 import { ASSET_ONLY_NOT_PUBLISHABLE, isAssetOnly } from '../deliverable'
 import { CONSENT_REASON_ZH, consentVerdict } from '@/lib/factory/talent-consent'
@@ -289,9 +290,8 @@ async function processOne(wo: Record<string, unknown>, opts: PublishOptions, rec
   // provider lookup/upload. This also quarantines legacy `approved` rows that
   // predate structured review checklists.
   const reviewRef = (wo['review_ref'] ?? {}) as Record<string, unknown>
-  const humanChecklist = validateContentChecklist(reviewRef['checklist_human'], humanKeysForReviewRef(reviewRef), 'HUMAN')
   const autoChecklist = validateContentChecklist(output['quality_checklist_auto'], REEL_AUTO_CHECK_KEYS, 'AUTO')
-  if (!humanChecklist.ok || !autoChecklist.ok || !checklistPasses(humanChecklist.items) || !checklistPasses(autoChecklist.items)) {
+  if (!reviewReceiptPasses(reviewRef) || !autoChecklist.ok || !checklistPasses(autoChecklist.items)) {
     await markFailed(id, attempts, 'approval checklist missing, incomplete, failed, or not measured', true)
     return { order_id: id, result: 'failed', detail: 'approval_checklist_incomplete' }
   }
