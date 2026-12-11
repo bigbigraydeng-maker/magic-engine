@@ -1288,7 +1288,7 @@ describe('worker-generated narration (brief.remotion.narration)', () => {
     const res = await run(env, deps, narratedWo())
     expect(res).toEqual({ ok: true, cost: 0 })
     expect(generateNarrationFn).toHaveBeenCalledTimes(1)
-    expect(loaded.voiceover).toEqual({ file: 'vo/narration.mp3', gain: 1, duckMusicTo: 0.25 })
+    expect(loaded.voiceover).toEqual({ file: 'vo/narration.mp3', gain: 1.8, duckMusicTo: 0.1 })
     expect(loaded.words.map((w) => w.text)).toEqual(['Hello there.', 'Call us today.'])
     expect(loaded.shots.reduce((s, x) => s + x.beats, 0)).toBe(loaded.totalBeats)
     expect(staged).toBe('VOICE-BYTES')

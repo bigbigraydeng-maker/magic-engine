@@ -139,7 +139,7 @@ describe('applyNarrationToProps / buildNarratedMontage', () => {
     const p = plan()
     const g = await gen(p, { fetchFn: okFetch(p.texts) })
     const props = applyNarrationToProps({ props: MONTAGE_BASE, plan: p, captions: g.captions })
-    expect(props.voiceover).toEqual({ file: NARRATION_FILE, gain: 1, duckMusicTo: 0.25 })
+    expect(props.voiceover).toEqual({ file: NARRATION_FILE, gain: 1.8, duckMusicTo: 0.1 })
     expect(props.shots.reduce((s, x) => s + x.beats, 0)).toBe(props.totalBeats)
     expect(props.words.map((w) => w.clipTag ?? null)).toEqual([null, 'suzhou', 'west-lake', 'bund', null, 'bund', null])
     expect(MONTAGE_BASE.words).toEqual([])

@@ -106,8 +106,8 @@ export function parseNarrationBrief(raw, policy) {
 
   const tailSec = raw.tailSec === undefined ? DEFAULT_TAIL_SEC : raw.tailSec
   if (!(typeof tailSec === 'number' && tailSec >= 0 && tailSec <= 6)) fail('narration.tailSec 必须是 0-6 秒')
-  const gain = raw.gain === undefined ? 1 : raw.gain
-  const duckMusicTo = raw.duckMusicTo === undefined ? 0.25 : raw.duckMusicTo
+  const gain = raw.gain === undefined ? 1.8 : raw.gain
+  const duckMusicTo = raw.duckMusicTo === undefined ? 0.1 : raw.duckMusicTo
   if (!(typeof gain === 'number' && gain >= 0.5 && gain <= 2)) fail('narration.gain 必须是 0.5-2')
   if (!(typeof duckMusicTo === 'number' && duckMusicTo >= 0.05 && duckMusicTo <= 1)) fail('narration.duckMusicTo 必须是 0.05-1')
 
