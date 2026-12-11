@@ -20,6 +20,7 @@ export type DraftBlock =
   | 'generation_failed'
   | 'preview_failed'
   | 'off_topic'
+  | 'incomplete_title'
   | 'hard_fact_rule'
   | 'ai_fact_judge'
   | 'unchanged_rewrite'
@@ -60,9 +61,9 @@ export function parseMaxFactRewrites(raw: unknown): number {
   return Math.min(raw, HARD_MAX_FACT_REWRITES)
 }
 
-/** Only a fact-check block earns a rewrite — an off-topic draft, a failed preview or an empty draft do not. */
-export function isFactBlock(attempt: MetaCycleDraftAttempt): boolean {
-  return attempt.blockedBy === 'hard_fact_rule' || attempt.blockedBy === 'ai_fact_judge'
+/** A fact block or an unfinished title earns a rewrite — an off-topic draft, a failed preview or an empty draft do not. */
+export function earnsRewrite(attempt: MetaCycleDraftAttempt): boolean {
+  return attempt.blockedBy === 'hard_fact_rule' || attempt.blockedBy === 'ai_fact_judge' || attempt.blockedBy === 'incomplete_title'
 }
 
 /**
@@ -87,7 +88,10 @@ export function listLostQualifiers(oldText: string, newText: string): string[] {
 /** What the generator is told about its blocked draft (English: it goes straight into the generation prompt). */
 export function buildRewriteFeedback(attempt: MetaCycleDraftAttempt, oldTitle: string, oldDesc: string): string {
   const parts: string[] = []
-  if (attempt.blockedBy === 'hard_fact_rule') {
+  if (attempt.blockedBy === 'incomplete_title') {
+    parts.push(`your title is not a finished phrase: ${attempt.reason}`)
+    parts.push('write a shorter title that reads as complete on its own, and keep every fact of the current text')
+  } else if (attempt.blockedBy === 'hard_fact_rule') {
     parts.push('a strict rule found your text changed the facts of the current text')
     if (attempt.droppedFacts.length > 0) parts.push(`put these exact words back, unchanged: ${attempt.droppedFacts.join('; ')}`)
     if (attempt.addedFacts.length > 0) parts.push(`remove these, the current text never states them: ${attempt.addedFacts.join('; ')}`)
@@ -104,6 +108,7 @@ const BLOCK_LABEL: Record<DraftBlock, string> = {
   generation_failed: 'AI 没写出稿',
   preview_failed: '预览失败',
   off_topic: '跑题检查',
+  incomplete_title: '标题完整性检查（半截话或超长）',
   hard_fact_rule: '硬规则（丢了或多加了具体事实）',
   ai_fact_judge: 'AI 事实核对',
   unchanged_rewrite: '重写稿跟被拦下的那一稿一字不差',
