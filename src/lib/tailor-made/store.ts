@@ -8,6 +8,7 @@ import {
   type TailorMadeStatus,
   type TailorMadeSummary,
 } from './types'
+import { withCleanFeeLines } from './normalise'
 
 /**
  * tailor_made_itineraries 表的读写。服务端专用（service_role）。
@@ -53,7 +54,10 @@ export async function getItinerary(
     .maybeSingle()
 
   if (error) throw new Error(`读取行程单失败：${error.message}`)
-  return (data as TailorMadeRecord) ?? null
+  if (!data) return null
+  const record = data as TailorMadeRecord
+  // 库里已有字符串形状的旧单：读出来就修好，顾问一编辑即按新形状保存
+  return { ...record, payload: withCleanFeeLines(record.payload) }
 }
 
 /**

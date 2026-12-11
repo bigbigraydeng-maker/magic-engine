@@ -1,6 +1,7 @@
 import type Anthropic from '@anthropic-ai/sdk'
 import { getAnthropicClientDirect, MODEL_SONNET } from '@/lib/anthropic/client'
 import type { TailorMadeItinerary } from './types'
+import { withCleanFeeLines } from './normalise'
 
 /**
  * 自然语言 → 行程单结构化数据。
@@ -308,5 +309,5 @@ export function applyPatch(
 
   // day 编号以数组顺序为准，避免模型给出跳号
   merged.days = (merged.days ?? []).map((d, i) => ({ ...d, day: i + 1 }))
-  return merged
+  return withCleanFeeLines(merged)
 }
