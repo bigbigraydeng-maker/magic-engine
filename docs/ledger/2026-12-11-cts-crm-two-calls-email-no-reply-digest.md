@@ -2,7 +2,7 @@
 id: 2026-12-11-cts-crm-two-calls-email-no-reply-digest
 title: CTS 跟进：两通没接才交 AI；邮件没回音提醒员工；每天早报列出今天要跟的人
 status: done
-owner: claude
+owner: agent
 decided_on: 2026-12-11
 source: session:70fc3f5a
 client: CTS Tours NZ
