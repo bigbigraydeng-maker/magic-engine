@@ -1099,6 +1099,8 @@ describe('外呼没人接不算已联系', () => {
     const r = segmentContact(c, NOW)
     expect(r.segment).toBe('new_untouched')
     expect(r.lastTouchAt).toBe(new Date('2026-07-26T06:00:00Z').toISOString())
+    // 理由要说清楚打过、没接，提示打第二通（PM 2026-12-11「打两通」）
+    expect(r.reason).toMatch(/打过 1 通没接 —— 换个时段再打一次/)
   })
 
   it('同样一通但接通了（没带 unansweredCall）→ 算我们联系过', () => {
@@ -1394,5 +1396,25 @@ describe('说过「不感兴趣」之后自己又找上门 → 拿回来（PM 20
     const again = call('2026-07-24T00:00:00Z', 'not_interested')
     const c = contact({ touchpoints: [declined, form('2026-07-10T00:00:00Z'), again] })
     expect(segmentContact(c, NOW).segment).toBe('excluded')
+  })
+})
+
+describe('我们发了邮件、客人一直没回（PM 2026-12-11）', () => {
+  const lead = form('2026-07-10T06:00:00Z')
+  const spoke = call('2026-07-11T06:00:00Z', 'spoke')
+  const mail = (at: string, extra: Record<string, unknown> = {}) => ({ channel: 'email', direction: 'outbound' as const, occurredAt: at, ...extra })
+
+  it('报价邮件发了 5 天没回 → 留在今天名单，提示打电话问问', () => {
+    const r = segmentContact(contact({ touchpoints: [lead, spoke, mail('2026-07-21T06:00:00Z')] }), NOW)
+    expect(r.segment).toBe('stale_conversation')
+    expect(r.reason).toBe('我们 5 天前发了邮件，客人一直没回 —— 打个电话问问')
+  })
+  it('才发了 1 天：照旧，不提醒', () => {
+    const r = segmentContact(contact({ touchpoints: [lead, spoke, mail('2026-07-25T06:00:00Z')] }), NOW)
+    expect(r.reason).not.toMatch(/发了邮件/)
+  })
+  it('系统群发的信不算我们发的邮件', () => {
+    const r = segmentContact(contact({ touchpoints: [lead, spoke, mail('2026-07-21T06:00:00Z', { automated: true })] }), NOW)
+    expect(r.reason).not.toMatch(/发了邮件/)
   })
 })

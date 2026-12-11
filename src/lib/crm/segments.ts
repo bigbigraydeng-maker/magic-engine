@@ -326,6 +326,8 @@ export interface SegmentResult {
    * 动作就不该再是「打给他」—— 是「记下一步」（PM 2026-10-29，Chris Anthony）。只在这一条规则里为 true。
    */
   afterCall?: boolean
+  /** Why this guest needs a nudge in the daily email (PM 2026-12-11): a second call is due, or our email got no reply. */
+  followUp?: 'second_call' | 'email_no_reply'
   /** 一句人话，告诉销售为什么这个人在今天的名单上。 */
   reason: string
   /**
@@ -457,6 +459,9 @@ const REHEATED_MIN_DAYS = 14
  * 30 天内 185 人（做不完）。
  */
 const FRESH_LEAD_DAYS = 14
+
+/** 我们发了邮件、客人这么多天没回，就提醒打电话问问（PM 2026-12-11：报价发出第 3 天）。 */
+export const EMAIL_NO_REPLY_DAYS = 3
 
 /** 逾期超过这个时长的「约定回电」视为解析错误，不再进名单。 */
 const STALE_CALLBACK_MS = 14 * 86_400_000
@@ -998,6 +1003,15 @@ export function segmentContact(
     }
     // 没有任何一条客人来信的时间（lastInbound 为 0，比如只有一个名字/号码的新建客人）时，
     // 不能拿 0 当时间去算 —— 会算出「进线 20739 天」（从 1970 年起）。没有时间就不说时间。
+    // 电话系统拨过、没人接（不算联系上，PM 10-12）：仍在这一段，但要说清楚 —— 销售该做的是
+    // 换个时段打第二通，不是当成从没碰过（PM 2026-12-11「打两通」）。
+    const unanswered = tps.filter((t) => t.channel === 'phone' && t.direction === 'outbound' && t.unansweredCall)
+    if (unanswered.length > 0) {
+      const lastFail = Math.max(...unanswered.map((t) => ts(t.occurredAt)))
+      const failDays = Math.floor((nowMs - lastFail) / 86_400_000)
+      const when = failDays <= 0 ? '今天' : `${failDays} 天前`
+      return { ...make('new_untouched', `${when}打过 ${unanswered.length} 通没接 —— 换个时段再打一次`, 'phone'), followUp: 'second_call' as const }
+    }
     if (lastInbound === 0) return make('new_untouched', '进线了，还没人联系', 'phone')
     return make('new_untouched', `进线 ${humanGap(nowMs - lastInbound)} 还没人联系`, 'phone')
   }
@@ -1086,6 +1100,14 @@ export function segmentContact(
   //    以前它被并进「以后才走」还贴上「打了是打扰」的标签埋进折叠区，
   //    等于系统亲手弄丢了这些人。现在单独成桶、进今天的名单。
   const staleDays = lastAny > 0 ? Math.floor((nowMs - lastAny) / 86_400_000) : 0
+  // 最后一次是我们发的邮件（报价、行程、回答问题），客人一直没回：说清楚是「邮件没回音」，
+  // 提醒打个电话问问（PM 2026-12-11：员工 info@ 发了报价，之后没人跟 —— 近 60 天 119 位）。
+  const lastHumanOut = messages
+    .filter((t) => t.direction === 'outbound' && !t.automated)
+    .sort((a, b) => ts(b.occurredAt) - ts(a.occurredAt))[0]
+  if (lastHumanOut?.channel === 'email' && lastOutbound >= lastInbound && staleDays >= EMAIL_NO_REPLY_DAYS) {
+    return { ...make('stale_conversation', `我们 ${staleDays} 天前发了邮件，客人一直没回 —— 打个电话问问`, 'phone'), followUp: 'email_no_reply' as const }
+  }
   return make(
     'stale_conversation',
     staleDays > 0 ? `聊过一轮就断了，${staleDays} 天没动静` : '聊过一轮，还没约下次',
