@@ -8,9 +8,9 @@ import { computeFingerprint } from './guards'
 import { mutatePayload, readAuth, withAuth } from './payload-lock'
 import {
   FIRST_COMMENT_FAILED, checkGrant, claimedGrant, grantWithStatus, isLeaseExpired, nzToday, readGrant, withGrant,
-  type ScheduledGrant, type ScheduledGrantStatus,
+  withFaceWaiver, type FaceWaiver, type ScheduledGrant, type ScheduledGrantStatus,
 } from './scheduled-grant'
-import { REEL_STANDING_AUTHORIZER, standingFaceHold } from './standing-reel-grant'
+import { REEL_STANDING_AUTHORIZER, standingFaceCheck, type FaceCheckResult } from './standing-reel-grant'
 import { readPublishOn } from '@/lib/social/week-pack/manifest'
 import { CLAIM_LEASE_MS, type PromoteDeps, type PromoteOrder, type TrafficRow } from './types'
 
@@ -24,6 +24,8 @@ export interface ScheduledResult {
   reason: string
   /** true when a person must act (the to-do reader shows these). */
   needs_person: boolean
+  /** Set when a system grant went public (or, in a practice run, would) only because the client switched the face rule off. */
+  face_waiver?: FaceWaiver
 }
 
 export interface ScheduledInput {
@@ -34,6 +36,8 @@ export interface ScheduledInput {
   dryRun: boolean
   /** Practice runs only: check as if today were this NZ date (YYYY-MM-DD). Ignored for real runs. */
   asOf?: string
+  /** The basis on which this client's face rule is off right now (readFaceCheckWaiver); absent or null = enforced. */
+  faceWaiver?: string | null
 }
 
 const result = (order_id: string, outcome: ScheduledOutcome, reason: string, needs_person: boolean): ScheduledResult =>
@@ -102,12 +106,25 @@ function finishedBeforeInterrupt(order: PromoteOrder, row: TrafficRow): 'consume
 async function claimAndRun(deps: PromoteDeps, order: PromoteOrder, row: TrafficRow, input: ScheduledInput): Promise<ScheduledResult> {
   const ctx = await buildContext(deps, order)
   if ('ok' in ctx) return contextFailed(deps, order, row, ctx.status, ctx.error, input.dryRun)
-  const held = systemGrantFaceHold(order, readGrant(row.payload))
-  if (held) {
-    // Consent withdrawn or faces found after the system armed it: never public on a system grant; back to a person.
+  const face = systemGrantFaceCheck(order, readGrant(row.payload), input.faceWaiver ?? null)
+  const held = face.hold ? `face_hold:${face.hold}` : null
+  if (held && !ctx.view.published) {
+    // Consent withdrawn, faces found, or the face rule switched back on after the system armed it: back to a person.
     if (!input.dryRun) await setGrant(deps, row, 'stale', held, ['armed'])
     return result(order.id, 'stale', held, true)
   }
+  const done = await claimAndPublish(deps, order, row, ctx, input, face.waiver)
+  // Already public on Facebook: nothing left to hold, so the bookkeeping is finished, but a person is still told.
+  return held && done.outcome === 'synced' ? { ...done, reason: held, needs_person: true } : done
+}
+
+/** The result with the waiver that stands behind it, when there is one. */
+const noted = (r: ScheduledResult, waiver: FaceWaiver | null | undefined): ScheduledResult => (waiver ? { ...r, face_waiver: waiver } : r)
+
+/** Every gate has passed: check the grant, claim it and go public (a practice run stops after checking the grant). */
+async function claimAndPublish(
+  deps: PromoteDeps, order: PromoteOrder, row: TrafficRow, ctx: PromoteContext, input: ScheduledInput, faceWaiver: FaceWaiver | null,
+): Promise<ScheduledResult> {
   const today = input.dryRun && input.asOf ? input.asOf : nzToday(deps.now())
   const publishOn = readPublishOn(order.brief)
   const current = {
@@ -119,30 +136,32 @@ async function claimAndRun(deps: PromoteDeps, order: PromoteOrder, row: TrafficR
   }
   if (input.dryRun) {
     const chk = checkGrant({ grant: readGrant(row.payload), ...current })
-    return chk.ok ? result(order.id, 'dry_run_ok', 'all_gates_pass', false) : result(order.id, 'not_due', chk.reason, false)
+    return chk.ok ? noted(result(order.id, 'dry_run_ok', 'all_gates_pass', false), faceWaiver) : result(order.id, 'not_due', chk.reason, false)
   }
   const requestId = deps.uuid()
-  const claimed = await claimUnderGrant(deps, ctx, row, current, requestId, input.executedBy)
+  const claimed = await claimUnderGrant(deps, ctx, row, { ...current, faceWaiver }, requestId, input.executedBy)
   if (claimed.kind !== 'claimed') return claimed.result
+  // What the claimed grant says, not what was worked out before: a person may have approved it in between.
+  const recorded = readGrant(claimed.payload)?.face_waiver
   const done = await executeClaimed(deps, ctx, claimed.payload, requestId)
   if (!done.ok) {
     // Facebook already called = it may be public now: say "unknown", never "still a draft".
     const called = ctx.view.published || (await platformWasCalled(deps, row))
     const status: ScheduledGrantStatus = called ? 'unknown' : 'failed'
     await setGrant(deps, row, status, done.error.slice(0, 200))
-    return result(order.id, status, done.error.slice(0, 200), true)
+    return noted(result(order.id, status, done.error.slice(0, 200), true), called ? recorded : null)
   }
   // Public, but the first comment (the booking link) did not post: a person has to add it.
   const commentFailed = 'first_comment_status' in done.data && done.data.first_comment_status === 'failed'
   await setGrant(deps, row, 'consumed', commentFailed ? FIRST_COMMENT_FAILED : done.kind)
-  return result(order.id, done.kind === 'synced' ? 'synced' : 'published', commentFailed ? FIRST_COMMENT_FAILED : done.kind, commentFailed)
+  const outcome: ScheduledOutcome = done.kind === 'synced' ? 'synced' : 'published'
+  return noted(result(order.id, outcome, commentFailed ? FIRST_COMMENT_FAILED : done.kind, commentFailed), recorded)
 }
 
 /** The face rule binds system grants only; a person's grant is the person's call (standing-reel-grant.ts). */
-function systemGrantFaceHold(order: PromoteOrder, grant: ScheduledGrant | null): string | null {
-  if (grant?.authorized_by !== REEL_STANDING_AUTHORIZER) return null
-  const hold = standingFaceHold(order)
-  return hold ? `face_hold:${hold}` : null
+function systemGrantFaceCheck(order: PromoteOrder, grant: ScheduledGrant | null, waiverBasis: string | null): FaceCheckResult {
+  if (grant?.authorized_by !== REEL_STANDING_AUTHORIZER) return { hold: null, waiver: null }
+  return standingFaceCheck(order, waiverBasis)
 }
 
 async function platformWasCalled(deps: PromoteDeps, row: TrafficRow): Promise<boolean> {
@@ -176,7 +195,10 @@ async function claimUnderGrant(
   deps: PromoteDeps,
   ctx: PromoteContext,
   row: TrafficRow,
-  current: { today: string; currentPublishOn: string | null; currentFingerprint: string; isApprover: (e: string) => boolean },
+  current: {
+    today: string; currentPublishOn: string | null; currentFingerprint: string; isApprover: (e: string) => boolean
+    faceWaiver: FaceWaiver | null
+  },
   requestId: string,
   executedBy: string,
 ): Promise<Claimed> {
@@ -194,7 +216,10 @@ async function claimUnderGrant(
     const leaseLive = prior.status === 'claimed' && Date.parse(prior.claimed_at ?? '') + CLAIM_LEASE_MS > deps.now().getTime()
     if (leaseLive || prior.status === 'consumed') return `promote_${prior.status}`
     const nowIso = deps.now().toISOString()
-    const withClaim = withGrant(cur, claimedGrant(grant, requestId, executedBy, deps.now()))
+    const claimedNow = claimedGrant(grant, requestId, executedBy, deps.now())
+    // A Reel already public keeps what was recorded when it went out; a person's grant never carries a waiver.
+    const restamp = grant.authorized_by === REEL_STANDING_AUTHORIZER && !ctx.view.published
+    const withClaim = withGrant(cur, restamp ? withFaceWaiver(claimedNow, current.faceWaiver) : claimedNow)
     return withAuth(withClaim, {
       authorized_by: grant.authorized_by, authorized_at: grant.authorized_at, work_order_id: ctx.order.id,
       video_id: ctx.videoId, page_id: ctx.pageId, fingerprint: ctx.fingerprint, request_id: requestId,

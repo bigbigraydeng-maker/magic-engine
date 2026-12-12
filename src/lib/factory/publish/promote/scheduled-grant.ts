@@ -7,6 +7,17 @@ export const SCHEDULED_CLAIM_LEASE_MS = 10 * 60 * 1000
 export type ScheduledGrantStatus =
   | 'armed' | 'claimed' | 'consumed' | 'consumed_manual' | 'failed' | 'stale' | 'missed' | 'revoked' | 'unknown'
 
+/**
+ * Recorded when a system grant shows people without a consent record because the client switched that check off
+ * (standing-reel-grant.ts): what the face check saw, what consent record existed, and whose word it rests on.
+ */
+export interface FaceWaiver {
+  /** Identifiable people the face check counted; 'not_checked' when it never looked (never written as 0). */
+  faces_seen: number | 'not_checked'
+  consent_record: 'none' | 'granted'
+  basis: string
+}
+
 export interface ScheduledGrant {
   status: ScheduledGrantStatus
   work_order_id: string
@@ -22,6 +33,8 @@ export interface ScheduledGrant {
    * decide). Bound to the week card run that was clicked. Absent = YouTube does not follow.
    */
   youtube_follows?: { week_card_run_id: string }
+  /** System grants only: armed or published with the face check switched off for this client. */
+  face_waiver?: FaceWaiver
   attempt_id?: string
   claimed_at?: string
   executed_by?: string
@@ -47,6 +60,21 @@ function readFollows(v: unknown): { week_card_run_id: string } | null {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) return null
   const run = (v as Record<string, unknown>).week_card_run_id
   return isNonEmptyString(run) ? { week_card_run_id: run } : null
+}
+
+function readFaceWaiver(v: unknown): FaceWaiver | null {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return null
+  const { faces_seen, consent_record, basis } = v as Record<string, unknown>
+  const counted = typeof faces_seen === 'number' && Number.isInteger(faces_seen) && faces_seen >= 0
+  if (!counted && faces_seen !== 'not_checked') return null
+  if (consent_record !== 'none' && consent_record !== 'granted') return null
+  return isNonEmptyString(basis) ? { faces_seen: counted ? faces_seen : 'not_checked', consent_record, basis } : null
+}
+
+/** The grant with this waiver recorded, or with none (an earlier one no longer applies). */
+export function withFaceWaiver(grant: ScheduledGrant, waiver: FaceWaiver | null): ScheduledGrant {
+  const { face_waiver: _earlier, ...rest } = grant
+  return waiver ? { ...rest, face_waiver: waiver } : rest
 }
 
 /** Reads the grant stored under SCHEDULED_GRANT_KEY in a traffic-row payload; null when absent or malformed. */
@@ -75,6 +103,8 @@ export function readGrant(payload: Record<string, unknown>): ScheduledGrant | nu
   }
   const follows = readFollows(r.youtube_follows)
   if (follows) grant.youtube_follows = follows
+  const faceWaiver = readFaceWaiver(r.face_waiver)
+  if (faceWaiver) grant.face_waiver = faceWaiver
   if (typeof r.attempt_id === 'string') grant.attempt_id = r.attempt_id
   if (typeof r.claimed_at === 'string') grant.claimed_at = r.claimed_at
   if (typeof r.executed_by === 'string') grant.executed_by = r.executed_by
