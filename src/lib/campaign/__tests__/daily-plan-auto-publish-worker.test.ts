@@ -76,6 +76,7 @@ interface Setup {
   clientIds?: string[]
   weekPack?: AutoPublishWorkerDeps['readWeekPackApproval']
   standing?: AutoPublishWorkerDeps['readStandingAuthorization']
+  clientLive?: AutoPublishWorkerDeps['readClientLivePublish']
 }
 
 function publishedBody(date: string) {
@@ -128,6 +129,7 @@ function build(setup: Setup = {}) {
     runPublish,
     readWeekPackApproval: setup.weekPack ?? (async () => 'approved'),
     readStandingAuthorization: setup.standing ?? (async () => false),
+    ...(setup.clientLive ? { readClientLivePublish: setup.clientLive } : {}),
     emit,
   }
   return { deps, runPublish, claimAttempt, finishAttempt, emit }
@@ -926,5 +928,59 @@ describe('runAutoPublishSweep — the client standing authorisation', () => {
   it('a person grant is unaffected by the switch being off', async () => {
     const { deps } = build({ standing: async () => false })
     expect(resultsOf(await runAutoPublishSweep(deps))).toEqual([`${TODAY}:published`, `${TOMORROW}:published`])
+  })
+})
+
+describe('runAutoPublishSweep — the client live switch (system grants only)', () => {
+  const systemGrant = (overrides: Partial<AutoPublishAuthorization> = {}) =>
+    grant({ authorized_by_email: 'system:image-post-auto-authorize', authorized_by_user_id: '00000000-0000-4000-8000-00000000a0b0', ...overrides })
+
+  it('🔴 global switch off + standing on + client live on: publishes for real, marked live via the client switch', async () => {
+    const { deps, claimAttempt } = build({ grants: [systemGrant()], standing: async () => true, clientLive: async () => true, live: false, clientIds: [] })
+    const summary = await runAutoPublishSweep(deps)
+    expect(resultsOf(summary)).toEqual([`${TODAY}:published`, `${TOMORROW}:published`])
+    expect(summary.records.every(r => r.mode === 'live' && r.live_via === 'client_switch')).toBe(true)
+    expect(claimAttempt).toHaveBeenCalledTimes(2)
+  })
+
+  it('🔴 global switch off + client live off (or never wired, or unreadable): practice, nothing claimed', async () => {
+    for (const clientLive of [async () => false, undefined, async () => { throw new Error('db down') }]) {
+      const { deps, claimAttempt } = build({ grants: [systemGrant()], standing: async () => true, clientLive, live: false, clientIds: [] })
+      const summary = await runAutoPublishSweep(deps)
+      expect(summary.records.every(r => r.mode === 'practice' && r.live_via === undefined)).toBe(true)
+      expect(claimAttempt).not.toHaveBeenCalled()
+    }
+  })
+
+  it('🔴 the client live switch never acts without the standing switch', async () => {
+    const { deps, runPublish } = build({ grants: [systemGrant()], standing: async () => false, clientLive: async () => true, live: false })
+    expect(resultsOf(await runAutoPublishSweep(deps))).toEqual(['*:skipped(STANDING_AUTHORIZATION_OFF)'])
+    expect(runPublish).not.toHaveBeenCalled()
+  })
+
+  it('🔴 the client live switch never makes a person grant live', async () => {
+    const { deps, claimAttempt } = build({ standing: async () => true, clientLive: async () => true, live: false })
+    const summary = await runAutoPublishSweep(deps)
+    expect(summary.records.every(r => r.mode === 'practice')).toBe(true)
+    expect(claimAttempt).not.toHaveBeenCalled()
+  })
+
+  it('🔴 the client live switch turned off mid-sweep stops the sends that have not gone yet', async () => {
+    let reads = 0
+    // on for the opening check and the first date's re-check, then off
+    const { deps, runPublish } = build({
+      grants: [systemGrant()], standing: async () => true, clientLive: async () => ++reads <= 2, live: false, clientIds: [],
+    })
+    const summary = await runAutoPublishSweep(deps)
+    expect(runPublish.mock.calls.filter(c => c[0].command.no_publish === false).map(c => c[0].command.dates)).toEqual([[TODAY]])
+    expect(resultsOf(summary)).toEqual([`${TODAY}:published`, `${TOMORROW}:blocked(ABORTED_BEFORE_SEND)`])
+  })
+
+  it('with the global switch on, the client live switch is not consulted and records say live via env', async () => {
+    const clientLive = vi.fn(async () => false)
+    const { deps } = build({ grants: [systemGrant()], standing: async () => true, clientLive, live: true, clientIds: [] })
+    const summary = await runAutoPublishSweep(deps)
+    expect(summary.records.every(r => r.mode === 'live' && r.live_via === 'env')).toBe(true)
+    expect(clientLive).not.toHaveBeenCalled()
   })
 })

@@ -9,6 +9,7 @@ import {
   isImagePostAutoAuthorizeKilled,
   isSystemGrant,
   readImagePostAutoAuthorize,
+  readImagePostLivePublish,
   type PlanFacts,
 } from '../daily-plan-auto-authorize-rules'
 import type { AutoPublishAuthorization } from '../daily-plan-auto-publish'
@@ -48,6 +49,18 @@ describe('the client switch', () => {
       { image_post_auto_authorize: { enabled: true, basis: 'x'.repeat(301) } },
     ]) {
       expect(readImagePostAutoAuthorize(off)).toEqual({ enabled: false, basis: null })
+    }
+  })
+
+  it('🔴 the client live switch reads its own section by the same rules, never the standing one', () => {
+    expect(readImagePostLivePublish({ image_post_live_publish: { enabled: true, basis: ' PM said so ' } })).toEqual({ enabled: true, basis: 'PM said so' })
+    expect(readImagePostLivePublish({ image_post_auto_authorize: { enabled: true, basis: 'x' } })).toEqual({ enabled: false, basis: null })
+    expect(readImagePostAutoAuthorize({ image_post_live_publish: { enabled: true, basis: 'x' } })).toEqual({ enabled: false, basis: null })
+    for (const off of [
+      null, { image_post_live_publish: true }, { image_post_live_publish: { enabled: 'true', basis: 'x' } },
+      { image_post_live_publish: { enabled: true } }, { image_post_live_publish: { enabled: true, basis: 'x'.repeat(301) } },
+    ]) {
+      expect(readImagePostLivePublish(off)).toEqual({ enabled: false, basis: null })
     }
   })
 

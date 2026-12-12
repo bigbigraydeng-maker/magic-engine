@@ -19,14 +19,16 @@
  *   standing        a grant written by the system (the client's standing
  *                   authorisation, daily-plan-auto-authorize.ts) acts only while
  *                   that switch is on; it is re-read before every send. For
- *                   system grants the switch replaces the env allow-list; the
- *                   global live switch still applies (grantIsLive)
+ *                   system grants the switch replaces the env allow-list
+ *                   (grantIsLive)
  *   claim           one atomic row per (plan, date) before anything is sent;
  *                   a claim with no result is UNKNOWN_OUTCOME and is never retried
- *   mode            practice (dry run) unless the global live switch is on AND
- *                   (person's grant) the client is on the allow-list, or
- *                   (system grant) the client's standing switch is on;
- *                   practice writes nothing
+ *   mode            practice (dry run) unless (person's grant) the global live
+ *                   switch is on AND the client is on the allow-list, or
+ *                   (system grant) the client's standing switch is on AND
+ *                   either the global live switch or the client's own live
+ *                   switch is on (re-read before every send when it is the
+ *                   reason); practice writes nothing
  *   week pack       a live date needs the pack card for the week that contains
  *                   that date; missing, refused, or unreadable skips that date
  *                   (a client's waiver lets a missing/undecided card through;
@@ -113,6 +115,8 @@ export interface AutoPublishWorkerDeps {
   isGlobalAdmin: (email: string) => boolean
   /** The client's standing authorisation for image posts is on right now (a failed read must answer false). */
   readStandingAuthorization: (clientId: string) => Promise<boolean>
+  /** The client's own live switch for system grants is on right now (a failed read must answer false). Absent = off. */
+  readClientLivePublish?: (clientId: string) => Promise<boolean>
   /** The grant for this plan if it is still not revoked (null once revoked). */
   getActiveAuthorization: (planId: string, clientId: string) => Promise<AutoPublishAuthorization | null>
   loadPlanState: (planId: string, clientId: string) => Promise<PlanState | null>
@@ -141,6 +145,8 @@ export interface SweepDateRecord {
   plan_id: string
   date: string
   mode: 'live' | 'practice'
+  /** Why a live record is live: the deploy's global switch, or the client's own live switch. */
+  live_via?: 'env' | 'client_switch'
   /** What happened, or what a live sweep would have done. */
   result: string
   reason?: string
@@ -222,12 +228,20 @@ export async function runAutoPublishSweep(deps: AutoPublishWorkerDeps): Promise<
   for (const auth of grants) {
     const system = isSystemGrant(auth)
     const standing = system ? await standingOn(deps, auth.client_id) : false
-    const live = grantIsLive(deps.switches, auth.client_id, { systemGrant: system, standingOn: standing })
+    const clientLive = system && standing && !deps.switches.live ? await clientLiveOn(deps, auth.client_id) : false
+    const live = grantIsLive(deps.switches, auth.client_id, { systemGrant: system, standingOn: standing, clientLive })
     const mode: SweepDateRecord['mode'] = live ? 'live' : 'practice'
+    const liveVia: SweepDateRecord['live_via'] = live ? (deps.switches.live ? 'env' : 'client_switch') : undefined
     const note = (date: string, result: string, reason?: string, movedTo?: string) =>
       records.push({
-        client_id: auth.client_id, plan_id: auth.plan_id, date, mode, result,
-        ...(reason ? { reason } : {}), ...(movedTo ? { moved_to: movedTo } : {}),
+        client_id: auth.client_id,
+        plan_id: auth.plan_id,
+        date,
+        mode,
+        ...(liveVia ? { live_via: liveVia } : {}),
+        result,
+        ...(reason ? { reason } : {}),
+        ...(movedTo ? { moved_to: movedTo } : {}),
       })
 
     try {
@@ -453,6 +467,7 @@ export async function runAutoPublishSweep(deps: AutoPublishWorkerDeps): Promise<
         // Last-moment check, used twice: right after the claim and again just before the Facebook call.
         const grantStillGood = async (): Promise<boolean> => {
           if (isSystemGrant(auth) && !(await standingOn(deps, auth.client_id))) return false
+          if (liveVia === 'client_switch' && !(await clientLiveOn(deps, auth.client_id))) return false
           const grantNow = await deps.getActiveAuthorization(auth.plan_id, auth.client_id)
           return (
             grantNow !== null &&
@@ -535,6 +550,16 @@ export async function runAutoPublishSweep(deps: AutoPublishWorkerDeps): Promise<
 async function standingOn(deps: AutoPublishWorkerDeps, clientId: string): Promise<boolean> {
   try {
     return await deps.readStandingAuthorization(clientId)
+  } catch {
+    return false
+  }
+}
+
+/** The client's own live switch; absent or an error reading it is "off". */
+async function clientLiveOn(deps: AutoPublishWorkerDeps, clientId: string): Promise<boolean> {
+  if (deps.readClientLivePublish === undefined) return false
+  try {
+    return (await deps.readClientLivePublish(clientId)) === true
   } catch {
     return false
   }

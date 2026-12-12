@@ -151,17 +151,49 @@ export function isLiveFor(switches: AutoPublishSwitches, clientId: string): bool
 }
 
 /**
- * Whether one grant publishes for real. The global `live` switch is never bypassed. A person's grant also needs
- * the client on the allow-list; the system's standing grant needs the client's own standing switch instead — that
- * switch is the per-client opt-in, so it replaces the allow-list for system grants only, never for a person's.
+ * What the deployed environment holds for the live switches, without the values themselves: enough to tell
+ * "not set" from "set but not exactly `true`" (a space, a capital, quotes) from the run log alone.
+ */
+export interface LiveSwitchDiagnosis {
+  live_set: boolean
+  live_strict_true: boolean
+  /** True once surrounding spaces and quotes are dropped and the case ignored: the value was meant as `true`. */
+  live_loose_true: boolean
+  live_length: number
+  clients_set: boolean
+  clients_count: number
+}
+
+export function describeLiveSwitch(env: {
+  DAILY_PLAN_AUTO_PUBLISH_LIVE?: string
+  DAILY_PLAN_AUTO_PUBLISH_CLIENTS?: string
+}): LiveSwitchDiagnosis {
+  const raw = env.DAILY_PLAN_AUTO_PUBLISH_LIVE
+  const loose = (raw ?? '').trim().replace(/^["']+|["']+$/g, '').trim().toLowerCase()
+  const clients = readAutoPublishSwitches(env).clientIds
+  return {
+    live_set: raw !== undefined && raw !== '',
+    live_strict_true: raw === 'true',
+    live_loose_true: loose === 'true',
+    live_length: raw?.length ?? 0,
+    clients_set: (env.DAILY_PLAN_AUTO_PUBLISH_CLIENTS ?? '').trim() !== '',
+    clients_count: clients.length,
+  }
+}
+
+/**
+ * Whether one grant publishes for real. A person's grant needs the global `live` switch AND the client on the
+ * allow-list. The system's standing grant needs the client's standing switch, plus a live source: the global
+ * `live` switch, or the client's own live switch (`clientLive`, a per-client setting with a recorded basis). The
+ * client live switch never makes a person's grant live, and never acts without the standing switch.
  */
 export function grantIsLive(
   switches: AutoPublishSwitches,
   clientId: string,
-  grant: { systemGrant: boolean; standingOn: boolean },
+  grant: { systemGrant: boolean; standingOn: boolean; clientLive?: boolean },
 ): boolean {
-  if (!switches.live) return false
-  return grant.systemGrant ? grant.standingOn : isLiveFor(switches, clientId)
+  if (grant.systemGrant) return grant.standingOn && (switches.live || grant.clientLive === true)
+  return isLiveFor(switches, clientId)
 }
 
 // ─── Recall evidence ──────────────────────────────────────────────────────────

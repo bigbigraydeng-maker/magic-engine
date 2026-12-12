@@ -12,7 +12,9 @@ import {
   addDaysToDateString,
   classifyRunResult,
   decideClaim,
+  describeLiveSwitch,
   dueWindowDates,
+  grantIsLive,
   isLiveFor,
   isRecallBlocked,
   isStaleClaim,
@@ -131,6 +133,52 @@ describe('isLiveFor', () => {
 
   it('is false when the allow-list is empty', () => {
     expect(isLiveFor({ live: true, clientIds: [] }, 'c0000000-0000-0000-0000-000000000001')).toBe(false)
+  })
+})
+
+describe('grantIsLive', () => {
+  const CLIENT = 'c0000000-0000-0000-0000-000000000001'
+  const on = { live: true, clientIds: [CLIENT] }
+  const off = { live: false, clientIds: [CLIENT] }
+
+  it('a person grant: the global switch and the allow-list, never the client switches', () => {
+    expect(grantIsLive(on, CLIENT, { systemGrant: false, standingOn: false })).toBe(true)
+    expect(grantIsLive({ live: true, clientIds: [] }, CLIENT, { systemGrant: false, standingOn: true, clientLive: true })).toBe(false)
+    expect(grantIsLive(off, CLIENT, { systemGrant: false, standingOn: true, clientLive: true })).toBe(false)
+  })
+
+  it('🔴 a system grant: the standing switch plus the global switch OR the client live switch', () => {
+    expect(grantIsLive(on, CLIENT, { systemGrant: true, standingOn: true })).toBe(true)
+    expect(grantIsLive(off, CLIENT, { systemGrant: true, standingOn: true, clientLive: true })).toBe(true)
+    expect(grantIsLive(off, CLIENT, { systemGrant: true, standingOn: true, clientLive: false })).toBe(false)
+    expect(grantIsLive(off, CLIENT, { systemGrant: true, standingOn: true })).toBe(false)
+  })
+
+  it('🔴 a system grant never goes live without the standing switch, whatever else is on', () => {
+    expect(grantIsLive(on, CLIENT, { systemGrant: true, standingOn: false, clientLive: true })).toBe(false)
+    expect(grantIsLive(off, CLIENT, { systemGrant: true, standingOn: false, clientLive: true })).toBe(false)
+  })
+})
+
+describe('describeLiveSwitch', () => {
+  it('🔴 tells "not set" from "set but not exactly true" from "true", without the value', () => {
+    expect(describeLiveSwitch({})).toEqual({
+      live_set: false, live_strict_true: false, live_loose_true: false, live_length: 0, clients_set: false, clients_count: 0,
+    })
+    expect(describeLiveSwitch({ DAILY_PLAN_AUTO_PUBLISH_LIVE: 'true' })).toMatchObject({ live_set: true, live_strict_true: true, live_loose_true: true, live_length: 4 })
+    for (const meant of ['True', ' true', 'true ', '"true"', "'TRUE'", ' "true" ']) {
+      expect(describeLiveSwitch({ DAILY_PLAN_AUTO_PUBLISH_LIVE: meant })).toMatchObject({ live_set: true, live_strict_true: false, live_loose_true: true })
+    }
+    for (const notMeant of ['1', 'yes', 'false', 'truee']) {
+      expect(describeLiveSwitch({ DAILY_PLAN_AUTO_PUBLISH_LIVE: notMeant })).toMatchObject({ live_set: true, live_strict_true: false, live_loose_true: false })
+    }
+    expect(describeLiveSwitch({ DAILY_PLAN_AUTO_PUBLISH_LIVE: '' })).toMatchObject({ live_set: false, live_strict_true: false })
+  })
+
+  it('counts the allow-list without listing it', () => {
+    expect(describeLiveSwitch({ DAILY_PLAN_AUTO_PUBLISH_CLIENTS: ' a, b ,' })).toMatchObject({ clients_set: true, clients_count: 2 })
+    expect(describeLiveSwitch({ DAILY_PLAN_AUTO_PUBLISH_CLIENTS: '  ' })).toMatchObject({ clients_set: false, clients_count: 0 })
+    expect(JSON.stringify(describeLiveSwitch({ DAILY_PLAN_AUTO_PUBLISH_CLIENTS: 'secret-looking-id' }))).not.toContain('secret-looking-id')
   })
 })
 
