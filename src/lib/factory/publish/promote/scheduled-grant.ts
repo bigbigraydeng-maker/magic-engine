@@ -71,6 +71,24 @@ function readFaceWaiver(v: unknown): FaceWaiver | null {
   return isNonEmptyString(basis) ? { faces_seen: counted ? faces_seen : 'not_checked', consent_record, basis } : null
 }
 
+/** Reason on a system grant voided because a person had taken the Reel off (see isExcludedByCard). */
+export const EXCLUDED_BY_CARD = 'excluded_by_card'
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+/**
+ * A person took this reel off: it must never be approved from the list again, nor go public on a system grant.
+ * Anything written there counts, even in the wrong shape: the mark can be typed by hand, and a slip must not let a
+ * Reel somebody meant to stop go public.
+ */
+export function isExcludedByCard(brief: unknown): boolean {
+  const pack = isRecord(brief) ? brief.weekly_pack : null
+  const mark = isRecord(pack) ? pack.excluded_by_card : null
+  return mark !== undefined && mark !== null && mark !== false
+}
+
 /** The grant with this waiver recorded, or with none (an earlier one no longer applies). */
 export function withFaceWaiver(grant: ScheduledGrant, waiver: FaceWaiver | null): ScheduledGrant {
   const { face_waiver: _earlier, ...rest } = grant

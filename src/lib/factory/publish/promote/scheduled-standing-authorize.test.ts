@@ -35,6 +35,8 @@ interface World {
   orderStatus: string
   publishOn: string | null
   excluded: boolean
+  /** Written as the mark instead of the usual object. */
+  mark?: unknown
   /** Identifiable faces per 马良 v2 check; null = not checked. */
   faces: number[] | null
   checkStatus?: string
@@ -73,7 +75,7 @@ function makeDeps(w: World): PromoteDeps {
         const brief = {
           copy: { caption: w.caption ?? CAPTION, endcard: w.endcard },
           ...(w.engine ? { engine: w.engine } : {}),
-          ...(w.publishOn ? { weekly_pack: { publish_on: w.publishOn, ...(w.excluded ? { excluded_by_card: { run_id: 'card-1' } } : {}) } } : {}),
+          ...(w.publishOn ? { weekly_pack: { publish_on: w.publishOn, ...(w.excluded ? { excluded_by_card: w.mark === undefined ? { run_id: 'card-1' } : w.mark } : {}) } } : {}),
           ...(w.consent ? { talent_consent: w.consent } : {}),
         }
         const maliang = w.faces === null ? {} : {
@@ -477,6 +479,115 @@ describe('客户关掉正脸检查（PM 2026-12-13）：授权和公开前两处
     w.excluded = true
     expect(await arm(false, TODAY, BASIS)).toMatchObject({ outcome: 'skipped', reason: 'excluded_by_card' })
     expect(grant()).toBeNull()
+  })
+})
+
+describe('授权以后加了排除标记（例如客人反悔）：系统授权的到点不公开', () => {
+  it('🔴 日子没清、人脸检查关着 → 不公开，授权作废，要人看；下一轮也不再授权', async () => {
+    w.faces = [2]
+    expect(await arm(false, TODAY, 'owner')).toMatchObject({ outcome: 'armed' })
+    w.excluded = true
+    expect(await run(true, 'owner')).toEqual({ order_id: ORDER_ID, outcome: 'stale', reason: 'excluded_by_card', needs_person: true })
+    expect(w.log).not.toContain('meta.promote')
+    expect(grant()).toMatchObject({ status: 'stale', reason: 'excluded_by_card' })
+    expect(await arm(false, TODAY, 'owner')).toMatchObject({ outcome: 'skipped', reason: 'excluded_by_card' })
+    expect(grant()?.status).toBe('stale')
+  })
+
+  it.each([[true], ['guest changed their mind'], [['guest']], [{}]])('🔴 标记写得不规范（%j）→ 一样拦，授权那一步也不再授权', async (mark) => {
+    await arm()
+    w.excluded = true
+    w.mark = mark
+    expect(await run(true)).toMatchObject({ outcome: 'stale', reason: 'excluded_by_card', needs_person: true })
+    expect(w.log).not.toContain('meta.promote')
+    expect(await arm()).toMatchObject({ outcome: 'skipped', reason: 'excluded_by_card' })
+  })
+
+  it.each([[null], [false]])('标记是 %j（等于没标）→ 照常公开', async (mark) => {
+    w.excluded = true
+    w.mark = mark
+    expect(await arm()).toMatchObject({ outcome: 'armed' })
+    expect(await run(true)).toMatchObject({ outcome: 'published' })
+  })
+
+  it('同时有别的检查没过 → 原因仍写「排除」，不让人以为改好就能再授权', async () => {
+    await arm()
+    w.excluded = true
+    w.meta.description = 'another text'
+    expect(await run(true)).toMatchObject({ outcome: 'stale', reason: 'excluded_by_card', needs_person: true })
+    expect(grant()).toMatchObject({ status: 'stale', reason: 'excluded_by_card' })
+  })
+
+  it('没脸的片、没关人脸检查的客户，一样拦', async () => {
+    await arm()
+    w.excluded = true
+    expect(await run(true)).toMatchObject({ outcome: 'stale', reason: 'excluded_by_card', needs_person: true })
+    expect(w.log).not.toContain('meta.promote')
+  })
+
+  it('演练只报会拦，不改授权', async () => {
+    await arm()
+    w.excluded = true
+    const r = await runScheduledPromote(deps, { orderId: ORDER_ID, executedBy: 't', isApprover: () => true, dryRun: true })
+    expect(r).toMatchObject({ outcome: 'stale', reason: 'excluded_by_card' })
+    expect(grant()?.status).toBe('armed')
+  })
+
+  it('已经在脸书公开了 → 只补记录，但告诉人这条有排除标记', async () => {
+    await arm()
+    w.excluded = true
+    w.meta.published = true
+    expect(await run(true)).toMatchObject({ outcome: 'synced', reason: 'excluded_by_card', needs_person: true })
+    expect(w.log).not.toContain('meta.promote')
+  })
+
+  it('核对的那几秒里有人亲手批了、又有别的检查没过 → 人的授权也不会被写成「排除」', async () => {
+    await arm()
+    const fingerprint = grant()?.fingerprint
+    w.excluded = true
+    w.meta.description = 'another text'
+    w.onRead = () => {
+      w.onRead = null
+      putGrant({ authorized_by: ADMIN, fingerprint })
+      w.row.payload['promote_rev'] = 'person-rev'
+    }
+    await run(true)
+    expect(w.log).not.toContain('meta.promote')
+    expect(grant()).toMatchObject({ status: 'armed', authorized_by: ADMIN })
+    expect(grant()?.reason).not.toBe('excluded_by_card')
+  })
+
+  it('核对的那几秒里有人亲手批了 → 这一轮不发，但不作废人的授权；下一轮按人的决定发', async () => {
+    await arm()
+    const fingerprint = grant()?.fingerprint
+    w.excluded = true
+    w.onRead = () => {
+      w.onRead = null
+      putGrant({ authorized_by: ADMIN, fingerprint })
+      w.row.payload['promote_rev'] = 'person-rev'
+    }
+    expect((await run(true)).outcome).toBe('stale')
+    expect(w.log).not.toContain('meta.promote')
+    expect(grant()).toMatchObject({ status: 'armed', authorized_by: ADMIN })
+    expect((await run(true)).outcome).toBe('published')
+  })
+
+  it('人亲手批的、带标记、又有别的检查没过 → 写真实原因，不写「排除」', async () => {
+    await arm()
+    putGrant({ fingerprint: grant()?.fingerprint })
+    w.excluded = true
+    w.meta.description = 'another text'
+    const r = await run(true)
+    expect(r).toMatchObject({ needs_person: true })
+    expect(r.reason).not.toBe('excluded_by_card')
+    expect(w.log).not.toContain('meta.promote')
+  })
+
+  it('人亲手批的 → 照旧按人的决定公开', async () => {
+    await arm()
+    putGrant({ fingerprint: grant()?.fingerprint })
+    w.excluded = true
+    expect(await run(false)).toMatchObject({ outcome: 'published' })
   })
 })
 

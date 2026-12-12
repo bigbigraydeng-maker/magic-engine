@@ -7,10 +7,11 @@ import { executeClaimed } from './action'
 import { computeFingerprint } from './guards'
 import { mutatePayload, readAuth, withAuth } from './payload-lock'
 import {
-  FIRST_COMMENT_FAILED, checkGrant, claimedGrant, grantWithStatus, isLeaseExpired, nzToday, readGrant, withGrant,
+  EXCLUDED_BY_CARD, FIRST_COMMENT_FAILED, checkGrant, claimedGrant, grantWithStatus, isExcludedByCard, isLeaseExpired, nzToday,
+  readGrant, withGrant,
   withFaceWaiver, type FaceWaiver, type ScheduledGrant, type ScheduledGrantStatus,
 } from './scheduled-grant'
-import { REEL_STANDING_AUTHORIZER, standingFaceCheck, type FaceCheckResult } from './standing-reel-grant'
+import { REEL_STANDING_AUTHORIZER, standingFaceCheck } from './standing-reel-grant'
 import { readPublishOn } from '@/lib/social/week-pack/manifest'
 import { CLAIM_LEASE_MS, type PromoteDeps, type PromoteOrder, type TrafficRow } from './types'
 
@@ -48,14 +49,15 @@ export function grantFingerprint(ctx: PromoteContext): string {
   return computeFingerprint({ videoId: ctx.videoId, description: ctx.view.description, firstComment: ctx.firstComment, approvedAt: ctx.approvedAt })
 }
 
-/** `from`: only move a grant that is (still) in one of these states, judged on the latest payload. */
+/** `from` / `by`: only move a grant that is (still) in one of these states / given by this authoriser, judged on the latest payload. */
 async function setGrant(
-  deps: PromoteDeps, row: TrafficRow, status: ScheduledGrantStatus, reason: string, from?: readonly ScheduledGrantStatus[],
+  deps: PromoteDeps, row: TrafficRow, status: ScheduledGrantStatus, reason: string, from?: readonly ScheduledGrantStatus[], by?: string,
 ): Promise<void> {
   await mutatePayload(deps, row, (cur) => {
     const g = readGrant(cur)
     if (!g) return 'no_grant'
     if (from && !from.includes(g.status)) return 'grant_moved_meanwhile'
+    if (by && g.authorized_by !== by) return 'grant_moved_meanwhile'
     return withGrant(cur, grantWithStatus(g, status, reason, deps.now()))
   }, 3)
 }
@@ -105,15 +107,22 @@ function finishedBeforeInterrupt(order: PromoteOrder, row: TrafficRow): 'consume
 
 async function claimAndRun(deps: PromoteDeps, order: PromoteOrder, row: TrafficRow, input: ScheduledInput): Promise<ScheduledResult> {
   const ctx = await buildContext(deps, order)
-  if ('ok' in ctx) return contextFailed(deps, order, row, ctx.status, ctx.error, input.dryRun)
-  const face = systemGrantFaceCheck(order, readGrant(row.payload), input.faceWaiver ?? null)
-  const held = face.hold ? `face_hold:${face.hold}` : null
+  const grant = readGrant(row.payload)
+  if ('ok' in ctx) {
+    // The exclusion mark outranks whatever other gate failed: the person reading this must not be told to approve it again.
+    if (systemGrantExcluded(order, grant)) {
+      return contextFailed(deps, order, row, ctx.status, EXCLUDED_BY_CARD, input.dryRun, REEL_STANDING_AUTHORIZER)
+    }
+    return contextFailed(deps, order, row, ctx.status, ctx.error, input.dryRun)
+  }
+  const { held, waiver } = systemGrantCheck(order, grant, input.faceWaiver ?? null)
   if (held && !ctx.view.published) {
-    // Consent withdrawn, faces found, or the face rule switched back on after the system armed it: back to a person.
-    if (!input.dryRun) await setGrant(deps, row, 'stale', held, ['armed'])
+    // Taken off, consent withdrawn, faces found, or the face rule switched back on after the system armed it: back to a person.
+    // A person who approved it in the meantime keeps their grant (the next wake-up acts on it).
+    if (!input.dryRun) await setGrant(deps, row, 'stale', held, ['armed'], REEL_STANDING_AUTHORIZER)
     return result(order.id, 'stale', held, true)
   }
-  const done = await claimAndPublish(deps, order, row, ctx, input, face.waiver)
+  const done = await claimAndPublish(deps, order, row, ctx, input, waiver)
   // Already public on Facebook: nothing left to hold, so the bookkeeping is finished, but a person is still told.
   return held && done.outcome === 'synced' ? { ...done, reason: held, needs_person: true } : done
 }
@@ -158,10 +167,22 @@ async function claimAndPublish(
   return noted(result(order.id, outcome, commentFailed ? FIRST_COMMENT_FAILED : done.kind, commentFailed), recorded)
 }
 
-/** The face rule binds system grants only; a person's grant is the person's call (standing-reel-grant.ts). */
-function systemGrantFaceCheck(order: PromoteOrder, grant: ScheduledGrant | null, waiverBasis: string | null): FaceCheckResult {
-  if (grant?.authorized_by !== REEL_STANDING_AUTHORIZER) return { hold: null, waiver: null }
-  return standingFaceCheck(order, waiverBasis)
+/** A Reel the system authorised that a person has since taken off. A person's own grant is not bound by the mark. */
+function systemGrantExcluded(order: PromoteOrder, grant: ScheduledGrant | null): boolean {
+  return grant?.authorized_by === REEL_STANDING_AUTHORIZER && isExcludedByCard(order.brief)
+}
+
+/**
+ * Checks that bind system grants only; a person's grant is the person's call (standing-reel-grant.ts). The exclusion mark
+ * comes first: with the face rule off it is how a guest who changes their mind is kept off the page (2026-12-13).
+ */
+function systemGrantCheck(
+  order: PromoteOrder, grant: ScheduledGrant | null, waiverBasis: string | null,
+): { held: string | null; waiver: FaceWaiver | null } {
+  if (grant?.authorized_by !== REEL_STANDING_AUTHORIZER) return { held: null, waiver: null }
+  if (systemGrantExcluded(order, grant)) return { held: EXCLUDED_BY_CARD, waiver: null }
+  const { hold, waiver } = standingFaceCheck(order, waiverBasis)
+  return { held: hold ? `face_hold:${hold}` : null, waiver }
 }
 
 async function platformWasCalled(deps: PromoteDeps, row: TrafficRow): Promise<boolean> {
@@ -176,13 +197,13 @@ async function platformWasCalled(deps: PromoteDeps, row: TrafficRow): Promise<bo
 
 /** A gate failed before claiming. Unreadable catalog = try again at the next wake-up; anything else needs a person. */
 async function contextFailed(
-  deps: PromoteDeps, order: PromoteOrder, row: TrafficRow, status: number, error: string, dryRun: boolean,
+  deps: PromoteDeps, order: PromoteOrder, row: TrafficRow, status: number, error: string, dryRun: boolean, by?: string,
 ): Promise<ScheduledResult> {
   // Unreadable catalog (503) or a passing Facebook read error (502): try again at the next wake-up; past the day it becomes "missed".
   if (status === 503 || status === 502) return result(order.id, 'blocked_retry', error.slice(0, 200), false)
   const next: ScheduledGrantStatus = status === 422 || status === 409 ? 'stale' : 'failed'
   // Only an armed grant becomes stale / failed: one a person revoked meanwhile stays revoked (never re-armed).
-  if (!dryRun) await setGrant(deps, row, next, error.slice(0, 200), ['armed'])
+  if (!dryRun) await setGrant(deps, row, next, error.slice(0, 200), ['armed'], by)
   return result(order.id, next, error.slice(0, 200), true)
 }
 

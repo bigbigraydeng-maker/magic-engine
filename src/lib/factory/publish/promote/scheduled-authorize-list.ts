@@ -5,7 +5,7 @@
 import { buildContext } from './context'
 import { mutatePayload } from './payload-lock'
 import { grantFingerprint } from './scheduled-action'
-import { nzToday, readGrant, withGrant, type ScheduledGrant } from './scheduled-grant'
+import { isExcludedByCard, nzToday, readGrant, withGrant, type ScheduledGrant } from './scheduled-grant'
 import { readPublishOn } from '@/lib/social/week-pack/manifest'
 import type { PromoteDeps, PromoteOrder } from './types'
 
@@ -17,15 +17,8 @@ export type ListAuthorizeResult =
 
 const no = (status: number, reason: string, error: string): ListAuthorizeResult => ({ ok: false, status, reason, error })
 
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v)
-}
-
-/** A person took this reel off the list; it must never be approved from the list again. */
-export function isExcludedByCard(brief: unknown): boolean {
-  const pack = isRecord(brief) ? brief.weekly_pack : null
-  return isRecord(pack) && isRecord(pack.excluded_by_card)
-}
+/** Kept here for its existing callers; it lives with the grant so the executor can use it without an import cycle. */
+export { isExcludedByCard }
 
 /** Every check that does not need a write: order state, gates, day and the content the admin saw. */
 async function precheck(
