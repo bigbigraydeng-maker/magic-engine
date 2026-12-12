@@ -4,14 +4,18 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { makeRecordingSupabase, type FakeDb } from '@/lib/ads-line-selftest/__tests__/recording-supabase'
-import { adsetIdsToType, adsetTypesFrom, dataThroughOf, loadHeadFacts, patrolFromRow, pickCurrency, pickGoalCard, zeroSpendDayOf } from '../facts'
+import { adsetIdsToType, adsetTypesFrom, dataThroughOf, loadHeadFacts, pageLikesAdsetIds, patrolFromRow, pickCurrency, pickGoalCard, zeroSpendDayOf } from '../facts'
 import { CLIENT, TODAY, YESTERDAY, adsetSpendFacts, diag, goal, no, ok, patrol, qualifiedBlock, unit } from './fixtures'
 
 const autoFetch = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/strategy/auto-fetch', () => ({ autoFetchMetricValue: autoFetch }))
 const followupLoad = vi.hoisted(() => vi.fn())
-vi.mock('@/lib/ads-strategy/war-map/followup-load', () => ({ loadAdFollowup: followupLoad }))
+vi.mock('@/lib/ads-strategy/war-map/followup-load', () => ({ loadAdFollowupDetail: followupLoad }))
 const FOLLOWUP = { unreadable: false, groups: [], inWindow: 0, outsideWindow: 0, rateWithin24h: 1 }
+const google = vi.hoisted(() => ({ resolve: vi.fn(), creds: vi.fn(), fetch: vi.fn() }))
+vi.mock('@/lib/google-ads/creds-loader', () => ({ resolveCustomerId: google.resolve }))
+vi.mock('@/lib/google-ads/client', () => ({ loadGoogleAdsCreds: google.creds, fetchSpendByChannelResult: google.fetch }))
+const GOOGLE_SPEND = { from: '2026-12-01', to: '2026-12-14', currency: 'NZD', byChannel: { SEARCH: 50, VIDEO: 200 } }
 
 /** 新西兰 12-15 早上 09:00 */
 const NOW = new Date('2026-12-14T20:00:00Z')
@@ -102,7 +106,10 @@ beforeEach(() => {
   autoFetch.mockReset()
   autoFetch.mockResolvedValue({ ok: true, value: 23, source: 'auto.meta_leads', snapshot_date: YESTERDAY, label: '' })
   followupLoad.mockReset()
-  followupLoad.mockResolvedValue(FOLLOWUP)
+  followupLoad.mockResolvedValue({ input: FOLLOWUP, waiting: [] })
+  google.resolve.mockReset().mockResolvedValue({ customer_id: '1112223333', source: 'clients_table' })
+  google.creds.mockReset().mockReturnValue({ customerId: '1112223333' })
+  google.fetch.mockReset().mockResolvedValue({ ok: true, spend: GOOGLE_SPEND })
 })
 
 describe('读数（对着假库真跑查询）', () => {
@@ -121,8 +128,10 @@ describe('读数（对着假库真跑查询）', () => {
     expect(f.spend.ok && f.spend.value.to).toBe(YESTERDAY)
     expect(f.currency).toEqual({ ok: true, value: 'NZD' })
     expect(f.zeroSpendDay).toBeNull()
-    expect(f.followup).toEqual(FOLLOWUP)
+    expect(f.followup).toEqual({ ...FOLLOWUP, aiCatalogue: 0 })
     expect(followupLoad).toHaveBeenCalledWith(fake.client, CLIENT, NOW)
+    expect(f.googleSpend).toEqual({ ok: true, value: GOOGLE_SPEND })
+    expect(google.fetch).toHaveBeenCalledWith({ customerId: '1112223333' }, '2026-12-01', YESTERDAY)
     expect(f.adsetSpend.ok && f.adsetSpend.value.byAdset.s1['2026-12-14']).toBe(999)
     expect(f.adsetSpend.ok && [f.adsetSpend.value.from, f.adsetSpend.value.to]).toEqual(['2026-11-05', YESTERDAY])
     expect(f.adsetTypes).toEqual({ ok: true, value: {
@@ -145,6 +154,45 @@ describe('读数（对着假库真跑查询）', () => {
     d.ad_strategy_configs = []
     const f = await loadHeadFacts(makeRecordingSupabase(d).client as never, CLIENT, NOW)
     expect(f.adsetTypes.ok && f.adsetTypes.value.b).toEqual({ campaignId: 'c2', resultType: 'messaging_started' })
+  })
+
+  it('线索跟进：还在等的人里，留资之后收过目录信（发出或结果未知）的才算 AI 已接；只查这家客户', async () => {
+    followupLoad.mockResolvedValue({
+      input: { ...FOLLOWUP, inWindow: 3 },
+      waiting: [
+        { contactId: 'p1', leadAt: '2026-12-12T00:00:00Z' },
+        { contactId: 'p2', leadAt: '2026-12-12T00:00:00Z' },
+        { contactId: 'p3', leadAt: '2026-12-13T00:00:00Z' },
+      ],
+    })
+    const d = db()
+    d.crm_email_send_receipts = [
+      { client_id: CLIENT, contact_id: 'p1', template_key: 'catalogue_v1', outcome: 'sent', created_at: '2026-12-14T08:20:00Z' },
+      { client_id: CLIENT, contact_id: 'p2', template_key: 'catalogue_v1', outcome: 'blocked', created_at: '2026-12-14T08:20:00Z' },
+      { client_id: CLIENT, contact_id: 'p3', template_key: 'catalogue_v1', outcome: 'sent', created_at: '2026-12-12T08:20:00Z' },
+      { client_id: OTHER, contact_id: 'p2', template_key: 'catalogue_v1', outcome: 'sent', created_at: '2026-12-14T08:20:00Z' },
+    ]
+    const fake = makeRecordingSupabase(d)
+    const f = await loadHeadFacts(fake.client as never, CLIENT, NOW)
+    expect(f.followup).toEqual({ ...FOLLOWUP, inWindow: 3, aiCatalogue: 1 })
+    for (const o of fake.ops.filter(x => x.table === 'crm_email_send_receipts')) expect(o.filters).toContainEqual({ op: 'eq', col: 'client_id', val: CLIENT })
+  })
+
+  it('🔴 谷歌读不通 → 写原因，不当 0；框里没有谷歌那两样 → 根本不问谷歌', async () => {
+    google.resolve.mockResolvedValue({ customer_id: null, source: 'none' })
+    expect((await loadHeadFacts(makeRecordingSupabase(db()).client as never, CLIENT, NOW)).googleSpend).toEqual({ ok: false, reason: '这家客户的谷歌广告账户没接进 ME' })
+    google.resolve.mockResolvedValue({ customer_id: '1112223333', source: 'clients_table' })
+    google.creds.mockReturnValue(null)
+    expect((await loadHeadFacts(makeRecordingSupabase(db()).client as never, CLIENT, NOW)).googleSpend).toEqual({ ok: false, reason: '服务器没配谷歌广告接口' })
+    google.creds.mockReturnValue({ customerId: '1112223333' })
+    google.fetch.mockResolvedValue({ ok: false, status: 403, reason: 'USER_PERMISSION_DENIED' })
+    expect((await loadHeadFacts(makeRecordingSupabase(db()).client as never, CLIENT, NOW)).googleSpend).toEqual({ ok: false, reason: '谷歌广告接口没读成：USER_PERMISSION_DENIED' })
+    google.fetch.mockClear()
+    const d = db()
+    d.client_automation_policies = d.client_automation_policies.map(r => (r.client_id === CLIENT ? { ...r, metadata: { ...(r.metadata as Record<string, unknown>), monthly_cap: { amount: 8000, channels: ['meta'] } } } : r))
+    const metaOnly = await loadHeadFacts(makeRecordingSupabase(d).client as never, CLIENT, NOW)
+    expect(metaOnly.googleSpend).toBeUndefined()
+    expect(google.fetch).not.toHaveBeenCalled()
   })
 
   it('🔴 线索跟进读不到（抛错）→ 记成「读不到」，不让整份早报出不来', async () => {
@@ -282,5 +330,49 @@ describe('每个组算哪种结果', () => {
     const spend = ok(adsetSpendFacts('2026-12-01', YESTERDAY, { a: 10, zero: 0, s9: 5 }))
     expect(adsetIdsToType(spend, patrol())).toEqual(['a', 'b', 's9'])
     expect(adsetIdsToType(no('读不到'), patrol({ qualified: no('没读成') }))).toEqual([])
+  })
+})
+
+describe('涨粉组', () => {
+  it('优化目标是主页涨粉 → 标成涨粉组（结果种类不算留资也不算开聊）；别的组不带这个标记', () => {
+    const rows = [
+      { entity_id: 'pl', campaign_id: 'c1', destination_type: 'ON_PAGE', optimization_goal: 'PAGE_LIKES', captured_at: '' },
+      { entity_id: 'x', campaign_id: 'c2', destination_type: 'ON_AD', optimization_goal: 'LEAD_GENERATION', captured_at: '' },
+    ]
+    expect(adsetTypesFrom(rows, 'lead')).toEqual({
+      pl: { campaignId: 'c1', resultType: null, pageLikes: true },
+      x: { campaignId: 'c2', resultType: 'lead' },
+    })
+  })
+
+  it('认出来的涨粉组；种类读不到 → 一个也不认', () => {
+    expect(pageLikesAdsetIds(ok({ z: { campaignId: null, resultType: null, pageLikes: true }, a: { campaignId: null, resultType: 'lead' }, b: { campaignId: null, resultType: null, pageLikes: true } }))).toEqual(['b', 'z'])
+    expect(pageLikesAdsetIds(no('读不到'))).toEqual([])
+  })
+
+  it('🔴 没有涨粉组 → 不多查一次库，早报不出这一行', async () => {
+    const fake = makeRecordingSupabase(db())
+    const f = await loadHeadFacts(fake.client as never, CLIENT, NOW)
+    expect(f.pageLikes).toBeUndefined()
+    expect(fake.ops.filter(o => o.table === 'ad_daily_insights' && o.filters.some(x => x.op === 'in'))).toEqual([])
+  })
+
+  it('🔴 有涨粉组 → 只读这家客户这几个组的花费和 Meta 报的新增粉丝；动作读不到的那天记成 null，不是 0', async () => {
+    const d = db()
+    d.ad_entity_snapshots.push(adsetSnap('pl', 'c1', 'ON_PAGE', 'PAGE_LIKES', '2026-12-14T10:00:00Z'))
+    for (let day = 1; day <= 14; day++) {
+      const date = `2026-12-${String(day).padStart(2, '0')}`
+      const actions = day === 13 ? null : [{ action_type: 'like', value: '4' }, { action_type: 'post_engagement', value: '90' }]
+      d.ad_daily_insights.push({ client_id: CLIENT, ad_account_id: 'act_1', level: 'adset', entity_id: 'pl', insight_date: date, spend: '30', actions })
+      d.ad_daily_insights.push({ client_id: OTHER, ad_account_id: 'act_9', level: 'adset', entity_id: 'pl', insight_date: date, spend: 999, actions: [{ action_type: 'like', value: '999' }] })
+    }
+    const fake = makeRecordingSupabase(d)
+    const f = await loadHeadFacts(fake.client as never, CLIENT, NOW)
+    expect(fake.ops.every(o => o.op === 'select')).toBe(true)
+    for (const o of fake.ops) expect(o.filters, o.table).toContainEqual({ op: 'eq', col: 'client_id', val: CLIENT })
+    expect(f.adsetTypes.ok && f.adsetTypes.value.pl).toEqual({ campaignId: 'c1', resultType: null, pageLikes: true })
+    expect(f.pageLikes?.ok && f.pageLikes.value.byAdset.pl['2026-12-14']).toEqual({ spend: 30, likes: 4 })
+    expect(f.pageLikes?.ok && f.pageLikes.value.byAdset.pl['2026-12-13']).toEqual({ spend: 30, likes: null })
+    expect(f.pageLikes?.ok && Object.keys(f.pageLikes.value.byAdset)).toEqual(['pl'])
   })
 })

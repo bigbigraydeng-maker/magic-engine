@@ -1,7 +1,7 @@
 ---
 id: 2026-10-27-plan-seed-s1-audience-creative-schedule
 title: 处方种子补上受众、排除名单、素材和起止日，全程只读
-status: done
+status: expired
 owner: agent
 decided_on: 2026-10-27
 source: issue:3279
@@ -9,6 +9,8 @@ verify_by: 2026-10-30
 verify_how: 有生产只读权限的人，对一份真实处方跑只读种子。输出里要有受众三态、排除名单、素材五态和起止日；人数只出现在依据里，不拿来过滤；待批素材不算通过；全程不写 Meta、不改预算、不改审批。单测通过不能代替这一步。
 done_on: 2026-10-27
 done_ref: commit:cb3bc1760
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 只读补种子：受众三态、排除名单只引用已有、素材五态（待批不算通过）、起止日来自目标周期。
 复用现有计划种子，没有另做一套校验，也没有把种子映射成计划规格（那是后续刀）。

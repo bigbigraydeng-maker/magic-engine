@@ -74,6 +74,7 @@ import { socialAccountAudit } from './cloud-social-account-audit'
 import { socialReadbackWeekly } from './cloud-social-readback-weekly'
 import { adsAudienceWeeklyProposal } from './cloud-ads-audience-weekly-proposal'
 import { socialLineSelftest } from './social-line-selftest'
+import { adsFrameReviewLaunch, adsFrameLaunchReadout } from './ads-frame-launch'
 
 export const cloudFunctions = [
   promoPlanDailyWatch,
@@ -127,6 +128,8 @@ export const cloudFunctions = [
   adsAutonomySyncFunction,
   adsCampaignBudgetDecrease,
   adsO1BudgetScale,
+  adsFrameReviewLaunch,
+  adsFrameLaunchReadout,
   maliangRenderCheck,
   assetDualReview,
   libaiCopyProvenance,

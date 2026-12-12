@@ -106,20 +106,46 @@ function costLine(p: HeadProgress): string {
   return `· 每个合格客人花了：${costNow(c.value)}；${targetText(p)}${verdictText(p, c.value)}${leftOut(c.value)}`
 }
 
+/** 每个粉多少钱：一般是几块钱，取整会把 6.3 写成 6，所以保留一位小数。 */
+function perLike(amount: number, currency: string): string {
+  const code = currency.trim().toUpperCase()
+  const prefix = CURRENCY_PREFIX[code]
+  const n = amount.toFixed(1)
+  if (prefix) return `${prefix}${n}`
+  return code ? `${code} ${n}` : n
+}
+
+/** 涨粉组那一行：按涨了几个粉判，不按留资判。没有涨粉组花过钱就不写。 */
+function pageLikesLine(p: HeadProgress): string[] {
+  const pl = p.pageLikes
+  if (!pl) return []
+  if (!pl.ok) return [`· 涨粉广告：没测成（${pl.reason}）`]
+  const v = pl.value
+  const head = `· 涨粉广告（${mmdd(v.windowStart)}~${mmdd(v.windowEnd)}，按涨了几个粉判，不按留资判）`
+  const each = v.costPerLike === null ? '，花了钱一个粉都没涨' : `，每个约 ${perLike(v.costPerLike, v.currency)}`
+  return [`${head}：花了 ${money(v.spend, v.currency)}，主页新增粉丝 ${v.likes} 个${each}`]
+}
+
 const channelNames = (cs: readonly FrameChannel[]) => cs.map(ch => FRAME_CHANNEL_LABEL[ch]).join('、')
 
-/** 本月框里那几样花了多少、离上限还剩多少。框没定每月上限就不写这一行。 */
+/**
+ * 本月框里那几样合计花了多少、还剩多少。框没定每月上限就不写这一行。
+ * 有一样没读到就只报读到的，并且不写「还剩多少」——只算一部分的剩余会让人以为还能加钱。
+ */
 function monthLine(p: HeadProgress): string[] {
   if (p.month === null) return []
   if (!p.month.ok) return [`· 本月花钱：没测成（${p.month.reason}）`]
   const m = p.month.value
-  const head = `· 本月花钱（${channelNames([...m.readable.map(r => r.channel), ...m.unreadable])} 合计每月最多 ${money(m.cap, m.currency)}）`
-  const spent = m.readable.length > 0
-    ? m.readable.map(r => `${FRAME_CHANNEL_LABEL[r.channel]} 已花 ${money(r.spent, m.currency)}`).join('、')
-    : '读得到的一样都没有'
-  const left = m.remaining >= 0 ? `离上限还剩 ${money(m.remaining, m.currency)}` : `已超上限 ${money(-m.remaining, m.currency)}`
-  const missing = m.unreadable.length > 0 ? `；${channelNames(m.unreadable)} 的花费 ME 还读不到，没算进去，实际剩的更少` : ''
-  return [`${head}：${spent}（截至 ${mmdd(m.through)}，本月过去 ${m.pctTime}%），${left}${missing}`]
+  const head = `· 本月花钱（${channelNames([...m.readable.map(r => r.channel), ...m.unreadable])} 合计每月最多 ${money(m.cap, m.currency)}，截至 ${mmdd(m.through)}，本月过去 ${m.pctTime}%）`
+  const parts = m.readable.map(r => `${FRAME_CHANNEL_LABEL[r.channel]} ${money(r.spent, m.currency)}`)
+  if (m.otherGoogle > 0) parts.push(`谷歌其他类型 ${money(m.otherGoogle, m.currency)}`)
+  const detail = parts.length > 1 ? `（${parts.join('、')}）` : ''
+  if (m.remaining === null) {
+    const got = m.readable.length > 0 ? `读到的已花 ${money(m.spentReadable, m.currency)}${detail}` : '一样都没读到'
+    return [`${head}：${got}；${channelNames(m.unreadable)} 没读到（${m.unreadableReason ?? '原因不明'}），没算进去，算不出还剩多少`]
+  }
+  const left = m.remaining >= 0 ? `还剩 ${money(m.remaining, m.currency)}` : `已超上限 ${money(-m.remaining, m.currency)}`
+  return [`${head}：已花 ${money(m.spentReadable, m.currency)}${detail}，${left}`]
 }
 
 function targetNames(targets: readonly CandidateTarget[]): string {
@@ -166,6 +192,7 @@ export function buildMessage(input: MessageInput): string {
     ...goalSection(p),
     ...monthLine(p),
     ...qualifiedLines(p),
+    ...pageLikesLine(p),
     ...(p.patrolNote && !input.patrolUnusable ? [`（${p.patrolNote}）`] : []),
     ...picksSection(input.candidates, input.rank, p.patrolNote, input.patrolUnusable),
   ].join('\n')

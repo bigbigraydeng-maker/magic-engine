@@ -49,11 +49,25 @@ async function loadAdsetNames(
   return names
 }
 
+export interface AdFollowupDetail {
+  input: FollowupInput
+  /** The in-window guests still waiting: who, and when they last filled the form. Never shown in any message. */
+  waiting: Array<{ contactId: string; leadAt: string }>
+}
+
 export async function loadAdFollowup(
   supabase: SupabaseClient,
   clientId: string,
   now: Date,
 ): Promise<FollowupInput> {
+  return (await loadAdFollowupDetail(supabase, clientId, now)).input
+}
+
+export async function loadAdFollowupDetail(
+  supabase: SupabaseClient,
+  clientId: string,
+  now: Date,
+): Promise<AdFollowupDetail> {
   const [{ candidates }, suppressedStages] = await Promise.all([
     loadLeadCandidates(supabase, clientId, now, BACKLOG_LOOKBACK_DAYS),
     loadSuppressedStages(supabase, clientId),
@@ -63,10 +77,13 @@ export async function loadAdFollowup(
   const ids = [...new Set(picked.items.map((item) => item.adsetId).filter((id): id is string => Boolean(id)))]
   const names = await loadAdsetNames(supabase, clientId, ids)
   return {
-    unreadable: false,
-    groups: groupFollowupByAdset(picked.items, names),
-    inWindow: picked.items.length,
-    outsideWindow: picked.outsideWindow,
-    rateWithin24h: rate.rate,
+    input: {
+      unreadable: false,
+      groups: groupFollowupByAdset(picked.items, names),
+      inWindow: picked.items.length,
+      outsideWindow: picked.outsideWindow,
+      rateWithin24h: rate.rate,
+    },
+    waiting: picked.items.map((item) => ({ contactId: item.contactId, leadAt: item.leadAt })),
   }
 }

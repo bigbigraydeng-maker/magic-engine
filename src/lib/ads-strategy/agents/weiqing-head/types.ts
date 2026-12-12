@@ -119,6 +119,19 @@ export interface CostPerQualified {
   skippedQualified: number
 }
 
+/** 涨粉组最近 7 天：按涨了几个粉判，不按留资判（只在有涨粉组花过钱时有）。 */
+export interface PageLikesProgress {
+  windowStart: string
+  windowEnd: string
+  /** 这段日子花过钱的涨粉组有几个 */
+  groups: number
+  spend: number
+  likes: number
+  /** 一个粉都没涨 = null */
+  costPerLike: number | null
+  currency: string
+}
+
 /** 本月框里那几样合计花了多少、离每月上限还剩多少（只在框定了每月上限时有）。 */
 export interface MonthSpend {
   monthStart: string
@@ -129,11 +142,15 @@ export interface MonthSpend {
   currency: string
   /** ME 读得到花费的那几样，各花了多少 */
   readable: Array<{ channel: FrameChannel; spent: number }>
-  /** 框里算在内、但 ME 还读不到花费的那几样 */
+  /** 框里算在内、但这次没读到花费的那几样 */
   unreadable: FrameChannel[]
+  /** 没读到的原因（一句话）；都读到了 = null */
+  unreadableReason: string | null
+  /** 谷歌账户里既不是搜索、也不是视频的系列花的钱：算进已花（宁可说多，不说少） */
+  otherGoogle: number
   spentReadable: number
-  /** 上限减去读得到的花费；负数 = 已超 */
-  remaining: number
+  /** 上限减去已花；负数 = 已超。有任何一样没读到 = null：不知道还剩多少，绝不拿 0 顶 */
+  remaining: number | null
 }
 
 export interface HeadProgress {
@@ -151,6 +168,8 @@ export interface HeadProgress {
   frame: Measured<ClientAdsFrame | null>
   /** 本月那几样花了多少；框没定每月上限（或没配框）= null，消息里不写这一行 */
   month: Measured<MonthSpend> | null
+  /** 涨粉组最近 7 天；没有涨粉组花过钱 = 不写，消息里不出这一行 */
+  pageLikes?: Measured<PageLikesProgress>
   /** 巡察那一行是哪天的；读不到 = null */
   patrolDate: string | null
   /** 巡察那一行不新鲜 / 读不到时的一句话；新鲜 = null */

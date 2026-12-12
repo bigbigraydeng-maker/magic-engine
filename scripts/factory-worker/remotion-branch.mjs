@@ -14,6 +14,8 @@ import {
   usedWindowFromProps,
 } from './music-vocal-gate.mjs'
 import { MAX_UPLOAD_BYTES, oversizeUploadMessage } from './engines/remotion/encode-cap.mjs'
+import { NARRATION_FILE, NarrationError, applyNarrationToProps, estimateCaptions, generateNarration, loadClientPolicy, parseNarrationBrief } from './narration.mjs'
+import { tmpdir } from 'node:os'
 
 /** Directory that holds the Remotion package (schema.ts, timing.ts, render.mjs). */
 export const REMOTION_ENGINE_DIR = join(import.meta.dirname, 'engines', 'remotion')
@@ -1001,20 +1003,22 @@ export async function processRemotionOrder({ wo, tmp, deps }) {
   if (!TEXT_WIRED_TEMPLATES.includes(template)) {
     throw new RemotionOrderError(`出片机没有「${String(template).slice(0, 40)}」模板的文字复扫接线，拒绝出片`)
   }
+  const narration = await prepareNarration({ wo, remotion, template, eng, deps })
   let props
   let files
   let timing
   let totalFrames
   let recipeGaps = null
   try {
-    const loaded = eng.loadTemplate(template, remotion.props)
+    const loaded = eng.loadTemplate(template, narration ? narration.props : remotion.props)
     props = loaded.props
-    files = loaded.assetFiles
+    files = narration ? loaded.assetFiles.filter((f) => f !== NARRATION_FILE) : loaded.assetFiles
     totalFrames = loaded.totalFrames
     recipeGaps = loaded.recipeGaps ?? null
     timing = template === 'list' ? eng.computeTimingFromProps(props) : null
   } catch (e) {
-    throw new RemotionOrderError('工单里的视频参数不合格：' + e.message)
+    const paid = narration ? `（配音已生成 ${narration.receipt.characters} 个字符，已缓存，不会重复付费）` : ''
+    throw new RemotionOrderError('工单里的视频参数不合格' + paid + '：' + e.message)
   }
   if (template === 'montage') assertMontageTextVisible(props)
   if (template === 'datacard') {
@@ -1075,6 +1079,10 @@ export async function processRemotionOrder({ wo, tmp, deps }) {
     const musicRoot = musicSource ? join(deps.studioRoot, musicSource.folder) : null
     const musicPath = musicSource ? join(musicRoot, musicSource.file) : null
     stageRemotionAssets({ props, files, stageDir, brandkitDir, assetLibDir, clientRootDir, musicPath, musicRoot, musicFolder: musicSource ? musicSource.folder : '' })
+    if (narration) {
+      mkdirSync(dirname(join(stageDir, NARRATION_FILE)), { recursive: true })
+      copyFileSync(narration.mp3Path, join(stageDir, NARRATION_FILE))
+    }
     hb.assertAlive()
 
     let vocalGate = null
@@ -1181,6 +1189,7 @@ export async function processRemotionOrder({ wo, tmp, deps }) {
         content_substance: contentSubstance,
         atmosphere_preflight: atmospherePreflight,
         recipe_gaps: recipeGaps,
+        ...(narration ? { narration: narration.receipt } : {}),
         render: { attempts, elapsed_s },
         ...(extraRendered.length > 0 ? { aspects: ['9:16', ...extraRendered.map((extra) => extra.slot.aspect)] } : {}),
       }, null, 2),
@@ -1232,5 +1241,45 @@ export async function processRemotionOrder({ wo, tmp, deps }) {
   } finally {
     hb.stop()
     rmSync(join(tmp, 'remotion'), { recursive: true, force: true })
+  }
+}
+
+// brief.remotion.narration: generate the voice-over in the worker and fill montage props.
+// Absent → null and the order takes the old path untouched. Everything that can be checked
+// without paying (client policy, script, shot plan, real template checks on estimated timing)
+// runs before the paid call.
+async function prepareNarration({ wo, remotion, template, eng, deps }) {
+  if (remotion.narration === undefined || remotion.narration === null) return null
+  if (template !== 'montage') throw new RemotionOrderError('只有 montage 模板支持工单带配音稿')
+  if (remotion.props.voiceover !== undefined) throw new RemotionOrderError('工单同时带了配音稿和现成配音文件，只能二选一')
+  if (!deps.clientStudio[wo.client_id]) throw new RemotionOrderError(`客户 ${wo.client_id} 没配 studio 目录：配音前就拦下，没花额度`)
+  try {
+    let brandkitDir
+    try {
+      brandkitDir = deps.brandkitFor(wo.client_id)
+    } catch (e) {
+      throw new NarrationError(e.message)
+    }
+    const plan = parseNarrationBrief(remotion.narration, loadClientPolicy(brandkitDir))
+    const estimated = applyNarrationToProps({ props: remotion.props, plan, captions: estimateCaptions(plan.texts) })
+    try {
+      assertMontageTextVisible(eng.loadTemplate(template, estimated).props)
+    } catch (e) {
+      throw new NarrationError('配音前预检没过（没花额度）：' + e.message)
+    }
+    const gen = await (deps.generateNarrationFn ?? generateNarration)({
+      plan,
+      workOrderId: wo.work_order_id,
+      cacheDir: deps.narrationCacheDir ?? join(tmpdir(), 'magicengine-narration-cache'),
+      env: deps.narrationEnv ?? process.env,
+      fetchFn: deps.narrationFetchFn ?? fetch,
+    })
+    const reused = gen.receipt.reused_from_cache ? '，复用了这单上次已生成的配音' : ''
+    deps.log(`配音已就绪：${gen.receipt.characters} 个字符（上限 ${gen.receipt.max_chars}，按订阅额度计${reused}）`)
+    const props = applyNarrationToProps({ props: remotion.props, plan, captions: gen.captions })
+    return { props, mp3Path: gen.mp3Path, receipt: gen.receipt }
+  } catch (e) {
+    if (e instanceof NarrationError) throw new RemotionOrderError('配音没做成：' + e.message)
+    throw e
   }
 }

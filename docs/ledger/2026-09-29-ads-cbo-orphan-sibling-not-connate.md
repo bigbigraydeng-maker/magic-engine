@@ -1,12 +1,14 @@
 ---
 id: 2026-09-29-ads-cbo-orphan-sibling-not-connate
 title: CBO 系列里已删除的别家子广告组不会触发对还在的客户兄弟组的连坐排除，可能让 D5/O3 的预算对比单位缺一段历史（评估过，判断不在本 PR 修，未排期）
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-09-29
 source: session:b487d1fb
 verify_by: 2026-10-13
 verify_how: 查一个真实 CBO 系列近 35 天：是否存在一个别家主页的子广告组已经从最新快照消失（capture_reason=disappeared 或完全不在）、但窗口内广告组日数据里还留着它的花费，同时这个系列另外还有客户自己的子广告组仍在投。三者都成立 → 判定不成立，需要单独立项修；查不到这种组合 → 判定成立，关卡
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 自动审查（Codex）第六轮指出：`findDrops` 判 CBO 连坐时，`children` 只取当前快照里的子广告组（`account.snapshots.filter(r => r.level === 'adset')`）。如果一个别家主页的子组已经从快照删除，它不会被算进 `children`，所以不会触发「整个系列连同子组都不判」；孤儿处理（`orphanIds`）只会把这一个已删除的组自己排除掉，客户自己还在投的兄弟组和系列本身仍会被判 own，进入 D5/O3 的预算对比。
 

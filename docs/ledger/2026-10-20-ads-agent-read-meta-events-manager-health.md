@@ -1,12 +1,14 @@
 ---
 id: 2026-10-20-ads-agent-read-meta-events-manager-health
 title: 广告 Agent 要能读懂 Meta 事件管理工具的数据集健康：诊断警告、已连接集成、事件匹配质量（PM 10-20 提出，先只读）
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-20
 source: session:ec90bb17
 verify_by: 2026-11-10
 verify_how: ME 的追踪检查在 CTS 上能读出事件管理工具「诊断工具」里的待处理警告和「集成工具」里已连接的集成清单（10-20 录屏里有 3 条警告、3 个已连接集成可对照），只有真问题才进今日待办；全程只读，不改任何 Meta 设置
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 PM 10-20 看了 Meta 事件管理工具（数据集总览、诊断工具、集成工具、合作伙伴向导）后定：这是合格的 Meta 广告 Agent 都要有的基本能力。
 现状：ME 的发布前追踪检查已读数据集、近 24 小时事件、像素是否在线、事件匹配质量；读不到诊断警告和已连接集成清单，PM 是自己打开页面才看到的。

@@ -11,14 +11,23 @@
  *   recall          tombstone, or the receipt's `recalled[]` unless lifted -> never
  *   window          only today and tomorrow (NZ); a slot that has passed is
  *                   MISSED_WINDOW, never a late post
- *   gates           the whole pending plan is dry-run first; one refusal pauses
- *                   every date of that plan (the manual route's rule)
+ *   gates           each due date is dry-run on its own; a refusal stops only
+ *                   that date (the other dates of the plan still go)
+ *   standing        a grant written by the system (the client's standing
+ *                   authorisation, daily-plan-auto-authorize.ts) acts only while
+ *                   that switch is on; it is re-read before every send. For
+ *                   system grants the switch replaces the env allow-list; the
+ *                   global live switch still applies (grantIsLive)
  *   claim           one atomic row per (plan, date) before anything is sent;
  *                   a claim with no result is UNKNOWN_OUTCOME and is never retried
- *   mode            practice (dry run) unless the live switch AND the client
- *                   allow-list both say so; practice writes nothing
+ *   mode            practice (dry run) unless the global live switch is on AND
+ *                   (person's grant) the client is on the allow-list, or
+ *                   (system grant) the client's standing switch is on;
+ *                   practice writes nothing
  *   week pack       a live date needs the pack card for the week that contains
  *                   that date; missing, refused, or unreadable skips that date
+ *                   (a client's waiver lets a missing/undecided card through;
+ *                   a refused card or a failed read still skips: publish-gate.ts)
  *
  * All I/O is injected so the sweep can be exercised end to end without a
  * network: see `__tests__/daily-plan-auto-publish-worker.test.ts`.
@@ -35,7 +44,7 @@ import {
   classifyRunResult,
   decideClaim,
   dueWindowDates,
-  isLiveFor,
+  grantIsLive,
   isRecallBlocked,
   isStaleClaim,
   nzDateString,
@@ -43,7 +52,8 @@ import {
   type AutoPublishSwitches,
 } from './daily-plan-auto-publish-decide'
 import type { AttemptPatch, AttemptRecord } from './daily-plan-auto-publish-worker-store'
-import { resolvePublishSchedule, type CampaignDailyPublishCommand } from './daily-plan-publish'
+import { isSendablePublishTime, resolvePublishSchedule, type CampaignDailyPublishCommand } from './daily-plan-publish'
+import { isSystemGrant } from './daily-plan-auto-authorize-rules'
 
 /** Upper bound for one Facebook call made by the unattended publisher. */
 const UNATTENDED_REQUEST_TIMEOUT_MS = 45_000
@@ -65,6 +75,8 @@ export interface PlanState {
   receiptUnknownFailedDates?: string[]
   /** Post id per published date, from the receipt (used to close an attempt row left in `claimed`). */
   publishedPostIds?: Record<string, string>
+  /** Each dated Post's own NZ send time ("HH:MM"); a date not listed goes at 08:00. */
+  publishTimes?: Record<string, string>
 }
 
 export interface ScopeState {
@@ -93,6 +105,8 @@ export interface AutoPublishWorkerDeps {
   listLiveAuthorizations: () => Promise<AutoPublishAuthorization[]>
   /** Is this still a global administrator? Checked on every sweep: a grant outlives neither its author's role nor their account. */
   isGlobalAdmin: (email: string) => boolean
+  /** The client's standing authorisation for image posts is on right now (a failed read must answer false). */
+  readStandingAuthorization: (clientId: string) => Promise<boolean>
   /** The grant for this plan if it is still not revoked (null once revoked). */
   getActiveAuthorization: (planId: string, clientId: string) => Promise<AutoPublishAuthorization | null>
   loadPlanState: (planId: string, clientId: string) => Promise<PlanState | null>
@@ -191,7 +205,9 @@ export async function runAutoPublishSweep(deps: AutoPublishWorkerDeps): Promise<
   const today = nzDateString(now)
 
   for (const auth of grants) {
-    const live = isLiveFor(deps.switches, auth.client_id)
+    const system = isSystemGrant(auth)
+    const standing = system ? await standingOn(deps, auth.client_id) : false
+    const live = grantIsLive(deps.switches, auth.client_id, { systemGrant: system, standingOn: standing })
     const mode: SweepDateRecord['mode'] = live ? 'live' : 'practice'
     const note = (date: string, result: string, reason?: string) =>
       records.push({ client_id: auth.client_id, plan_id: auth.plan_id, date, mode, result, ...(reason ? { reason } : {}) })
@@ -214,8 +230,9 @@ export async function runAutoPublishSweep(deps: AutoPublishWorkerDeps): Promise<
         continue
       }
 
-      if (!deps.isGlobalAdmin(auth.authorized_by_email)) {
-        note('*', 'skipped', 'AUTHORIZER_NOT_ADMIN')
+      // A person's grant needs a global administrator; the system's grant needs the client's switch, still on.
+      if (system ? !standing : !deps.isGlobalAdmin(auth.authorized_by_email)) {
+        note('*', 'skipped', system ? 'STANDING_AUTHORIZATION_OFF' : 'AUTHORIZER_NOT_ADMIN')
         continue
       }
 
@@ -317,10 +334,17 @@ export async function runAutoPublishSweep(deps: AutoPublishWorkerDeps): Promise<
         todo.push({ date, existing, decision })
       }
 
-      // 2. A slot that has already passed is never published late.
+      // 2. A send time that is malformed or does not exist in NZ stops that date (never guessed); a slot that has
+      //    already passed is never published late.
       const sendable: DatePlan[] = []
       for (const item of todo) {
-        const slot = resolvePublishSchedule(item.date, now, 0)
+        const time = state.publishTimes?.[item.date]
+        if (time !== undefined && !isSendablePublishTime(item.date, time)) {
+          await recordBlocked(deps, auth, item, 'PUBLISH_TIME_INVALID', live, now)
+          note(item.date, 'blocked', 'PUBLISH_TIME_INVALID')
+          continue
+        }
+        const slot = resolvePublishSchedule(item.date, now, 0, time)
         if (item.date < today || slot.publishNow) {
           if (live) {
             const requestId = randomUUID()
@@ -343,52 +367,34 @@ export async function runAutoPublishSweep(deps: AutoPublishWorkerDeps): Promise<
       }
       if (sendable.length === 0) continue
 
-      // 3. The whole pending plan must pass every gate; one refusal pauses all of it.
-      const gateDates = auth.dates
-        .filter(date => date >= today && !state.publishedDates.includes(date) && !isRecallBlocked(date, evidence))
-        .sort()
-      const gate = await deps.runPublish({
-        clientId: auth.client_id,
-        command: buildCommand(auth, gateDates, true),
-        approvedByUserId: auth.authorized_by_user_id,
-        now,
-        allowImmediate: false,
-      })
-      if (gate.status !== 200) {
-        const reason = typeof gate.body.error === 'string' && gate.body.error ? gate.body.error : `HTTP_${gate.status}`
-        for (const item of sendable) {
-          // Same refusal as the last sweep: nothing new to record (no re-claim, no new event every hour).
-          if (item.existing?.status === 'blocked' && item.existing.reason_code === reason) {
-            note(item.date, 'blocked', reason)
-            continue
-          }
-          if (live) {
-            const requestId = randomUUID()
-            const claimed = await claimFor(deps, auth, item, requestId, now)
-            if (claimed) {
-              await deps.finishAttempt({
-                planId: auth.plan_id,
-                date: item.date,
-                requestId,
-                patch: { status: 'blocked', reason_code: reason, next_retry_at: null },
-                now,
-              })
-              await emitAttempt(deps, auth, item.date, requestId, 'blocked', reason, now)
-            }
-          }
-          note(item.date, 'blocked', reason)
+      // 3. Each due date must pass every gate on its own; a refusal stops only that date.
+      const passed: DatePlan[] = []
+      for (const item of sendable) {
+        const gate = await deps.runPublish({
+          clientId: auth.client_id,
+          command: buildCommand(auth, [item.date], true),
+          approvedByUserId: auth.authorized_by_user_id,
+          now,
+          allowImmediate: false,
+        })
+        if (gate.status === 200) {
+          passed.push(item)
+          continue
         }
-        continue
+        const reason = typeof gate.body.error === 'string' && gate.body.error ? gate.body.error : `HTTP_${gate.status}`
+        await recordBlocked(deps, auth, item, reason, live, now)
+        note(item.date, 'blocked', reason)
       }
+      if (passed.length === 0) continue
 
       // 4. Practice mode stops here: it proved every gate passes, and sends nothing.
       if (!live) {
-        for (const item of sendable) note(item.date, 'would_publish')
+        for (const item of passed) note(item.date, 'would_publish')
         continue
       }
 
       const allowed: DatePlan[] = []
-      for (const item of sendable) {
+      for (const item of passed) {
         const packReason = await weekPackBlock(deps, auth.client_id, item.date)
         if (packReason) {
           note(item.date, 'skipped', packReason)
@@ -425,6 +431,7 @@ export async function runAutoPublishSweep(deps: AutoPublishWorkerDeps): Promise<
 
         // Last-moment check, used twice: right after the claim and again just before the Facebook call.
         const grantStillGood = async (): Promise<boolean> => {
+          if (isSystemGrant(auth) && !(await standingOn(deps, auth.client_id))) return false
           const grantNow = await deps.getActiveAuthorization(auth.plan_id, auth.client_id)
           return (
             grantNow !== null &&
@@ -500,6 +507,39 @@ export async function runAutoPublishSweep(deps: AutoPublishWorkerDeps): Promise<
   const counts: Record<string, number> = {}
   for (const record of records) counts[record.result] = (counts[record.result] ?? 0) + 1
   return { ran_at: now.toISOString(), authorizations: grants.length, records, counts }
+}
+
+/** The client's standing authorisation; an error reading it is "off". */
+async function standingOn(deps: AutoPublishWorkerDeps, clientId: string): Promise<boolean> {
+  try {
+    return await deps.readStandingAuthorization(clientId)
+  } catch {
+    return false
+  }
+}
+
+/** Record one date as blocked by a gate (once per reason: the same refusal again records nothing new). */
+async function recordBlocked(
+  deps: AutoPublishWorkerDeps,
+  auth: AutoPublishAuthorization,
+  item: DatePlan,
+  reason: string,
+  live: boolean,
+  now: Date,
+): Promise<void> {
+  if (!live) return
+  if (item.existing?.status === 'blocked' && item.existing.reason_code === reason) return
+  const requestId = randomUUID()
+  const claimed = await claimFor(deps, auth, item, requestId, now)
+  if (!claimed) return
+  await deps.finishAttempt({
+    planId: auth.plan_id,
+    date: item.date,
+    requestId,
+    patch: { status: 'blocked', reason_code: reason, next_retry_at: null },
+    now,
+  })
+  await emitAttempt(deps, auth, item.date, requestId, 'blocked', reason, now)
 }
 
 /**

@@ -17,6 +17,8 @@ const PROBLEM_TEXT: Record<string, string> = {
   VIDEO_NOT_ACCEPTABLE: '这个视频不合要求（要 1 到 60 秒、竖屏、宽至少 540 像素、能正常打开），请让视频工厂重新出片',
   CLIENT_NOT_ACTIVE: '这个客户现在不是启用状态',
   PACK_NOT_DRAFT: '这一周已经授权过或已经停掉了',
+  ASSET_BLOCKED: '这张图在客户的素材黑名单里，不能发',
+  BLOCKED_ASSET_LIST_UNREADABLE: '客户的素材黑名单读不出来（写法不对或暂时读不到），这一周先不发',
 }
 
 export function describeProblem(code: string): string {

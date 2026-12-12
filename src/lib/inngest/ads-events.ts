@@ -80,3 +80,23 @@ export interface AdsWeiqingHeadRequestedData {
   /** 谁叫醒的 / 为什么；只进日志 */
   readonly reason?: string
 }
+
+// ─── 框内自动开投（docs/specs/2026-12-11-ads-frame-auto-launch-v0.md，PM 2026-12-10「直接投」）──────────
+
+/** 框内起草入口把一条全新的暂停草稿建好了 → 审核 agent 开审，PASS 才开投。dry_run: true 只审不开。 */
+export const ADS_FRAME_DRAFT_BUILT = 'ads.frame_draft.built'
+
+/** 框内自动开投读回在投 → 数据 agent 第 1 / 3 / 7 天抓数。 */
+export const ADS_FRAME_LAUNCH_LIVE = 'ads.frame_launch.live'
+
+export interface AdsFrameDraftBuiltData {
+  readonly client_id: string
+  readonly draft_action_id: string
+  readonly dry_run?: boolean
+}
+
+export interface AdsFrameLaunchLiveData {
+  readonly client_id: string
+  readonly draft_action_id: string
+  readonly launched_at: string
+}

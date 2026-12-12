@@ -1,12 +1,14 @@
 ---
 id: 2026-09-28-kernel-architecture-tests-pre-existing-red
 title: Kernel 那两份架构自检测试目前是红的，跟本轮广告熔断改动无关，是欠账
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-09-28
 source: session:d9b147f8
 verify_by: 2026-10-05
 verify_how: 谁要动 src/lib/kernel/gateway.ts / store.ts / human-approval.ts 之前，先单独跑一遍这两个文件的测试（`ads-autonomy-sync-architecture.test.ts` 和 `kernel-approval/__tests__/architecture.test.ts`），确认这 4 条失败还在、没有变多。变多了就是新引入的欠账，要单独查。
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 本机在 `feat/ads-wp3-1b-v2` 分支的干净提交（`68569601`，我这轮改动之前）上单独跑过，这 4 条本来就是红的，不是我这轮改动引入的：
 

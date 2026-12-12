@@ -1,12 +1,14 @@
 ---
 id: 2026-09-27-contacted-status-model-spec
 title: 「已联系」状态模型定稿：451 人里只有 4 次是真人推的，62 人（14%）真的没人碰过；根因不是判得不准而是全库 0 条标记
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-09-27
 source: session:5b9407a2
 verify_by: 2026-10-03
 verify_how: 看三方审（子牙 / 魏征 / 板桥）有没有回、意见有没有落进稿子。稿子在 docs/specs/2026-09-27-crm-contacted-means-a-human-did-it.md。另跑一次核心数字确认没漂：`select count(*) from contact_touchpoints where direction='outbound' and metadata->>'automated'='true'` 应仍是 0（修之前）；`select count(*) from contact_stage_events where to_stage='contacted' and changed_by not like '%@%'` 看机器推的次数
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 PM 2026-09-25 提的需求 2（系统自动回 ≠ 已联系）终于写成定稿。之前一直被 PM 自己的追问往后推（他先要界面、后来转向合并板块、再插队 WhatsApp、再问电话），小秘书 2026-09-27 提醒别让主线被盖过去 —— 这笔是我欠的，当天补上。
 

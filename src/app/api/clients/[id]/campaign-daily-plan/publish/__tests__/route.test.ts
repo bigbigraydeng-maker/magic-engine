@@ -21,6 +21,11 @@ vi.mock('@/lib/meta/first-comment', async importOriginal => ({
   ...(await importOriginal<typeof import('@/lib/meta/first-comment')>()),
   ensureFacebookFirstComment: vi.fn(),
 }))
+// The weekly-plan gate has its own tests (publish-gate.test.ts); here it is a switch the route must obey.
+vi.mock('@/lib/social/weekly-plan/publish-gate', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/lib/social/weekly-plan/publish-gate')>()),
+  lookupWeekPackDecision: vi.fn(),
+}))
 
 import { POST } from '../route'
 import { requirePaidClientAccess } from '@/lib/auth/client-access'
@@ -30,6 +35,7 @@ import { listFreshClaims } from '@/lib/campaign/daily-plan-auto-publish-worker-s
 import { getMetaTokenForClient, getStoredPageToken } from '@/lib/meta/token-manager'
 import { getPageAccessToken, publishPagePhotoPost } from '@/lib/meta/page-posts'
 import { ensureFacebookFirstComment } from '@/lib/meta/first-comment'
+import { lookupWeekPackDecision } from '@/lib/social/weekly-plan/publish-gate'
 import {
   CampaignDailyPublishMetaSchema,
   DailyPlanPostPublishedEventSchema,
@@ -46,6 +52,7 @@ const mockGetStoredPageToken = vi.mocked(getStoredPageToken)
 const mockGetPageToken = vi.mocked(getPageAccessToken)
 const mockPublish = vi.mocked(publishPagePhotoPost)
 const mockFirstComment = vi.mocked(ensureFacebookFirstComment)
+const mockWeekPack = vi.mocked(lookupWeekPackDecision)
 
 const CLIENT_ID = 'c0000000-0000-0000-0000-000000000000'
 const CAMPAIGN_ID = 'a0000000-0000-0000-0000-000000000001'
@@ -185,6 +192,10 @@ interface TableState {
   factoryConfig?: Record<string, unknown> | null
   /** Make the `clients` read fail (the price fact check must then fail closed). */
   clientsReadError?: { message: string }
+  /** `clients.publishing_calendar_config` (the blocked-asset list lives here). */
+  calendarConfig?: Record<string, unknown> | null
+  /** The client's plans as the spacing gate reads them (id + receipt); default none booked. */
+  bookedPlans?: Array<{ id: string; publish_meta: unknown }>
 }
 
 let updateSpy: ReturnType<typeof vi.fn>
@@ -218,12 +229,21 @@ function stubTables(state: TableState = {}) {
       return chain(
         state.clientsReadError
           ? { data: null, error: state.clientsReadError }
-          : { data: { facebook_page_id: state.facebookPageId ?? PAGE_ID, factory_config: state.factoryConfig ?? null }, error: null },
+          : {
+              data: {
+                facebook_page_id: state.facebookPageId ?? PAGE_ID,
+                factory_config: state.factoryConfig ?? null,
+                publishing_calendar_config: state.calendarConfig ?? null,
+              },
+              error: null,
+            },
         'maybeSingle',
       )
     }
     if (table === 'social_plans') {
       const read = chain({ data: [{ id: PLAN_ID, plan_data: plan, created_at: PLAN_REVISION }], error: null }, 'limit')
+      // The spacing gate awaits the query itself (all the client's plans, no limit): answer with the booked plans.
+      read.then = (resolve: (value: unknown) => unknown) => resolve({ data: state.bookedPlans ?? [], error: null })
       const write = chain(state.updateResult ?? { data: { id: PLAN_ID }, error: null }, 'maybeSingle')
       // `update()` marks this handle as the write path and records the payload.
       read.update = vi.fn().mockImplementation((payload: unknown) => {
@@ -264,9 +284,15 @@ function armProvider() {
 }
 
 beforeEach(() => {
+  // The fixture plan's two dates sit a day apart at 08:00 NZ. Under the real clock both are past and would be sent at
+  // the same instant, which the spacing gate refuses (two image posts never go out together); tests that need another
+  // moment set their own.
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-09-02T00:00:00.000Z'))
   allow()
   mockFirstComment.mockResolvedValue('comment_1')
   mockFreshClaims.mockResolvedValue([])
+  mockWeekPack.mockResolvedValue({ read: 'approved', basis: null })
 })
 
 afterEach(() => {
@@ -1374,3 +1400,234 @@ describe('publish bridge — never races the unattended publisher', () => {
   })
 })
 
+describe('publish bridge — weekly plan gate and the client waiver', () => {
+  it('🔴 no approved weekly plan and no waiver: refused before token lookup or Facebook', async () => {
+    stubTables()
+    armProvider()
+    mockWeekPack.mockResolvedValue({ read: 'missing', basis: null })
+
+    const response = await POST(request({ no_publish: false }), params)
+
+    expect(response.status).toBe(409)
+    expect((await response.json()).error).toBe('WEEK_PACK_MISSING')
+    expect(mockGetStoredPageToken).not.toHaveBeenCalled()
+    expect(mockPublish).not.toHaveBeenCalled()
+    expect(updateSpy).not.toHaveBeenCalled()
+  })
+
+  it('sent under the waiver: the receipt names every such date and the basis', async () => {
+    stubTables()
+    armProvider()
+    mockWeekPack.mockResolvedValue({ read: 'waived', basis: 'PM asked for this on 2026-12-09' })
+
+    const response = await POST(request({ no_publish: false }), params)
+    const json = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(mockPublish).toHaveBeenCalledTimes(2)
+    expect(json.receipt.week_pack_waived.map((entry: { date: string }) => entry.date)).toEqual(DATES)
+    expect(json.receipt.week_pack_waived[0]).toMatchObject({ basis: 'PM asked for this on 2026-12-09' })
+    expect(CampaignDailyPublishMetaSchema.safeParse(json.receipt).success).toBe(true)
+    const written = updateSpy.mock.calls[0][0] as { plan_data: { publish_meta: { week_pack_waived: unknown[] } } }
+    expect(written.plan_data.publish_meta.week_pack_waived).toHaveLength(2)
+  })
+
+  it('🔴 only dates that actually went out are written as sent under the waiver', async () => {
+    stubTables()
+    armProvider()
+    mockWeekPack.mockResolvedValue({ read: 'waived', basis: 'PM asked for this on 2026-12-09' })
+    mockPublish.mockReset()
+    mockPublish
+      .mockRejectedValueOnce(new Error('publishPagePhotoPost: image url unreachable'))
+      .mockResolvedValueOnce({
+        postId: `${PAGE_ID}_1750000093`,
+        postIdSource: 'post_id',
+        permalink: `https://www.facebook.com/${PAGE_ID}_1750000093`,
+        raw: { post_id: `${PAGE_ID}_1750000093` },
+      } as never)
+
+    const json = await (await POST(request({ no_publish: false }), params)).json()
+
+    expect(json.status).toBe('PARTIAL')
+    expect(json.receipt.week_pack_waived.map((entry: { date: string }) => entry.date)).toEqual([DATES[1]])
+  })
+
+  it('approved plan: the receipt carries no waiver entry', async () => {
+    stubTables()
+    armProvider()
+
+    const json = await (await POST(request({ no_publish: false }), params)).json()
+
+    expect(json.status).toBe('PUBLISHED')
+    expect(json.receipt).not.toHaveProperty('week_pack_waived')
+  })
+
+  it('🔴 a waived read with no recorded reason is refused rather than sent untraced', async () => {
+    stubTables()
+    armProvider()
+    mockWeekPack.mockResolvedValue({ read: 'waived', basis: null })
+
+    const response = await POST(request({ no_publish: false }), params)
+
+    expect(response.status).toBe(409)
+    expect((await response.json()).error).toBe('WEEK_PACK_UNREADABLE')
+    expect(mockPublish).not.toHaveBeenCalled()
+  })
+
+  it('a waiver entry from an earlier run is kept on the next receipt', async () => {
+    const earlier = { date: DATES[0], basis: 'PM asked for this on 2026-12-09', at: '2026-09-02T00:00:00.000Z' }
+    stubTables({
+      plan: planData({
+        publish_meta: {
+          schema_version: 1,
+          event_name: 'daily_plan.post.published',
+          status: 'PARTIAL',
+          request_id: '30000000-0000-0000-0000-000000000001',
+          client_id: CLIENT_ID,
+          campaign_id: CAMPAIGN_ID,
+          plan_id: PLAN_ID,
+          plan_revision: PLAN_REVISION,
+          review_revision: REVIEW_REVISION,
+          page_id: PAGE_ID,
+          publishing_authorization: 'AUTHORIZED',
+          approved_by_user_id: USER_ID,
+          created_at: '2026-09-02T00:00:00.000Z',
+          published: [{
+            date: DATES[0],
+            idempotency_key: keyFor(DATES[0]),
+            post_id: `${PAGE_ID}_1750000001`,
+            post_id_source: 'post_id',
+            page_id: PAGE_ID,
+            published_at: '2026-09-02T00:00:00.000Z',
+            permalink: `https://www.facebook.com/${PAGE_ID}_1750000001`,
+            provider_response: { id: 'photo_0' },
+          }],
+          failed: [],
+          event_ids: [],
+          week_pack_waived: [earlier],
+        },
+      }),
+    })
+    armProvider()
+    mockWeekPack.mockResolvedValue({ read: 'waived', basis: 'PM asked for this on 2026-12-09' })
+
+    const json = await (await POST(request({ no_publish: false }), params)).json()
+
+    expect(mockPublish).toHaveBeenCalledTimes(1)
+    expect(json.receipt.week_pack_waived.map((entry: { date: string }) => entry.date)).toEqual(DATES)
+    expect(json.receipt.week_pack_waived[0]).toEqual(earlier)
+  })
+})
+
+describe('publish bridge — the client blocked-asset list', () => {
+  it('🔴 a Post using a blocked picture is refused, even as a dry run, and names the date', async () => {
+    stubTables({ calendarConfig: { publish_blocked_asset_ids: [ASSETS[1]] } })
+    const response = await POST(request(), params)
+    const json = await response.json()
+    expect(response.status).toBe(409)
+    expect(json.error).toBe('ASSET_BLOCKED')
+    expect(json.blocked).toEqual([{ date: DATES[1], asset_id: ASSETS[1] }])
+    expect(mockPublish).not.toHaveBeenCalled()
+  })
+
+  it('🔴 a list written wrong refuses everything rather than guessing', async () => {
+    stubTables({ calendarConfig: { publish_blocked_asset_ids: 'e0000000' } })
+    const response = await POST(request({ no_publish: false }), params)
+    expect(response.status).toBe(409)
+    expect((await response.json()).error).toBe('BLOCKED_ASSET_LIST_UNREADABLE')
+    expect(mockPublish).not.toHaveBeenCalled()
+  })
+
+  it('a list that does not touch this plan changes nothing', async () => {
+    stubTables({ calendarConfig: { publish_blocked_asset_ids: ['e0000000-0000-0000-0000-000000000099'] } })
+    const response = await POST(request(), params)
+    expect(response.status).toBe(200)
+    expect((await response.json()).status).toBe('DRY_RUN')
+  })
+})
+
+describe('publish bridge — each Post\'s own send time', () => {
+  it('🔴 a malformed time is refused before anything is sent', async () => {
+    const plan = planData()
+    const bundles = plan.bundles as Array<{ post: Record<string, unknown> }>
+    bundles[0].post.publish_time = '25:00'
+    stubTables({ plan })
+    const response = await POST(request({ no_publish: false }), params)
+    const json = await response.json()
+    expect(response.status).toBe(409)
+    expect(json.error).toBe('PUBLISH_TIME_INVALID')
+    expect(json.dates).toEqual([DATES[0]])
+    expect(mockPublish).not.toHaveBeenCalled()
+  })
+
+  it('a valid time passes the dry run', async () => {
+    const plan = planData()
+    const bundles = plan.bundles as Array<{ post: Record<string, unknown> }>
+    bundles[0].post.publish_time = '18:30'
+    stubTables({ plan })
+    const response = await POST(request(), params)
+    expect(response.status).toBe(200)
+  })
+})
+
+describe('publish bridge — spacing between a client\'s image posts', () => {
+  // DATES[0] = 2026-09-03; 08:00 NZ (winter time) = 2026-09-02T20:00:00Z.
+  const otherPlan = (at: string) => ({
+    id: 'b0000000-0000-0000-0000-0000000000ff',
+    publish_meta: { published: [{ date: DATES[0], post_id: 'fb_other', published_at: '2026-09-01T00:00:00.000Z', scheduled_publish_time: at }] },
+  })
+
+  it('🔴 another plan already booked within 3 hours of the same morning: refused for that date, nothing sent, not moved', async () => {
+    stubTables({ bookedPlans: [otherPlan('2026-09-02T21:30:00.000Z')] })
+    const response = await POST(request({ no_publish: false }), params)
+    const json = await response.json()
+    expect(response.status).toBe(409)
+    expect(json.error).toBe('POST_TIME_TOO_CLOSE')
+    expect(json.gap_minutes).toBe(180)
+    expect(json.blocked).toEqual([expect.objectContaining({ date: DATES[0], at: '2026-09-02T20:00:00.000Z', with_at: '2026-09-02T21:30:00.000Z' })])
+    expect(mockPublish).not.toHaveBeenCalled()
+    expect(updateSpy).not.toHaveBeenCalled()
+  })
+
+  it('the dry run shows the same refusal, so it is seen before anyone authorises', async () => {
+    stubTables({ bookedPlans: [otherPlan('2026-09-02T21:30:00.000Z')] })
+    const response = await POST(request(), params)
+    expect((await response.json()).error).toBe('POST_TIME_TOO_CLOSE')
+  })
+
+  it('a booking 3 hours or more away, a recalled one, or the client\'s own wider gap setting decide as written', async () => {
+    stubTables({ bookedPlans: [otherPlan('2026-09-02T23:00:00.000Z')] })
+    expect((await POST(request(), params)).status).toBe(200)
+
+    const recalled = otherPlan('2026-09-02T20:00:00.000Z')
+    ;(recalled.publish_meta as Record<string, unknown>).recalled = [{ post_id: 'fb_other' }]
+    stubTables({ bookedPlans: [recalled] })
+    expect((await POST(request(), params)).status).toBe(200)
+
+    stubTables({ bookedPlans: [otherPlan('2026-09-02T23:00:00.000Z')], calendarConfig: { image_post_min_gap_minutes: 240 } })
+    expect((await POST(request(), params)).status).toBe(409)
+  })
+
+  it('🔴 two past dates in one manual batch would go out at the same instant: refused (the 2026-09-03 burst)', async () => {
+    vi.setSystemTime(new Date('2026-09-10T00:00:00.000Z'))
+    stubTables()
+    const response = await POST(request(), params)
+    const json = await response.json()
+    expect(json.error).toBe('POST_TIME_TOO_CLOSE')
+    expect(json.blocked.map((b: { date: string }) => b.date)).toEqual([DATES[1]])
+  })
+
+  it('🔴 a receipt the gate cannot read refuses the batch rather than assuming nothing is booked', async () => {
+    stubTables({ bookedPlans: [{ id: 'b0000000-0000-0000-0000-0000000000ff', publish_meta: { published: 'garbled' } }] })
+    const json = await (await POST(request(), params)).json()
+    expect(json.error).toBe('PUBLISHED_POSTS_UNREADABLE')
+  })
+
+  it('a time on the plan\'s schedule sheet (outside the reviewed copy) is the one used', async () => {
+    const plan = planData()
+    ;(plan as Record<string, unknown>).publish_schedule_meta = { schema_version: 1, times: { [DATES[0]]: '12:30' } }
+    stubTables({ plan, bookedPlans: [otherPlan('2026-09-02T20:00:00.000Z')] })
+    // 12:30 NZ = 00:30Z on 09-03: 4.5 hours after the other plan's 08:00.
+    expect((await POST(request(), params)).status).toBe(200)
+  })
+})

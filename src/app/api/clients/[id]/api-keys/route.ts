@@ -20,6 +20,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
 import { requireDashboardClientAccess } from '@/lib/auth/client-access'
 import { generateApiKey } from '@/lib/auth/api-key-access'
+import { DESK_DEVICE_SCOPE } from '@/lib/desk-device/scope'
 
 const MAX_NAME_LEN = 80
 
@@ -31,6 +32,8 @@ const KEY_LIST_COLUMNS =
 
 interface PostBody {
   name?: unknown
+  /** 'desk_device' → key may only read /api/device/v1/state. Omitted → MCP key (DB default scope). */
+  purpose?: unknown
 }
 
 /**
@@ -142,6 +145,11 @@ export async function POST(
     )
   }
 
+  if (body.purpose !== undefined && body.purpose !== 'desk_device') {
+    return NextResponse.json({ error: 'unknown purpose', code: 'INVALID_PURPOSE' }, { status: 400 })
+  }
+  const deskDevice = body.purpose === 'desk_device'
+
   const fresh = generateApiKey()
 
   const { data, error } = await supabaseAdmin
@@ -151,7 +159,8 @@ export async function POST(
       key_hash: fresh.hash,
       key_prefix: fresh.prefix,
       name: cleanedName,
-      // scopes column has DB default ['read:all']; omitted intentionally.
+      // MCP keys keep the DB default ['read:all']; desk device keys get ONLY read:device.
+      ...(deskDevice ? { scopes: [DESK_DEVICE_SCOPE] } : {}),
       created_by_email: access.user.email ?? null,
     })
     // Explicit column list — never `*`. If DB ever returns key_hash here, the

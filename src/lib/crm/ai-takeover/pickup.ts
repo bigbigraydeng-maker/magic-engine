@@ -79,6 +79,13 @@ export interface PickupConfig {
   neverCalledDays: number
   /** not_reached waits this long after the last call, so a same-day retry by staff is not overtaken. */
   afterLastCallMinutes: number
+  /** A guest whose staff note asks for the catalogue is handed to the AI after the send ("AI 跟进中", back to staff on
+   *  any reply), like not_reached. Unset / false: catalogue only, the guest stays with staff. */
+  catalogueAskToAi?: boolean
+  /** not_reached needs at least this many separate dial attempts (calls more than an hour apart; default 1). With
+   *  fewer, the guest stays with staff for a second try and goes to the AI only once `neverCalledDays` pass with no
+   *  further call (PM 2026-12-11 for CTS: "打两通", a first unanswered call must not hide the guest from staff). */
+  minCallsBeforeAi?: number
 }
 
 export const DEFAULT_PICKUP_CONFIG: PickupConfig = { neverCalledDays: 7, afterLastCallMinutes: 60 }
@@ -95,12 +102,36 @@ export function staffMessaged(touches: readonly PickupTouch[]): boolean {
   return touches.some((t) => STAFF_MESSAGE_CHANNELS.has(t.channel) && t.direction === 'outbound' && t.source !== 'mailchimp' && t.metadata?.automated !== true)
 }
 
+/** Dials more than this far apart are separate attempts; a quick redial is the same attempt. */
+const ATTEMPT_GAP_MS = 60 * 60_000
+
+/** Separate dial attempts among these call times (a redial within the hour is the same attempt). Pure. */
+export function countAttempts(times: readonly number[]): number {
+  const sorted = times.filter((t) => !Number.isNaN(t)).sort((a, b) => a - b)
+  let n = 0
+  let prev = Number.NEGATIVE_INFINITY
+  for (const t of sorted) {
+    if (t - prev > ATTEMPT_GAP_MS) n += 1
+    prev = t
+  }
+  return n
+}
+
 function decideCalls(calls: readonly PickupTouch[], input: PickupInput, cfg: PickupConfig): PickupDecision | null {
   if (calls.some((c) => callReach(c.metadata) !== 'not_reached')) return null
   const last = Math.max(...calls.map((c) => ms(c.occurredAt)))
-  if (Number.isNaN(last) || input.now.getTime() - last < cfg.afterLastCallMinutes * 60_000) return null
-  const n = calls.filter((c) => c.direction === 'outbound').length
-  return { rule: 'not_reached', leadAt: input.leadAt ?? '', why: `员工打了 ${n} 次都没真正接通，交给 AI 先发目录跟进；客人回信、回电或发消息会自动转回员工。` }
+  if (Number.isNaN(last)) return null
+  const outbound = calls.filter((c) => c.direction === 'outbound')
+  const n = outbound.length
+  const sinceLast = input.now.getTime() - last
+  const tail = '交给 AI 先发目录跟进；客人回信、回电或发消息会自动转回员工。'
+  if (countAttempts(outbound.map((c) => ms(c.occurredAt))) >= (cfg.minCallsBeforeAi ?? 1)) {
+    if (sinceLast < cfg.afterLastCallMinutes * 60_000) return null
+    return { rule: 'not_reached', leadAt: input.leadAt ?? '', why: `员工打了 ${n} 次都没真正接通，${tail}` }
+  }
+  // Fewer attempts than the client wants: staff still owns the second try. Hand over only when nobody rang again.
+  if (sinceLast < cfg.neverCalledDays * 86_400_000) return null
+  return { rule: 'not_reached', leadAt: input.leadAt ?? '', why: `员工打了 ${n} 次没接通，${cfg.neverCalledDays} 天没再打，${tail}` }
 }
 
 export function decideAiPickup(input: PickupInput, cfg: PickupConfig = DEFAULT_PICKUP_CONFIG): PickupDecision | null {

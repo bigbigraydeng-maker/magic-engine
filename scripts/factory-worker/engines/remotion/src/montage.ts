@@ -36,10 +36,48 @@ export const MONTAGE_MIN_TOTAL_FRAMES = 60;
 export const MONTAGE_MIN_BEAT_GAP_SEC = 0.25;
 /** Photosensitivity cap: most flashes allowed in any one second. */
 export const MONTAGE_MAX_FLASHES_PER_SEC = 3;
+/** Max total seconds for a narrated montage. */
+export const MONTAGE_NARRATED_MAX_SECONDS = 45;
+/** Max total beats for a narrated montage. */
+export const MONTAGE_NARRATED_MAX_TOTAL_BEATS = 96;
+/** Min clips in the pool for a narrated montage. */
+export const MONTAGE_NARRATED_MIN_CLIPS = 4;
+/** Max characters in a caption. */
+export const MONTAGE_CAPTION_MAX_CHARS = 64;
+/** Max beats a caption can span. */
+export const MONTAGE_CAPTION_MAX_BEATS = 16;
 
 const SLUG = z
   .string()
   .regex(/^[a-z0-9-]{1,24}$/, { message: '标签只能是小写字母、数字和连字符' });
+
+const VOICEOVER = z
+  .object({
+    file: relFile('配音文件', MUSIC_EXTS),
+    gain: z
+      .number()
+      .finite()
+      .min(0.5, { message: '配音音量必须在 0.5 到 2 之间' })
+      .max(2, { message: '配音音量必须在 0.5 到 2 之间' }),
+    duckMusicTo: z
+      .number()
+      .finite()
+      .min(0.05, { message: '压低后的音乐音量必须在 0.05 到 1 之间' })
+      .max(1, { message: '压低后的音乐音量必须在 0.05 到 1 之间' }),
+  })
+  .strict();
+
+const SHOT = z
+  .object({
+    clip: z.number().int().min(0, { message: '镜头序号必须是非负整数' }),
+    beats: z
+      .number()
+      .int()
+      .min(1, { message: '每个镜头 1 到 16 拍' })
+      .max(16, { message: '每个镜头 1 到 16 拍' }),
+    startSec: z.number().finite().min(0).max(60).optional(),
+  })
+  .strict();
 
 const WORD = z
   .object({
@@ -47,9 +85,9 @@ const WORD = z
     beats: z
       .number()
       .int()
-      .min(1, { message: '词的持续拍数必须是 1 到 3' })
-      .max(3, { message: '词的持续拍数必须是 1 到 3' }),
-    text: text(12),
+      .min(1, { message: '词的持续拍数必须是 1 到 16' })
+      .max(MONTAGE_CAPTION_MAX_BEATS, { message: '词的持续拍数必须是 1 到 16' }),
+    text: text(MONTAGE_CAPTION_MAX_CHARS),
     bg: z.enum(WORD_BGS),
     rot: z
       .number()
@@ -92,30 +130,120 @@ const MontageBaseSchema = z
     totalBeats: z
       .number()
       .int()
-      .min(16, { message: '总拍数必须是 16 到 64' })
-      .max(64, { message: '总拍数必须是 16 到 64' }),
-    fastBars: z.array(z.number().int().min(0)).min(1, {
-      message: '快切小节至少要有一个',
-    }),
+      .min(16, { message: '总拍数必须是 16 到 96' })
+      .max(MONTAGE_NARRATED_MAX_TOTAL_BEATS, {
+        message: '总拍数必须是 16 到 96',
+      }),
+    fastBars: z.array(z.number().int().min(0)),
     placeTerms: z.array(z.string().min(1).max(24)).max(30),
     words: z
       .array(WORD)
-      .min(MONTAGE_MIN_WORDS, {
-        message: `词数量最少 ${MONTAGE_MIN_WORDS} 个`,
-      })
+      .min(1, { message: '词数量最少 1 个' })
       .max(MONTAGE_MAX_WORDS, {
         message: `词数量最多 ${MONTAGE_MAX_WORDS} 个`,
       }),
     clips: z
       .array(CLIP)
-      .min(MONTAGE_MIN_CLIPS, {
-        message: `镜头池最少 ${MONTAGE_MIN_CLIPS} 个`,
+      .min(MONTAGE_NARRATED_MIN_CLIPS, {
+        message: `镜头池最少 ${MONTAGE_NARRATED_MIN_CLIPS} 个`,
       })
       .max(24, { message: '镜头池最多 24 个' }),
+    logoMode: z
+      .enum(['last_beats', 'always'], {
+        message: 'logoMode 只能是 last_beats 或 always',
+      })
+      .optional(),
+    voiceover: VOICEOVER.optional(),
+    shots: z.array(SHOT).max(40).optional(),
   })
   .strict();
 
 type MontageBase = z.infer<typeof MontageBaseSchema>;
+
+/** True when the props use the narrated (voiceover) mode. */
+export function isNarrated(props: { voiceover?: unknown }): boolean {
+  return props.voiceover !== undefined;
+}
+
+/** Re-impose old limits for non-narrated props, or narrated-only rules. */
+function checkModeLimits(val: MontageBase, ctx: z.RefinementCtx): void {
+  if (!isNarrated(val)) {
+    val.words.forEach((w, i) => {
+      if (w.text.length > 12) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['words', i, 'text'],
+          message: '文字太长（最多 12 个字符）',
+        });
+      }
+      if (w.beats > 3) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['words', i, 'beats'],
+          message: '词的持续拍数必须是 1 到 3',
+        });
+      }
+    });
+    if (val.totalBeats > 64) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['totalBeats'],
+        message: '总拍数必须是 16 到 64',
+      });
+    }
+    if (val.fastBars.length < 1) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['fastBars'],
+        message: '快切小节至少要有一个',
+      });
+    }
+    if (val.words.length < MONTAGE_MIN_WORDS) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['words'],
+        message: `词数量最少 ${MONTAGE_MIN_WORDS} 个`,
+      });
+    }
+    if (val.clips.length < MONTAGE_MIN_CLIPS) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['clips'],
+        message: `镜头池最少 ${MONTAGE_MIN_CLIPS} 个`,
+      });
+    }
+    if (val.shots !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['shots'],
+        message: 'shots 只能和 voiceover 一起用（配音版）',
+      });
+    }
+    return;
+  }
+  if (val.shots === undefined) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['shots'],
+      message: '配音版必须写 shots（逐个镜头的拍数）',
+    });
+  }
+  if (val.fastBars.length > 0) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['fastBars'],
+      message: '配音版不用快切，fastBars 必须是空数组',
+    });
+  }
+  const first = val.words[0];
+  if (first !== undefined && first.at !== 0) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['words', 0],
+      message: '配音版第一条字幕必须从第 0 拍开始',
+    });
+  }
+}
 
 /** Validate beats ordering, count and total duration. */
 function checkBeats(val: MontageBase, ctx: z.RefinementCtx): void {
@@ -155,11 +283,14 @@ function checkBeats(val: MontageBase, ctx: z.RefinementCtx): void {
     });
     return;
   }
-  if (beats[val.totalBeats] > MONTAGE_MAX_SECONDS) {
+  const limit = isNarrated(val)
+    ? MONTAGE_NARRATED_MAX_SECONDS
+    : MONTAGE_MAX_SECONDS;
+  if (beats[val.totalBeats] > limit) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ['beats'],
-      message: '成片总时长不能超过 20 秒',
+      message: `成片总时长不能超过 ${limit} 秒`,
     });
   }
 }
@@ -192,7 +323,7 @@ function checkFastBars(val: MontageBase, ctx: z.RefinementCtx): void {
 function checkWords(val: MontageBase, ctx: z.RefinementCtx): void {
   const words = val.words;
   const first = words[0];
-  if (first !== undefined) {
+  if (first !== undefined && !isNarrated(val)) {
     const okText = /^\d/.test(first.text) || /[?？]$/.test(first.text);
     if (first.at !== 0 || !okText) {
       ctx.addIssue({
@@ -247,7 +378,7 @@ function checkClips(val: MontageBase, ctx: z.RefinementCtx): void {
     }
     files.add(clip.file);
   }
-  if (kinds.size < MONTAGE_MIN_KINDS) {
+  if (!isNarrated(val) && kinds.size < MONTAGE_MIN_KINDS) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ['clips'],
@@ -272,7 +403,7 @@ function checkWordTags(val: MontageBase, ctx: z.RefinementCtx): void {
           path: ['words', i],
           message: `词「${w.text}」要求的镜头标签「${w.clipTag}」在镜头池里不存在`,
         });
-      } else if ((tagCounts.get(w.clipTag) ?? 0) < 2) {
+      } else if (!isNarrated(val) && (tagCounts.get(w.clipTag) ?? 0) < 2) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['words', i],
@@ -293,14 +424,81 @@ function checkWordTags(val: MontageBase, ctx: z.RefinementCtx): void {
   });
 }
 
+/** Validate narrated shots: beat sum, clip range, adjacency and tag binding. */
+function checkShots(val: MontageBase, ctx: z.RefinementCtx): void {
+  const shots = val.shots;
+  if (shots === undefined) {
+    return;
+  }
+  let sum = 0;
+  for (const shot of shots) {
+    sum += shot.beats;
+  }
+  if (sum !== val.totalBeats) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['shots'],
+      message: `镜头拍数合计 ${sum}，必须等于总拍数 ${val.totalBeats}`,
+    });
+  }
+  shots.forEach((shot, i) => {
+    if (shot.clip >= val.clips.length) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['shots', i, 'clip'],
+        message: `第 ${i + 1} 个镜头的序号 ${shot.clip} 超出镜头池`,
+      });
+    }
+    if (i > 0 && shot.clip === shots[i - 1].clip) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['shots', i, 'clip'],
+        message: `第 ${i + 1} 个镜头和上一个用了同一条素材`,
+      });
+    }
+  });
+  // Beat ranges of each shot.
+  const ranges: { from: number; to: number }[] = [];
+  let beat = 0;
+  for (const shot of shots) {
+    ranges.push({ from: beat, to: beat + shot.beats });
+    beat += shot.beats;
+  }
+  for (const w of val.words) {
+    if (w.clipTag === undefined) {
+      continue;
+    }
+    const tag = w.clipTag;
+    const wFrom = w.at;
+    const wTo = w.at + w.beats;
+    shots.forEach((shot, j) => {
+      const r = ranges[j];
+      const overlaps = r.from < wTo && wFrom < r.to;
+      if (!overlaps) {
+        return;
+      }
+      const clip = val.clips[shot.clip];
+      if (clip !== undefined && clip.tag !== tag) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['shots', j, 'clip'],
+          message: `字幕「${w.text}」绑定了标签「${tag}」，但第 ${j + 1} 个镜头不是这个标签的素材`,
+        });
+      }
+    });
+  }
+}
+
 /** Schema for the montage quick-cut video template props. */
 export const MontageReelPropsSchema = MontageBaseSchema.superRefine(
   (val, ctx) => {
+    checkModeLimits(val, ctx);
     checkBeats(val, ctx);
     checkFastBars(val, ctx);
     checkWords(val, ctx);
     checkClips(val, ctx);
     checkWordTags(val, ctx);
+    checkShots(val, ctx);
   },
 );
 
@@ -312,6 +510,9 @@ export type MontageWord = z.infer<typeof WORD>;
 
 /** One clip entry in the montage pool. */
 export type MontageClip = z.infer<typeof CLIP>;
+
+/** One shot entry in a narrated montage. */
+export type MontageShot = z.infer<typeof SHOT>;
 
 /** Parse and validate unknown input, throwing a readable error on failure. */
 export function parseMontageReelProps(input: unknown): MontageReelProps {
@@ -325,6 +526,9 @@ export function parseMontageReelProps(input: unknown): MontageReelProps {
 /** Collect the de-duplicated list of every referenced asset file name. */
 export function collectMontageAssetFiles(props: MontageReelProps): string[] {
   const files: string[] = [props.logoFile, props.musicFile];
+  if (props.voiceover !== undefined) {
+    files.push(props.voiceover.file);
+  }
   for (const clip of props.clips) {
     files.push(clip.file);
   }
@@ -345,7 +549,7 @@ export function montageFrameOf(beats: readonly number[], i: number): number {
 
 /** Compute total frames and the logo start frame for a montage. */
 export function computeMontageTiming(
-  props: Pick<MontageReelProps, 'beats' | 'totalBeats'>,
+  props: Pick<MontageReelProps, 'beats' | 'totalBeats' | 'logoMode'>,
 ): { totalFrames: number; logoFrom: number } {
   const totalFrames = montageFrameOf(props.beats, props.totalBeats);
   if (totalFrames < MONTAGE_MIN_TOTAL_FRAMES) {
@@ -361,10 +565,10 @@ export function computeMontageTiming(
     }
     prev = cur;
   }
-  const logoFrom = montageFrameOf(
-    props.beats,
-    props.totalBeats - MONTAGE_LOGO_BEATS,
-  );
+  const logoFrom =
+    props.logoMode === 'always'
+      ? 0
+      : montageFrameOf(props.beats, props.totalBeats - MONTAGE_LOGO_BEATS);
   return { totalFrames, logoFrom };
 }
 
@@ -524,9 +728,44 @@ export function maxFlashesPerSecond(
   return worst;
 }
 
+/**
+ * Frame intervals during which the music is ducked under the voiceover: one per caption.
+ * The last interval runs to the end of the reel, so the music stays low through the tail and the
+ * fade-out instead of jumping back to full volume once the voice stops.
+ */
+export function narrationDuckIntervals(props: MontageReelProps, totalFrames: number): Array<[number, number]> {
+  const out = props.words.map((w): [number, number] => [montageFrameOf(props.beats, w.at), montageFrameOf(props.beats, w.at + w.beats)]);
+  if (out.length > 0) {
+    const last = out[out.length - 1];
+    last[1] = Math.max(last[1], totalFrames);
+  }
+  return out;
+}
+
 /** Build the deterministic list of montage segments. */
 export function buildMontageSegments(props: MontageReelProps): MontageSegment[] {
   const out: MontageSegment[] = [];
+  if (isNarrated(props) && props.shots !== undefined) {
+    let beat = 0;
+    props.shots.forEach((shot, i) => {
+      const from = montageFrameOf(props.beats, beat);
+      const to = montageFrameOf(props.beats, beat + shot.beats);
+      const dur = to - from;
+      if (dur < 1) {
+        throw new Error(`第 ${i + 1} 个镜头太短`);
+      }
+      const start = Math.round((shot.startSec ?? 0) * FPS);
+      const len = props.clips[shot.clip].lenFrames;
+      if (start + dur + 2 > len) {
+        throw new Error(
+          `第 ${i + 1} 个镜头素材不够长：要 ${start + dur + 2} 帧，素材只有 ${len} 帧`,
+        );
+      }
+      out.push({ from, dur, clip: shot.clip, start, bw: false, down: false });
+      beat += shot.beats;
+    });
+    return out;
+  }
   const rot: Rotations = { tagged: new Map(), person: 0, general: 0 };
   let prevClip = -1;
   let k = 0;

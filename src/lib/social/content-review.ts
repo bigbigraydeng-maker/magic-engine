@@ -20,7 +20,8 @@ export const CONTENT_CHECK_KEYS = [
 ] as const
 
 export type ContentCheckItemKey = (typeof CONTENT_CHECK_KEYS)[number]
-export type CheckItemJudge = 'AUTO' | 'HUMAN'
+// 'AI' = a reviewing agent, never a person. Stored under review_ref.checklist_ai, never checklist_human.
+export type CheckItemJudge = 'AUTO' | 'HUMAN' | 'AI'
 export type CheckItemOutcome = 'PASS' | 'FAIL' | 'NOT_MEASURED'
 
 export interface ContentCheckItemResult {
@@ -168,7 +169,7 @@ export function validateContentChecklist(
     // A failed factual check may mean there is no source to cite. Requiring a
     // source in that case prevents reviewers from recording the exact defect.
     // Passing a factual check still requires evidence.
-    if (FACTUAL_KEYS.has(result.key) && judge === 'HUMAN' && result.outcome === 'PASS' && !result.source_ref) {
+    if (FACTUAL_KEYS.has(result.key) && judge !== 'AUTO' && result.outcome === 'PASS' && !result.source_ref) {
       return { ok: false, error: `checklist ${result.key} requires source_ref` }
     }
     if (!FACTUAL_KEYS.has(result.key) && result.source_ref !== null) {

@@ -1,12 +1,14 @@
 ---
 id: 2026-10-29-me-email-sms-direction-decided
 title: PM 拍板邮件和短信方向：每封信、每条短信都由 ME 决定怎么发，触发型邮件走 Resend，短信另配一家，newsletter 继续用现成引擎不自建
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-29
 source: session:33ebcd0b
 verify_by: 2026-11-05
 verify_how: 看设计稿改动单是否已有 PM 回音（合并或改期）；PM 是否回了短信第一批用途；开户与新西兰短号码申请有没有人动手（没有就如实写没有）
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 设计稿：docs/specs/2026-10-29-me-email-sms-sending-design-v0.md（v0.4，草稿改动单，风险级别 A，只出方案不含代码；已过子牙和魏征各一轮设计审查，处理见 §13；行前与营销短信是之后追加的，还没过审查）。
 定下的六条：①ME 管得到的发信路径都由 ME 决定怎么发，供应商只当通道；②触发型邮件 ME 决定、Resend 发（第 2/3 次跟进仍由销售点发送）；③短信另配一家（首选 ClickSend，我来定）；④newsletter 继续用现成引擎不自建；⑤短信第一批用途 = 行前（PM 10-29：已付款客人的行前通知和预订确认，服务类）；⑥短信第二批 = 营销（PM 10-29 追加：发给潜在意向客户，短信带链接，点开填表单或直达指定网页；同意口径选「放宽」——明确同意的人加最近咨询过、留过手机号的人，风险 PM 承担；阶段 3b）。

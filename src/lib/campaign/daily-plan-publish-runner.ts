@@ -43,12 +43,15 @@ import {
   CampaignDailyPublishCommandSchema,
   CampaignDailyPublishMetaSchema,
   DAILY_PLAN_POST_PUBLISHED_EVENT,
+  parsePublishTime,
   partitionByIdempotency,
   publishIdempotencyKey,
+  resolvePublishSchedule,
   resolvePublishStatus,
   type CampaignDailyPublishCommand,
   type CampaignDailyPublishMeta,
 } from '@/lib/campaign/daily-plan-publish'
+import { bookedSlots, findSpacingClashes, publishTimeFor, readMinGapMinutes } from '@/lib/campaign/daily-plan-post-times'
 import {
   errorMessage,
   persistReceipt,
@@ -56,7 +59,8 @@ import {
   type PlanRow,
   type PublishCandidate,
 } from '@/lib/campaign/daily-plan-publish-effects'
-import { lookupWeekPackApproval, weekPackSkipReason } from '@/lib/social/weekly-plan/publish-gate'
+import { lookupWeekPackDecision, weekPackSkipReason } from '@/lib/social/weekly-plan/publish-gate'
+import { hitsBlockedAsset, readBlockedAssetIds } from '@/lib/social/publish-blocklist'
 
 const UUID_LIKE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -71,17 +75,30 @@ export function isRefusal(value: unknown): value is PublishRefusal {
   return typeof value === 'object' && value !== null && (value as { refusal?: unknown }).refusal === true
 }
 
-async function liveWeekPackReason(clientId: string, dates: readonly string[]): Promise<string | null> {
-  if (dates.length === 0) return 'WEEK_PACK_MISSING'
+interface WeekPackGate {
+  reason: string | null
+  /** Dates that passed only because the client waived the weekly plan, with the recorded reason. */
+  waived: Array<{ date: string; basis: string }>
+}
+
+async function liveWeekPackGate(clientId: string, dates: readonly string[]): Promise<WeekPackGate> {
+  if (dates.length === 0) return { reason: 'WEEK_PACK_MISSING', waived: [] }
+  const waived: WeekPackGate['waived'] = []
   for (const date of dates) {
     try {
-      const reason = weekPackSkipReason(await lookupWeekPackApproval(supabaseAdmin, clientId, date))
-      if (reason) return reason
+      const decision = await lookupWeekPackDecision(supabaseAdmin, clientId, date)
+      const reason = weekPackSkipReason(decision.read)
+      if (reason) return { reason, waived: [] }
+      if (decision.read === 'waived') {
+        // A waiver with no recorded reason cannot be written on the receipt: refuse rather than send untraced.
+        if (!decision.basis) return { reason: 'WEEK_PACK_UNREADABLE', waived: [] }
+        waived.push({ date, basis: decision.basis })
+      }
     } catch {
-      return 'WEEK_PACK_UNREADABLE'
+      return { reason: 'WEEK_PACK_UNREADABLE', waived: [] }
     }
   }
-  return null
+  return { reason: null, waived }
 }
 
 function conflict(error: string, extra: Record<string, unknown> = {}): PublishRefusal {
@@ -191,10 +208,18 @@ async function buildCandidates(
   const candidates: PublishCandidate[] = []
   const notReady: string[] = []
   const firstCommentFailures: Array<{ date: string; failed_checks: string[] }> = []
+  const badTimes: string[] = []
 
   for (const entry of selected) {
     const post = bundleByDate.get(entry.date)?.post
     const asset = assetById.get(entry.image_asset_id)
+    // The Post's own time, else the plan's schedule sheet (daily-plan-post-times.ts). A send time that cannot be
+    // read is refused, never guessed (absent = 08:00).
+    const publishTime = publishTimeFor(row.planData, entry.date)
+    if (post && parsePublishTime(publishTime) === null) {
+      badTimes.push(entry.date)
+      continue
+    }
     const usable =
       post &&
       asset &&
@@ -246,14 +271,22 @@ async function buildCandidates(
       judgedText: [message, firstComment.text].join('\n\n'),
       imageUrl: asset.storage_url as string,
       imageSource: (asset.source as string | null) ?? null,
+      ...(publishTime !== undefined ? { publishTime } : {}),
+      imageParentAssetId: posterParentIds([asset as GateAssetRow])[0] ?? null,
       ...posterImageFacts(asset as GateAssetRow, parentSources),
     })
   }
 
+  if (badTimes.length > 0) {
+    return conflict('PUBLISH_TIME_INVALID', {
+      dates: badTimes,
+      hint: '这些日期的帖子发布时间写法不对（要 HH:MM，24 小时制，新西兰时间），改好后再审。',
+    })
+  }
   if (firstCommentFailures.length > 0) {
     return conflict('FIRST_COMMENT_CHECK_FAILED', {
       blocked: firstCommentFailures,
-      hint: '整批已暂停（不是只拦列出的日期）：这些日期的帖子正文里含有 CTA 或链接，或首评无法生成；把链接和 CTA 从正文去掉后重新审核。',
+      hint: '这一批都没发（不只是列出的日期；自动发布一次只发一天，就只停那一天）：这些日期的帖子正文里含有 CTA 或链接，或首评无法生成；把链接和 CTA 从正文去掉后重新审核。',
     })
   }
   if (notReady.length > 0) {
@@ -350,6 +383,67 @@ async function findPriceFactBlocks(
   return blocks
 }
 
+/**
+ * The client's blocked-asset list (publish-blocklist.ts) against the pending Posts: the image itself and, for an
+ * AI poster, the photo it was made from. A read error throws (500): a failed read is never "nothing blocked".
+ */
+function findBlockedAssetPosts(calendarConfig: unknown, posts: PublishCandidate[]): PublishRefusal | null {
+  if (posts.length === 0) return null
+  const list = readBlockedAssetIds(calendarConfig)
+  if (!list.readable) return conflict('BLOCKED_ASSET_LIST_UNREADABLE', { hint: '客户设置里的素材黑名单写法不对（要完整素材编号的列表），改好前不发。' })
+  const blocked = posts
+    .map(post => ({ date: post.date, asset_id: hitsBlockedAsset(list.ids, [post.image_asset_id, post.imageParentAssetId]) }))
+    .filter((hit): hit is { date: string; asset_id: string } => hit.asset_id !== null)
+  if (blocked.length === 0) return null
+  return conflict('ASSET_BLOCKED', { blocked, hint: '这些日期用了客户黑名单里的图（或用它做的海报），换图后重新审。' })
+}
+
+/** The client's publishing settings. A read error throws (500): a failed read is never "no settings". */
+async function readCalendarConfig(clientId: string): Promise<unknown> {
+  const { data, error } = await supabaseAdmin
+    .from('clients')
+    .select('publishing_calendar_config')
+    .eq('id', clientId)
+    .maybeSingle()
+  if (error) throw error
+  return (data as { publishing_calendar_config?: unknown } | null)?.publishing_calendar_config ?? null
+}
+
+/**
+ * Pending Posts against every image post the client already sent or booked (all plans): one closer than the
+ * client's minimum gap is refused for its date (daily-plan-post-times.ts). An unreadable receipt refuses the batch.
+ */
+async function findSpacingBlocks(
+  clientId: string,
+  planId: string,
+  posts: PublishCandidate[],
+  calendarConfig: unknown,
+  offsetDays: number,
+  now: Date,
+): Promise<PublishRefusal | null> {
+  if (posts.length === 0) return null
+  const { data, error } = await supabaseAdmin
+    .from('social_plans')
+    .select('id, publish_meta:plan_data->publish_meta')
+    .eq('client_id', clientId)
+    .contains('plan_data', { plan_kind: CAMPAIGN_DAILY_PLAN_KIND })
+  if (error) throw error
+  const booked = bookedSlots(((data ?? []) as Array<{ id: string; publish_meta: unknown }>).map(row => ({ id: row.id, publishMeta: row.publish_meta })))
+  if (booked === null) return conflict('PUBLISHED_POSTS_UNREADABLE', { hint: '这个客户有一份方案的发布记录读不懂，看不出别的图文排在几点，这次整批不发。' })
+  const gapMinutes = readMinGapMinutes(calendarConfig)
+  const candidates = posts.map(post => {
+    const slot = resolvePublishSchedule(post.date, now, offsetDays, post.publishTime)
+    return { date: post.date, at: slot.publishNow ? now : slot.scheduledPublishTime }
+  })
+  const clashes = findSpacingClashes(planId, candidates, booked, gapMinutes)
+  if (clashes.length === 0) return null
+  return conflict('POST_TIME_TOO_CLOSE', {
+    blocked: clashes,
+    gap_minutes: gapMinutes,
+    hint: `这些日期的图文离这个客户另一条图文不到 ${gapMinutes} 分钟，这次整批不发（不挪时间）；改发布时间后再发。自动发布一次只发一天，只停那一天。`,
+  })
+}
+
 export interface RunDailyPlanPublishInput {
   clientId: string
   command: CampaignDailyPublishCommand
@@ -400,32 +494,42 @@ export async function runDailyPlanPublish(input: RunDailyPlanPublishInput): Prom
 
   const { pending, skipped } = partitionByIdempotency(candidates, alreadyPublished)
 
+  // 黑名单素材：客户设置里列出的图（或海报用的原图）一律不发。名单读不懂就整单不发，不猜。
+  const calendarConfig = pending.length > 0 ? await readCalendarConfig(clientId) : null
+  const assetBlock = findBlockedAssetPosts(calendarConfig, pending)
+  if (assetBlock !== null) return refuse(assetBlock)
+
+  // 同一客户两条图文之间至少隔客户设置的时间（默认 3 小时）：不挪时间、不猜。手动发和自动发都走这里；手动一次可发几天，撞上就整批不发，
+  // 自动发布每次只送一天（daily-plan-auto-publish-worker.ts 逐天调），所以只停那一天。
+  const spacingBlock = await findSpacingBlocks(clientId, row.id, pending, calendarConfig, command.date_offset_days, input.now ?? new Date())
+  if (spacingBlock !== null) return refuse(spacingBlock)
+
   // 真价只配真画面 —— 东西出去前的最后一道闸，且必须在任何 token 查询 / provider
   // 调用之前。dry run 也要过：审核者得在授权前就看到哪几条被拦了，而不是授权后
   // 才发现发不出去。
   const priceBlocks = findPriceGateBlocks(pending)
   if (priceBlocks.length > 0) return refuse(conflict('PRICE_CLAIM_UNBACKED', {
     blocked: priceBlocks,
-    hint: '整批已暂停（不是只拦列出的日期）：把列出日期的价格去掉或换成客户确认过的图，再重新演练。',
+    hint: '这一批都没发（不只是列出的日期；自动发布一次只发一天，就只停那一天）：把列出日期的价格去掉或换成客户确认过的图，再重新演练。',
   }))
 
   // AI 海报：不管有没有价格都要签过字；海报上的出发日已过也不能发。
   const unsignedBlocks = findUnsignedPosterBlocks(pending)
   if (unsignedBlocks.length > 0) return refuse(conflict('POSTER_NOT_CONFIRMED', {
     blocked: unsignedBlocks,
-    hint: '整批已暂停（不是只拦列出的日期）：去素材库对过原图、给列出日期的海报签字，再重新演练。',
+    hint: '这一批都没发（不只是列出的日期；自动发布一次只发一天，就只停那一天）：去素材库对过原图、给列出日期的海报签字，再重新演练。',
   }))
   const staleBlocks = findStalePosterBlocks(pending, (input.now ?? new Date()).toISOString().slice(0, 10))
   if (staleBlocks.length > 0) return refuse(conflict('POSTER_DEPARTURE_PASSED', {
     blocked: staleBlocks,
-    hint: '整批已暂停（不是只拦列出的日期）：列出日期的海报出发日已过，换回原图或重新出海报。',
+    hint: '这一批都没发（不只是列出的日期；自动发布一次只发一天，就只停那一天）：列出日期的海报出发日已过，换回原图或重新出海报。',
   }))
 
   // 价格数字核对：图过关了还要看数字——价格对不上客户资料的，整批同样暂停。
   const factBlocks = await findPriceFactBlocks(clientId, pending)
   if (factBlocks.length > 0) return refuse(conflict('PRICE_FACT_UNVERIFIED', {
     blocked: factBlocks,
-    hint: '整批已暂停（不是只拦列出的日期）：把列出日期文案里的价格改成客户资料里的数字，或者先去客户设置补全该团的价格资料，再重新演练。',
+    hint: '这一批都没发（不只是列出的日期；自动发布一次只发一天，就只停那一天）：把列出日期文案里的价格改成客户资料里的数字，或者先去客户设置补全该团的价格资料，再重新演练。',
   }))
 
   if (command.no_publish) {
@@ -450,10 +554,10 @@ export async function runDailyPlanPublish(input: RunDailyPlanPublishInput): Prom
     }
   }
 
-  if (pending.length > 0) {
-    const packReason = await liveWeekPackReason(clientId, pending.map(post => post.date))
-    if (packReason) return refuse(conflict(packReason))
-  }
+  const pack: WeekPackGate = pending.length > 0
+    ? await liveWeekPackGate(clientId, pending.map(post => post.date))
+    : { reason: null, waived: [] }
+  if (pack.reason) return refuse(conflict(pack.reason))
 
   const page = await resolvePageToken(clientId, command.page_id)
   if (isRefusal(page)) return refuse(page)
@@ -473,6 +577,12 @@ export async function runDailyPlanPublish(input: RunDailyPlanPublishInput): Prom
       })
 
   const merged = [...alreadyPublished, ...outcome.published]
+  const receiptAt = new Date().toISOString()
+  const sentNow = new Set(outcome.published.map(post => post.date))
+  const waivedAll = [
+    ...(previous?.week_pack_waived ?? []),
+    ...pack.waived.filter(entry => sentNow.has(entry.date)).map(entry => ({ ...entry, at: receiptAt })),
+  ]
   const receipt: CampaignDailyPublishMeta = {
     schema_version: 1,
     event_name: DAILY_PLAN_POST_PUBLISHED_EVENT,
@@ -486,7 +596,7 @@ export async function runDailyPlanPublish(input: RunDailyPlanPublishInput): Prom
     page_id: command.page_id,
     publishing_authorization: 'AUTHORIZED',
     approved_by_user_id: approvedByUserId,
-    created_at: new Date().toISOString(),
+    created_at: receiptAt,
     published: merged,
     failed: outcome.failed,
     event_ids: [...(previous?.event_ids ?? []), ...outcome.eventIds],
@@ -496,6 +606,7 @@ export async function runDailyPlanPublish(input: RunDailyPlanPublishInput): Prom
     // Preserve prior recalls so a re-publish doesn't lose the audit trail
     // (the recall entries live on the receipt, not on separate rows).
     ...(previous?.recalled ? { recalled: previous.recalled } : {}),
+    ...(waivedAll.length > 0 ? { week_pack_waived: waivedAll } : {}),
   }
 
   // Posts are already live at this point. If the receipt cannot be stored we

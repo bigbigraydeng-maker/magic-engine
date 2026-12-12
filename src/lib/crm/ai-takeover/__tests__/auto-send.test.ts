@@ -40,6 +40,15 @@ describe('autoCatalogueConfig', () => {
     expect(autoCatalogueConfig({ auto_catalogue: 'live' }).mode).toBe('off')
   })
 
+  it('catalogue_asked_to_ai: only a real true turns it on, and it reaches the list config', () => {
+    expect(autoCatalogueConfig({ auto_catalogue: { mode: 'dry_run' } }).catalogueAskToAi).toBe(false)
+    expect(autoCatalogueConfig({ auto_catalogue: { mode: 'dry_run', catalogue_asked_to_ai: 'true' } }).catalogueAskToAi).toBe(false)
+    const on = autoCatalogueConfig({ auto_catalogue: { mode: 'dry_run', catalogue_asked_to_ai: true } })
+    expect(on.catalogueAskToAi).toBe(true)
+    expect(pickupConfigFor(on)).toMatchObject({ catalogueAskToAi: true })
+    expect(pickupConfigFor({ ...on, mode: 'off' })).toBeUndefined()
+  })
+
   it('reads mode, rules and waits; out-of-range numbers fall back to the default', () => {
     const c = autoCatalogueConfig({ auto_catalogue: { mode: 'live', rules: ['never_called', 'nonsense'], not_reached_minutes: 5, never_called_days: 2, daily_max: 10 } })
     expect(c.mode).toBe('live')
@@ -48,6 +57,14 @@ describe('autoCatalogueConfig', () => {
     expect(c.neverCalledDays).toBe(2)
     expect(c.dailyMax).toBe(10)
     expect(c.since).toBeNull()
+  })
+
+  it('min_calls_before_ai: 1–5 kept and passed to the list; anything else is 1', () => {
+    const two = autoCatalogueConfig({ auto_catalogue: { mode: 'live', min_calls_before_ai: 2 } })
+    expect(two.minCallsBeforeAi).toBe(2)
+    expect(pickupConfigFor(two)).toMatchObject({ minCallsBeforeAi: 2 })
+    expect(autoCatalogueConfig({ auto_catalogue: { mode: 'live', min_calls_before_ai: 9 } }).minCallsBeforeAi).toBe(1)
+    expect(autoCatalogueConfig({ auto_catalogue: { mode: 'live', min_calls_before_ai: '2' } }).minCallsBeforeAi).toBe(1)
   })
 
   it('since: an ISO time is kept; anything else is null', () => {
@@ -59,7 +76,7 @@ describe('autoCatalogueConfig', () => {
   it('defaults: 2 hours after the last unanswered call, 3 days without a call, all three groups', () => {
     const c = autoCatalogueConfig({ auto_catalogue: { mode: 'dry_run' } })
     expect([...c.rules]).toEqual(['not_reached', 'never_called', 'catalogue_asked'])
-    expect(pickupConfigFor(c)).toEqual({ neverCalledDays: 3, afterLastCallMinutes: 120 })
+    expect(pickupConfigFor(c)).toEqual({ neverCalledDays: 3, afterLastCallMinutes: 120, catalogueAskToAi: false, minCallsBeforeAi: 1 })
     expect(pickupConfigFor(autoCatalogueConfig(null))).toBeUndefined()
   })
 })

@@ -168,19 +168,20 @@ export function remotionMusicClearance(rawBriefRemotion, measuredSec) {
   if (!props || typeof props.musicFile !== 'string' || !props.musicFile.trim()) return unread
   const track = trackForMusicFile(props.musicFile)
   if (!track) return { verdict: 'fail', reason: '配乐不在曲库', track_id: null, clean_until_sec: null }
+  // Same registry rule as the external path and the worker gate: a human `none`
+  // entry with no cleanUntilSec clears the whole track, at any start and length.
+  // Asked before loading the template: a narrated film's stored props carry no words or shots yet.
+  const window = vocalClearWindow(track)
+  if (!window) {
+    return { verdict: 'fail', reason: '配乐没有人声核验', track_id: track.id, clean_until_sec: null }
+  }
+  if (window.unlimited) return { verdict: 'pass', reason: '配乐已核无人声（全曲）', track_id: track.id, clean_until_sec: null }
   let loaded
   try {
     loaded = loadTemplate(brief.template, props)
   } catch {
     return unread
   }
-  // Same registry rule as the external path and the worker gate: a human `none`
-  // entry with no cleanUntilSec clears the whole track, at any start and length.
-  const window = vocalClearWindow(track)
-  if (!window) {
-    return { verdict: 'fail', reason: '配乐没有人声核验', track_id: track.id, clean_until_sec: null }
-  }
-  if (window.unlimited) return { verdict: 'pass', reason: '配乐已核无人声（全曲）', track_id: track.id, clean_until_sec: null }
   const cleanUntilSec = window.untilSec
   const durationSeconds = loaded.totalFrames / FPS
   const startSec = typeof props.musicStartSec === 'number' && Number.isFinite(props.musicStartSec) ? props.musicStartSec : 0

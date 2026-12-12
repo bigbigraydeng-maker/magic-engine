@@ -1,12 +1,14 @@
 ---
 id: 2026-09-26-crm-all-page-split
 title: 「全部客人」页从 1034 行拆到 867 行，共享类型标签和时间线条目搬进 _components（纯搬家，逐字节证明没改）
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-09-26
 source: session:5b9407a2
 verify_by: 2026-10-03
 verify_how: 打开 CTS 全部客人页，展开任一客人看时间线：渠道/方向/结论标签、相对时间、冷热配色都跟搬家前一样。行为有任何差别说明搬家不纯
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 WP3 R6。page.tsx 1034 行超了 800 行上限，R7 还要往里加分段组件，先拆。
 搬出去两块：_components/contact-table-types.ts（ContactRow / CustomColumnMeta / TimelineEntry 三个类型 + 四张标签表 + ts / fmtDate / relTime 三个格式化函数）和 _components/TimelineItem.tsx。

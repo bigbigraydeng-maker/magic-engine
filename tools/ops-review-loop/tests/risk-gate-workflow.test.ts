@@ -262,12 +262,13 @@ describe('Risk gate workflow: the judge lives on main', () => {
     expect(riskRefresh.source).toMatch(/--json [^\n]*labels/)
   })
 
-  it('still judges from main, and describes the single A-level sign-off plus the p0 label', () => {
+  it('still judges from main, and describes Claude sign-off for revertible work', () => {
     expect(riskGate.triggers.pull_request_target).toBeDefined()
     expect(riskGate.source).toContain('ref: main')
-    // 2026-10-26「只有 P0 审」：A 级只剩 Claude Code 一签，B/C 靠 p0 标签。
+    // 2026-12-10 当晚：能撤回的 A/B/C 都要 Claude Code 签当前提交。p0 不再是第二道合并开关。
     expect(riskGate.source).toContain('Claude Code')
-    expect(riskGate.source).toContain('`p0` label')
+    expect(riskGate.source).toContain('needs-ray-merge')
+    expect(riskGate.source).not.toContain('`p0` label')
     expect(riskGate.source).not.toContain('three trusted sign-off')
   })
 
