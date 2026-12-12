@@ -98,7 +98,8 @@ export async function generateMetaCycleTitle(input: MetaGenerationInput): Promis
   try {
     const p = parseJsonResponse<{ title?: string; desc?: string }>(text)
     return {
-      title: (p.title ?? input.keyword).slice(0, MAX_TITLE_CHARS),
+      // Not cut to length here: the runner blocks an over-long title rather than publish half of it.
+      title: p.title ?? input.keyword,
       desc: (p.desc ?? '').slice(0, MAX_DESC_CHARS),
     }
   } catch {

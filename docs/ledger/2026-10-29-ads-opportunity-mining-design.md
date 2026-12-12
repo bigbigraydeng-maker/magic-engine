@@ -1,11 +1,13 @@
 ---
 id: 2026-10-29-ads-opportunity-mining-design
 title: 广告机会挖掘——每天存 Meta 各种切法数据，跟真实进线对上，用统计加 AI 找人工看不到的漏钱点和便宜进线点（先出设计稿）
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-29
 source: doc:docs/specs/2026-10-29-ads-opportunity-mining-design-v0.2.md
 verify_how: 阶段 1 当场试跑——CTS 两个广告账户回填 30 天，每个账户每天各切法花费合计与 Meta 当天账户总花费误差不超过 1%；阶段 3 先锁定阈值再用历史回放，报告找到什么就是什么，并给出多数窗口无发现的实际概率
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 PM 2026-10-29 拍板投入：「要用 AI 技术去挖传统模式看不到的机会」。
 实测：Meta 按小时、按地区拆开时不给留资数，只能靠我们自己的进线时间补；CTS 90 天 521 条表单进线带广告编号。

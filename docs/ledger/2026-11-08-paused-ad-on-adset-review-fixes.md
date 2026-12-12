@@ -1,7 +1,7 @@
 ---
 id: 2026-11-08-paused-ad-on-adset-review-fixes
 title: 暂停广告加到已有广告组的四处复核
-status: done
+status: expired
 owner: agent
 decided_on: 2026-11-08
 source: pr:3435
@@ -9,6 +9,8 @@ verify_by: 2026-11-08
 verify_how: 定向测试里，没有新草稿的账户仍把已在投算进客户总上限；已在投广告组不加第二份预算；开投前预算或结束时间变了就停；只投 Instagram 的已有广告组按原计划版位检查。
 done_on: 2026-11-08
 done_ref: pr:3435
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 客户总上限仍按每个广告账户的已在投来算，这次没有新草稿的账户也算。已有广告组自己的日预算核对留着。
 已经在花钱的广告组，加一条暂停广告不再把它的日预算加第二遍。没在花钱的广告组仍按它的真实日预算核对。

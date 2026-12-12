@@ -9,6 +9,7 @@ import {
   montageFrameOf,
   maxFlashesPerSecond,
   isNarrated,
+  narrationDuckIntervals,
 } from '../src/montage.ts'
 
 import { loadTemplate } from '../src/templates.ts'
@@ -204,5 +205,25 @@ describe('narrated montage', () => {
     const result = loadTemplate('montage', narrated())
     assert.ok(result !== undefined)
     assert.ok(result.assetFiles.includes('vo/shanghai.mp3'))
+  })
+})
+
+describe('narrationDuckIntervals', () => {
+  test('one interval per caption, the last held to the end of the reel', () => {
+    const raw = narrated()
+    raw.words[raw.words.length - 1].beats = 4 // voice ends 4 beats before the reel does
+    const parsed = parseMontageReelProps(raw)
+    const total = computeMontageTiming(parsed).totalFrames
+    const iv = narrationDuckIntervals(parsed, total)
+    assert.equal(iv.length, parsed.words.length)
+    assert.deepEqual(iv[0], [montageFrameOf(parsed.beats, 0), montageFrameOf(parsed.beats, 8)])
+    const lastWord = parsed.words[parsed.words.length - 1]
+    assert.ok(montageFrameOf(parsed.beats, lastWord.at + lastWord.beats) < total, 'fixture has a music-only tail')
+    assert.deepEqual(iv[iv.length - 1], [montageFrameOf(parsed.beats, lastWord.at), total])
+  })
+
+  test('no captions means no ducking', () => {
+    const parsed = parseMontageReelProps(narrated())
+    assert.deepEqual(narrationDuckIntervals({ ...parsed, words: [] }, 100), [])
   })
 })

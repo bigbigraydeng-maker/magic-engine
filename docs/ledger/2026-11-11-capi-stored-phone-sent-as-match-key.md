@@ -1,12 +1,14 @@
 ---
 id: 2026-11-11-capi-stored-phone-sent-as-match-key
 title: ME 往 Facebook 回报成交和客人进展时把客人电话也带上（之前一次都没带上过，Facebook 只能凭邮箱认人）
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-11-11
 source: session:f2f2eb69
 verify_by: 2026-11-18
 verify_how: 上线后下一次早 6 点运行发出的 CTS 线索阶段或成交记录，成交页预览里「匹配键_有」出现电话；已发出的不重发；NAL 私信类记录不受影响；没有因为电话多出任何一条发送失败
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 PM 11-10 晚问清是什么意思后回「修电话」。
 原因：库里的电话入库时就已规范成国际格式纯数字，发送时又被当成「不知道哪国的本地号」重新规范一遍；三个开了回传的客户都没配默认国家码，所以整条丢掉。11-10 只读查到库里 847 个电话全是规范格式。

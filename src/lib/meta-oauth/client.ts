@@ -71,6 +71,17 @@ export const META_PAGE_SCOPES = [
 ] as const
 
 /**
+ * Instagram 专业号（绑在主页上的那个）经主页授权发内容要的两条。只在 Meta 授权页上一起请求，
+ * 不算进 META_PAGE_SCOPES：主页的私信、表单、评论、发帖都不靠它们，没有它们 Facebook 照常。
+ * 2026-12-11 Meta 后台实查：这两条跟 pages_manage_posts 同在普通权限档（应用里有角色的人可用，
+ * 不用提交审核），所以 PM 本人重新授权就能拿到。拿没拿到以授权回来时 /me/permissions 读到的为准。
+ */
+export const META_INSTAGRAM_SCOPES = ['instagram_basic', 'instagram_content_publish'] as const
+
+/** 授权页上实际请求的清单：主页那套 + Instagram 两条。 */
+export const META_CONSENT_SCOPES = [...META_PAGE_SCOPES, ...META_INSTAGRAM_SCOPES] as const
+
+/**
  * The one Meta permission that lets a stored Page token publish (Reel/贴文) —
  * everything else in META_PAGE_SCOPES is read/inbox. Publishing readiness keys
  * on this single name, so it lives here as the shared source of truth rather
@@ -165,7 +176,7 @@ export function buildAuthUrl(state: string, redirectUri: string, rerequest = fal
     client_id: appId(),
     redirect_uri: redirectUri,
     response_type: 'code',
-    scope: META_PAGE_SCOPES.join(','),
+    scope: META_CONSENT_SCOPES.join(','),
     state,
   })
   if (rerequest) params.set('auth_type', 'rerequest')

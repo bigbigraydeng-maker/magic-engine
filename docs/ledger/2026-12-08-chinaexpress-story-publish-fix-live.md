@@ -1,7 +1,7 @@
 ---
 id: 2026-12-08-chinaexpress-story-publish-fix-live
 title: ChinaExpress 快拍自动发布修好并上线，已真发成功一条
-status: done
+status: verified
 owner: agent
 decided_on: 2026-12-08
 source: session:240e8e31
@@ -9,6 +9,9 @@ verify_by: 2026-12-09
 verify_how: 查 12-08 15:00 和 19:30 两条按计划自动发的快拍是否「已发布」且 Business Suite 里看得到；任一失败就读该条的核验记录
 done_on: 2026-12-08
 done_ref: doc:docs/ledger/notes/2026-12-08-chinaexpress-story-verify-fix.md
+last_checked: 2026-12-11
+check_note: 两条按计划的快拍都是已发布，发布当时平台回读确认；没有另外登录 Business Suite 看
+verified_ref: doc:docs/ledger/evidence/2026-12-08-chinaexpress-story-publish-fix-live--2026-12-11.md
 ---
 
 - PM 12-08 回「合185」后合并、上线并真发一条验证。

@@ -1,13 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
 import { buildSocialConnections, type SocialClientFacts, type SocialConnectionFact } from '../social-onboarding'
 import { YOUTUBE_PUBLISH_SCOPES } from '@/lib/youtube-publish/client'
+import { META_PAGE_SCOPES } from '@/lib/meta-oauth/client'
 
 const now = new Date('2026-10-19T00:00:00Z')
 const channelId = `UC${'a'.repeat(22)}`
 const client: SocialClientFacts = { instagram_handle: 'example', facebook_page_url: 'https://facebook.com/example',
   tiktok_handle: 'example', facebookPublishPageId: '12345', youtubeChannelId: channelId }
 const connection: SocialConnectionFact = { id: 'grant-a', provider: 'meta', purpose: 'legacy', account_id: '12345', display_name: 'Example Page',
-  status: 'active', scopes: ['pages_manage_posts'], token_expiry: '2026-11-01T00:00:00Z', last_synced_at: null }
+  status: 'active', scopes: [...META_PAGE_SCOPES], token_expiry: '2026-11-01T00:00:00Z', last_synced_at: null }
 const status = (rows: SocialConnectionFact[], platform = 'facebook', config = client) =>
   buildSocialConnections(config, rows, now).find(channel => channel.platform === platform)!
 
@@ -35,6 +36,14 @@ describe('social authorisation facts', () => {
   })
   it.each([null, ['pages_read_engagement'], ['pages_manage_posts', null]])('does not infer required grant from malformed/partial scopes %j', scopes => {
     expect(status([{ ...connection, scopes }]).authorization).not.toBe('saved')
+  })
+  // 2026-12-11：主页这一行上 ME 功能要用的权限少了任何一项 → 设置页标红、07:25 四平台体检报「要处理」。
+  it('flags a Page grant missing any scope ME features use, and names the missing ones', () => {
+    const result = status([{ ...connection, scopes: META_PAGE_SCOPES.filter(s => s !== 'leads_retrieval' && s !== 'pages_messaging') }])
+    expect(result.authorization).toBe('needs_attention')
+    expect(result.identity?.accountId).toBe('12345')
+    expect(result.detail).toContain('pages_messaging、leads_retrieval')
+    expect(status([{ ...connection, scopes: [...META_PAGE_SCOPES, 'instagram_basic'] }]).authorization).toBe('saved')
   })
   it.each([null, 'not-a-date'])('treats invalid expiry %s as unknown', token_expiry => {
     expect(status([{ ...connection, token_expiry }]).authorization).toBe('unknown')

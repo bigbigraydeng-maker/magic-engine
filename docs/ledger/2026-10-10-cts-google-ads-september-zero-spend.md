@@ -1,12 +1,14 @@
 ---
 id: 2026-10-10-cts-google-ads-september-zero-spend
 title: CTS 谷歌广告 8 月 25 日就停投，9 月花费为零，发给客户的 9 月对账单多报了这一栏
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-10-10
 source: doc:docs/audits/2026-10-09-google-ads-api-status.md
 verify_by: 2026-10-17
 verify_how: 问 PM 对账单 STMT-2026-004 的谷歌广告那一栏是否已更正或已向客户说明；并只读复查该谷歌账户是否仍欠费停投（账单页 Balance 是否仍有欠款、是否恢复有花费的日子）。两件都没动就写明原因并顺延
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 逐段实测：八月整月有花费、九月整月为零、十月前十天为零，最后一天有投放是八月二十五日。
 账单页独立印证九月净花费为零，且八月净花费等于官方发票加消费税，与广告报表互相对得上。

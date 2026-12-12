@@ -85,3 +85,23 @@ describe('复核后名单没同步上的提醒', () => {
     expect(screen.queryByText(/名单那边没同步上/)).toBeNull()
   })
 })
+
+describe('CallAnalysisCard · AI 试判（只判不动）', () => {
+  const withTrial: CallAnalysisData = { ...analysis, handoff: { verdict: 'to_ai', reason: '客人只要资料', unsure: false, feedback: null } }
+
+  it('没有试判就不显示', () => {
+    render(<CallAnalysisCard clientId="cts" analysis={analysis} />)
+    expect(screen.queryByTestId('handoff-trial')).toBeNull()
+  })
+
+  it('写明只判不动；点「不对」记到这通电话上', async () => {
+    const fetchMock = vi.spyOn(global, 'fetch').mockResolvedValue(new Response(JSON.stringify({ saved: 1 }), { status: 200 }))
+    render(<CallAnalysisCard clientId="cts" analysis={withTrial} />)
+    expect(screen.getByText(/只判不动，不会转走客人/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '不对' }))
+    await waitFor(() => expect(screen.getByText(/已记下：判得不对/)).toBeTruthy())
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/clients/cts/crm/call-analyses/an-1/handoff-feedback')
+    expect(JSON.parse(String(init.body))).toEqual({ verdict: 'to_ai', correct: false })
+  })
+})

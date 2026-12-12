@@ -412,3 +412,42 @@ describe('runStep4Applied — hard fact-preservation rule runs before the AI jud
     expect(captured).toHaveLength(1)
   })
 })
+
+describe('runStep4Applied — an unfinished title never reaches the site (2026-12-11)', () => {
+  const HALF = { title: "Liziba Station Chongqing: China's Most Photographed", desc: 'New desc' }
+
+  async function run(generateMeta: ReturnType<typeof vi.fn>) {
+    const { runStep4Applied } = await import('../runner')
+    mockCheckFactPreservation.mockReset()
+    mockCheckFactPreservation.mockResolvedValue({ consistent: true, reason: 'no contradiction (score 0.10)' })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const supabase = fakeSupabase(() => {}) as any
+    return runStep4Applied(supabase, fakeAdapter({ applied: true }), CONFIG, '2026-W51', [{ candidate: candidate(), evidence: EVIDENCE }], generateMeta, true)
+  }
+
+  it('rewrites a half-sentence title once, telling the generator why', async () => {
+    const generateMeta = vi.fn()
+      .mockResolvedValueOnce(HALF)
+      .mockResolvedValueOnce({ title: 'New Title', desc: 'New desc' })
+
+    const result = await run(generateMeta)
+
+    expect(generateMeta.mock.calls[1][0].retryFeedback).toContain('not a finished phrase')
+    expect(result.proposals[0].newTitle).toBe('New Title')
+    expect(result.proposals[0].passedAfterRewrite).toBe(true)
+    expect(mockCheckFactPreservation).toHaveBeenCalledTimes(2)
+  })
+
+  it('routes to a human when the rewrite is still over-long, and never cuts it to length', async () => {
+    const long = 'Terracotta Warriors History: The Army the First Emperor Built Underground'
+    const generateMeta = vi.fn()
+      .mockResolvedValueOnce(HALF)
+      .mockResolvedValueOnce({ title: long, desc: 'New desc' })
+
+    const result = await run(generateMeta)
+
+    expect(result.proposals[0].skipReason).toBe('generated_title_incomplete')
+    expect(result.proposals[0].newTitle).toBe(long)
+    expect(result.routedManual).toBe(1)
+  })
+})

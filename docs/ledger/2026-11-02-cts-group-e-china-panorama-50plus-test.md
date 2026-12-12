@@ -1,12 +1,14 @@
 ---
 id: 2026-11-02-cts-group-e-china-panorama-50plus-test
 title: CTS 组 E：50 岁以上 + China Panorama 客人视频，每天 NZ$30，测 7 天（旧账户 7274）
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-11-02
 source: session:90a50c3b
 verify_by: 2026-11-09
 verify_how: 11/09 在 Meta 读广告组 尾号4330307（组 E）与 尾号5950307（组 A）近 7 天的花费、潜在客户数、每条潜在客户成本，比较两组；组 E 至少拿到 10 条潜在客户才下结论，每条成本不高于组 A 的 1.3 倍才算过关（1.3 倍是 agent 提的门槛，PM 可改）；同时在 CRM 里看这批客人在表单里选了哪个团、销售有没有跟上。没达标就暂停组 E，不要靠加预算补；达标也不自动加预算，回 PM 决定。
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 PM 2026-11-02 在对话里亲口定了三件事：单独建一个组（不混进组 A）、人群 50 岁以上、每天 NZ$30；并回「批这个方案」「补登记」「批完」「开」。
 素材：PM 提供的剪辑成片（Dropbox CTS 文件夹，文件 CTS-China-Panorama-testimonial-50plus-ad-2026-11-02.mp4），Meta 视频编号 尾号8546525，推广期声明为长期有效（画面里没有日期和价格）。客人已同意授权是 PM 口头说的，没有书面记录。文案里的 27 天、NZ$10,899、5 星酒店、高铁一等座、全程国家导游，均已对 ctstours.co.nz China Panorama 团页逐项核对。

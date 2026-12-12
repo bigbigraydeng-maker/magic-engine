@@ -1,12 +1,14 @@
 ---
 id: 2026-11-05-meta-app-oauth-config-fix-for-ev-expo
 title: 129 号窗口修的应用跟门户实际用的不是同一个——门户的 Facebook 登录仍坏
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-11-05
 source: session:72cde643
 verify_by: 2026-11-06
 verify_how: 俊东确认门户部署的 META_APP_ID 指向哪个应用，并在 Meta 开发者后台给那个应用配好 Facebook 登录
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 129 号窗口修好了 Meta 应用 尾号4982 的 OAuth 配置（回调地址、域名、Facebook 登录开关）。
 但 PM 11-05 试连时发现门户实际发出的 OAuth 请求里 client_id=尾号9438，不是 尾号4982。

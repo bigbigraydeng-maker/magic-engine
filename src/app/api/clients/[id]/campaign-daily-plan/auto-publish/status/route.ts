@@ -23,7 +23,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { requireDashboardClientAccess } from '@/lib/auth/client-access'
 import { isGlobalAdminEmail } from '@/lib/auth/whitelist'
 import { judgeAuthorization, type AutoPublishAuthorization } from '@/lib/campaign/daily-plan-auto-publish'
-import { isLiveFor, readAutoPublishSwitches } from '@/lib/campaign/daily-plan-auto-publish-decide'
+import { isSystemGrant } from '@/lib/campaign/daily-plan-auto-authorize-rules'
+import { grantIsLive, readAutoPublishSwitches } from '@/lib/campaign/daily-plan-auto-publish-decide'
+import { readStandingAuthorization } from '@/lib/campaign/daily-plan-auto-publish-deps'
 import { getActiveAuthorization } from '@/lib/campaign/daily-plan-auto-publish-store'
 import { listPlanAttempts } from '@/lib/campaign/daily-plan-auto-publish-status-store'
 
@@ -112,17 +114,20 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   const reviewRevisionParam = req.nextUrl.searchParams.get('review_revision')
 
   try {
-    const mode = isLiveFor(
+    const auth = await getActiveAuthorization(planId, clientId)
+
+    // Same rule the hourly sweep uses: a system grant is live on the client's standing switch, a person's on the allow-list.
+    const systemGrant = auth !== null && isSystemGrant(auth)
+    const mode = grantIsLive(
       readAutoPublishSwitches({
         DAILY_PLAN_AUTO_PUBLISH_LIVE: process.env.DAILY_PLAN_AUTO_PUBLISH_LIVE,
         DAILY_PLAN_AUTO_PUBLISH_CLIENTS: process.env.DAILY_PLAN_AUTO_PUBLISH_CLIENTS,
       }),
       clientId,
+      { systemGrant, standingOn: systemGrant ? await readStandingAuthorization(clientId) : false },
     )
       ? 'live'
       : 'practice'
-
-    const auth = await getActiveAuthorization(planId, clientId)
 
     const authorization =
       auth === null

@@ -1,7 +1,7 @@
 ---
 id: 2026-10-25-promo-prescription-plain-card
 title: 推广计划页用大白话显示处方，没有计划也看得到
-status: done
+status: expired
 owner: agent
 decided_on: 2026-10-25
 source: pr:3150
@@ -9,6 +9,8 @@ verify_by: 2026-10-28
 verify_how: 打开一个推广表单还没填目标的客户的推广计划页，应看到四段人话的处方卡；新建空白计划后不用再保存表单，卡片仍在，并且打开的是挂着这份处方的计划。
 done_on: 2026-10-25
 done_ref: pr:3150
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 处方卡分成这周做什么、为什么、花多少、什么时候复盘。规矩默认收起。
 没有计划或表单没挂目标时，读这个客户最近一份还在用的处方。

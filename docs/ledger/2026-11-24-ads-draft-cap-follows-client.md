@@ -1,12 +1,14 @@
 ---
 id: 2026-11-24-ads-draft-cap-follows-client
 title: 建广告暂停草稿的每日上限改成按客户自己设的上限走，不再一刀切 50
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-11-24
 source: session:ec90bb17
 verify_by: 2026-11-26
 verify_how: 上线后给一个设了每日上限的客户建一份每天超过 50、不超过其上限的暂停草稿，确认卡「建前复核」和「日预算上限」都是绿、点确认后真建成暂停状态；没设上限的客户仍被 50 拦住
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 PM 11-24 回「改」。原来 50 是 8 月首版写死的数，跟客户设置页的每日上限无关。
 只有人点过的暂停草稿确认卡这条路放宽到客户上限；其它建草稿入口仍是 50。

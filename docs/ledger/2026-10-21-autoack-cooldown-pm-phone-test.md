@@ -1,12 +1,14 @@
 ---
 id: 2026-10-21-autoack-cooldown-pm-phone-test
 title: PM 用手机给 CTS 的 WhatsApp 号发几条消息，一次验完「自动安抚 6 小时只回一次」和「AI 草稿能在客人抽屉里批准」
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-10-21
 source: session:ec90bb17
 verify_by: 2026-10-24
 verify_how: PM 用自己的手机（不是 CTS 员工的号）给 CTS 的 WhatsApp 号发两条消息，间隔几分钟，第一条问一个真实问题（例如下一个团期）。预期：第一条后很快收到一条自动安抚，第二条后不再收到；ME 客人抽屉里出现「AI 起草了回复，等你批准」，点「批准发送」后手机收到；超过 6 小时再发一条，应又收到一次自动安抚。读回由 76 号窗口做，读发送记录表，第二条的函数回执应为 skipped_recently_replied，输出贴回 PR 2972。
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 PR 2972（自动安抚 6 小时限频）已合并，随 10-21 01:13（新西兰）的部署上线，PM 在 76 号窗口亲口说了「合 2972」。单元测试的 5 种情形已过，但「线上连发两条」的端到端还没跑，需要 PM 的手机发消息。
 76 号的两张卡（autoack-cooldown-6h 验收日 10-28、whatsapp-draft-approval-in-drawer 验收日 10-24）合并成这一次手机测试，PM 只做这一次。

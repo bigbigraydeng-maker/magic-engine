@@ -16,6 +16,7 @@ import {
   type MontageReelProps,
   type MontageSegment,
   type MontageWord,
+  narrationDuckIntervals,
 } from './montage'
 
 const tornClip = 'polygon(0% 6%, 6% 0%, 14% 5%, 24% 0%, 36% 6%, 48% 0%, 60% 5%, 72% 0%, 84% 6%, 94% 0%, 100% 5%, 100% 94%, 95% 100%, 86% 94%, 74% 100%, 62% 95%, 50% 100%, 38% 94%, 26% 100%, 14% 95%, 5% 100%, 0% 93%)'
@@ -131,7 +132,7 @@ export const MontageReel: React.FC<Record<string, unknown>> = (rawProps) => {
   const logoSeq = logoUntil > timing.logoFrom ? <Sequence from={timing.logoFrom} durationInFrames={logoUntil - timing.logoFrom}><Logo file={props.logoFile} /></Sequence> : null
   const voiceover = props.voiceover
   const duckIntervals: Array<[number, number]> = narrated
-    ? props.words.map((w): [number, number] => [montageFrameOf(props.beats, w.at), montageFrameOf(props.beats, w.at + w.beats)])
+    ? narrationDuckIntervals(props, timing.totalFrames)
     : []
   return (
     <AbsoluteFill style={{ background: '#000' }}>

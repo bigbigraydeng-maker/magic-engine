@@ -1,7 +1,7 @@
 ---
 id: 2026-11-04-fix-ads-health-stale-red-lights
 title: "修复：广告健康页三处误导提示（花钱结果太少 / 频率 / 今天调什么）"
-status: done
+status: expired
 owner: agent
 decided_on: 2026-11-04
 source: session:90a50c3b
@@ -9,6 +9,8 @@ risk: B
 verify_how: "改动上线后打开 CTS 广告健康页：①已暂停的组 E 不再出现「花钱结果太少」；②战情图频率不再把整个系列的 3.16 当红灯，系列里混着已暂停的组时写「判不了」；③「今天调什么」里频率那条写「需要你决定」，不再标成系统在做"
 done_on: 2026-11-04
 done_ref: pr:3587
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 
 PM 11-04 截图发现：组 E 已暂停且只投了一天半，页面仍写「近 7 天花了 23.98」亮黄灯；

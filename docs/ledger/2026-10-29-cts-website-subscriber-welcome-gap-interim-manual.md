@@ -1,7 +1,7 @@
 ---
 id: 2026-10-29-cts-website-subscriber-welcome-gap-interim-manual
 title: PM 回「不搭」：官网订阅新人暂时没有自动欢迎信，不新建 Mailchimp 流程；过渡期每周一、四查漏，漏了的 PM 回「发」才补发
-status: done
+status: expired
 owner: pm
 decided_on: 2026-10-29
 source: session:2620bc63
@@ -9,6 +9,8 @@ verify_by: 2026-11-12
 verify_how: "11/12 打开证据文件第三节的检查记录：11/2、11/5、11/9、11/12 四次查漏是否都做了；每次查到的漏发是否已按 PM 的「发」补发或写明没补的原因；Mailchimp 里没有新建或重新打开任何欢迎流程；官网订阅新人没有一人 7 天内收到超过 2 封；再看 ME 自己的欢迎信通道（设计稿阶段 2）做到哪一步，决定还要不要继续手动查"
 done_on: 2026-10-29
 done_ref: doc:docs/ledger/evidence/2026-10-29-cts-website-subscriber-welcome-gap-interim-manual.md
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 PM 先对「把官网订阅自动欢迎信先设置好（不开启）」回了「好」；动手前发现另一个窗口当天中午已定「不再新建 Mailchimp 欢迎流程，欢迎信改由 ME 自己决定、Resend 发」，我停手说明冲突，PM 回「不搭」。
 接下来：没有建任何流程；过渡期官网订阅新人没有自动欢迎信，126 号窗口每周一、四早上查漏（日历 11/2、11/5、11/9、11/12），漏了的 PM 回「发」才补发（单独新标签，不复用旧标签）。
