@@ -16,7 +16,7 @@ import {
 } from '@/lib/tailor-made/types';
 import type { ReviewItem } from '@/lib/tailor-made/extract';
 import AiComposer, { type ChatTurn } from './AiComposer';
-import HeroPicker from './HeroPicker';
+import HeroPicker from '@/components/tailor-made/HeroPicker';
 import ReviewPanel, { sectionIdForPath } from './ReviewPanel';
 import { pollTailorMadeJob } from '@/lib/tailor-made/poll-job';
 
