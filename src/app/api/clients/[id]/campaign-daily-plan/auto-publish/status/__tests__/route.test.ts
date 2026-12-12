@@ -15,13 +15,14 @@ vi.mock('@/lib/campaign/daily-plan-auto-publish-status-store', () => ({
 }))
 vi.mock('@/lib/campaign/daily-plan-auto-publish-deps', () => ({
   readStandingAuthorization: vi.fn(),
+  readClientLivePublish: vi.fn(),
 }))
 
 import { requireDashboardClientAccess } from '@/lib/auth/client-access'
 import { isGlobalAdminEmail } from '@/lib/auth/whitelist'
 import { getActiveAuthorization } from '@/lib/campaign/daily-plan-auto-publish-store'
 import { listPlanAttempts } from '@/lib/campaign/daily-plan-auto-publish-status-store'
-import { readStandingAuthorization } from '@/lib/campaign/daily-plan-auto-publish-deps'
+import { readClientLivePublish, readStandingAuthorization } from '@/lib/campaign/daily-plan-auto-publish-deps'
 import { GET } from '../route'
 
 const CLIENT_ID = 'c0000000-0000-0000-0000-000000000001'
@@ -32,6 +33,7 @@ const mockedAdmin = vi.mocked(isGlobalAdminEmail)
 const mockedGetAuth = vi.mocked(getActiveAuthorization)
 const mockedListAttempts = vi.mocked(listPlanAttempts)
 const mockedStanding = vi.mocked(readStandingAuthorization)
+const mockedClientLive = vi.mocked(readClientLivePublish)
 const SYSTEM_EMAIL = 'system:image-post-auto-authorize'
 
 function makeRequest(query: string): NextRequest {
@@ -98,6 +100,7 @@ beforeEach(() => {
   mockedAdmin.mockReturnValue(true)
   mockedGetAuth.mockResolvedValue(null)
   mockedListAttempts.mockResolvedValue([])
+  mockedClientLive.mockResolvedValue(false)
   delete process.env.DAILY_PLAN_AUTO_PUBLISH_LIVE
   delete process.env.DAILY_PLAN_AUTO_PUBLISH_CLIENTS
 })
@@ -205,6 +208,51 @@ describe('GET /auto-publish/status', () => {
 
     const body = await (await GET(makeRequest('?plan_id=' + PLAN_ID), { params: { id: CLIENT_ID } })).json()
     expect(body.mode).toBe('practice')
+  })
+
+  it('🔴 reports live for a system grant on the client live switch alone (global switch unset), standing switch on', async () => {
+    mockedGetAuth.mockResolvedValue(storedAuth({ authorized_by_email: SYSTEM_EMAIL }) as never)
+    mockedStanding.mockResolvedValue(true)
+    mockedClientLive.mockResolvedValue(true)
+
+    const body = await (await GET(makeRequest('?plan_id=' + PLAN_ID), { params: { id: CLIENT_ID } })).json()
+    expect(body.mode).toBe('live')
+    expect(body.live_switch).toMatchObject({ live_set: false, client_standing_on: true, client_live_on: true })
+  })
+
+  it('🔴 the client live switch never makes a system grant live without the standing switch', async () => {
+    mockedGetAuth.mockResolvedValue(storedAuth({ authorized_by_email: SYSTEM_EMAIL }) as never)
+    mockedStanding.mockResolvedValue(false)
+    mockedClientLive.mockResolvedValue(true)
+
+    const body = await (await GET(makeRequest('?plan_id=' + PLAN_ID), { params: { id: CLIENT_ID } })).json()
+    expect(body.mode).toBe('practice')
+  })
+
+  it('🔴 the client live switch never makes a person grant live', async () => {
+    mockedClientLive.mockResolvedValue(true)
+
+    const body = await (await GET(makeRequest('?plan_id=' + PLAN_ID), { params: { id: CLIENT_ID } })).json()
+    expect(body.mode).toBe('practice')
+  })
+
+  it('says why it is practice: a global switch set to " True" is set, not exactly true, but meant as true', async () => {
+    process.env.DAILY_PLAN_AUTO_PUBLISH_LIVE = ' True'
+    mockedGetAuth.mockResolvedValue(storedAuth({ authorized_by_email: SYSTEM_EMAIL }) as never)
+    mockedStanding.mockResolvedValue(true)
+
+    const body = await (await GET(makeRequest('?plan_id=' + PLAN_ID), { params: { id: CLIENT_ID } })).json()
+    expect(body.mode).toBe('practice')
+    expect(body.live_switch).toEqual({
+      live_set: true,
+      live_strict_true: false,
+      live_loose_true: true,
+      live_length: 5,
+      clients_set: false,
+      clients_count: 0,
+      client_standing_on: true,
+      client_live_on: false,
+    })
   })
 
   it('keeps a person grant in practice when the client is not listed, whatever the standing switch says', async () => {

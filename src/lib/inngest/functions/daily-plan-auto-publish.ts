@@ -14,6 +14,9 @@
  * failure there is logged and the sweep still runs. Nothing is pushed from here: what needs a person (plans the system
  * could not grant, dates stopped) is read from this run log by the 07:25 social steward message (one a day).
  *
+ * Every run log also carries `live_switch`: what the deploy's live switches hold (set / exactly `true` / meant as
+ * `true` / length), never the values, so "why is it still practice" is answered from the run log.
+ *
  * Each side-effecting phase is its own `step.run` (Inngest replays the function body after every
  * step boundary, so anything outside a step would run again).
  */
@@ -21,6 +24,7 @@ import { inngest, CLOUD_FN_PREFIX } from '../client'
 import { cronRunHandle, startCronRunId } from '@/lib/cron/run-logger'
 import { buildAutoAuthorizeDeps, buildProductionDeps } from '@/lib/campaign/daily-plan-auto-publish-deps'
 import { runImagePostAutoAuthorize, type AutoAuthorizeSummary } from '@/lib/campaign/daily-plan-auto-authorize'
+import { describeLiveSwitch, type LiveSwitchDiagnosis } from '@/lib/campaign/daily-plan-auto-publish-decide'
 import {
   runAutoPublishSweep,
   type AutoPublishWorkerDeps,
@@ -37,11 +41,14 @@ export interface DailyPlanAutoPublishFnDeps {
   /** The clients' standing authorisation for image posts (writes receipts and grants; never sends). */
   runAutoAuthorize: (now: Date) => Promise<AutoAuthorizeSummary>
   startRun: () => Promise<string>
+  /** What the deploy's live switches hold, without their values (for the run log). */
+  liveSwitch?: () => LiveSwitchDiagnosis
   finishRun: (input: {
     runId: string
     startedAt: number
     summary?: SweepSummary
     autoAuthorize?: AutoAuthorizeStepResult
+    liveSwitch?: LiveSwitchDiagnosis
     error?: string
   }) => Promise<void>
 }
@@ -82,6 +89,7 @@ export function createDailyPlanAutoPublishFunction(fnDeps: DailyPlanAutoPublishF
           runId: started.runId,
           startedAt: started.startedAt,
           autoAuthorize,
+          ...(fnDeps.liveSwitch ? { liveSwitch: fnDeps.liveSwitch() } : {}),
           ...(result.ok ? { summary: result.summary } : { error: result.error }),
         }),
       )
@@ -98,11 +106,17 @@ export const dailyPlanAutoPublish = createDailyPlanAutoPublishFunction({
   buildDeps: now => buildProductionDeps(now),
   runAutoAuthorize: now => runImagePostAutoAuthorize(buildAutoAuthorizeDeps(now)),
   startRun: () => startCronRunId(DAILY_PLAN_AUTO_PUBLISH_JOB),
-  finishRun: async ({ runId, startedAt, summary, autoAuthorize, error }) => {
+  liveSwitch: () =>
+    describeLiveSwitch({
+      DAILY_PLAN_AUTO_PUBLISH_LIVE: process.env.DAILY_PLAN_AUTO_PUBLISH_LIVE,
+      DAILY_PLAN_AUTO_PUBLISH_CLIENTS: process.env.DAILY_PLAN_AUTO_PUBLISH_CLIENTS,
+    }),
+  finishRun: async ({ runId, startedAt, summary, autoAuthorize, liveSwitch, error }) => {
     const run = cronRunHandle(DAILY_PLAN_AUTO_PUBLISH_JOB, runId, startedAt)
     const auto = autoAuthorizeLog(autoAuthorize)
+    const switchLog = liveSwitch ? { live_switch: liveSwitch } : {}
     if (error) {
-      await run.finish({ failed: 1 + auto.errors, error, summary: { auto_authorize: auto.log } })
+      await run.finish({ failed: 1 + auto.errors, error, summary: { auto_authorize: auto.log, ...switchLog } })
       return
     }
     const counts = summary?.counts ?? {}
@@ -111,7 +125,13 @@ export const dailyPlanAutoPublish = createDailyPlanAutoPublishFunction({
       completed: counts.published ?? 0,
       failed:
         (counts.blocked ?? 0) + (counts.unknown_outcome ?? 0) + (counts.missed_window ?? 0) + (counts.error ?? 0) + auto.errors,
-      summary: { ...counts, authorizations: summary?.authorizations ?? 0, records: summary?.records ?? [], auto_authorize: auto.log },
+      summary: {
+        ...counts,
+        authorizations: summary?.authorizations ?? 0,
+        records: summary?.records ?? [],
+        auto_authorize: auto.log,
+        ...switchLog,
+      },
     })
   },
 })

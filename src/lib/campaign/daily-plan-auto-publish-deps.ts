@@ -26,6 +26,7 @@ import {
   IMAGE_POST_AUTO_AUTHORIZE_KILL_ENV,
   isImagePostAutoAuthorizeKilled,
   readImagePostAutoAuthorize,
+  readImagePostLivePublish,
 } from './daily-plan-auto-authorize-rules'
 import type { ImagePostAutoAuthorizeDeps, PlanRowLike, StandingClient } from './daily-plan-auto-authorize'
 
@@ -115,6 +116,17 @@ export async function readStandingAuthorization(clientId: string, env: NodeJS.Pr
   const { data, error } = await supabaseAdmin.from('clients').select('publishing_calendar_config').eq('id', clientId).maybeSingle()
   if (error) return false
   return readImagePostAutoAuthorize((data as { publishing_calendar_config?: unknown } | null)?.publishing_calendar_config).enabled
+}
+
+/**
+ * Is the client's own live switch for image posts on right now (switch on with a basis, kill switch off)?
+ * A failed read is "off", same as the standing switch.
+ */
+export async function readClientLivePublish(clientId: string, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  if (isImagePostAutoAuthorizeKilled(env[IMAGE_POST_AUTO_AUTHORIZE_KILL_ENV])) return false
+  const { data, error } = await supabaseAdmin.from('clients').select('publishing_calendar_config').eq('id', clientId).maybeSingle()
+  if (error) return false
+  return readImagePostLivePublish((data as { publishing_calendar_config?: unknown } | null)?.publishing_calendar_config).enabled
 }
 
 /** How far back the standing authorisation looks for plans (a plan older than this has nothing left to send). */
@@ -215,6 +227,7 @@ export function buildProductionDeps(now: Date, env: NodeJS.ProcessEnv = process.
     listLiveAuthorizations,
     isGlobalAdmin: email => isGlobalAdminEmail(email),
     readStandingAuthorization: clientId => readStandingAuthorization(clientId, env),
+    readClientLivePublish: clientId => readClientLivePublish(clientId, env),
     getActiveAuthorization,
     loadPlanState,
     loadScope,

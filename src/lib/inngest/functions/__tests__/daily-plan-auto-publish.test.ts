@@ -11,6 +11,7 @@ import { CRON_REGISTRY } from '@/lib/cron/registry'
 import type { AutoPublishWorkerDeps, SweepSummary } from '@/lib/campaign/daily-plan-auto-publish-worker'
 import type { AutoAuthorizeSummary } from '@/lib/campaign/daily-plan-auto-authorize'
 import type { AutoAuthorizeStepResult } from '../daily-plan-auto-publish'
+import { describeLiveSwitch, type LiveSwitchDiagnosis } from '@/lib/campaign/daily-plan-auto-publish-decide'
 import { AUTO_PUBLISH_RUN_JOB } from '@/lib/campaign/daily-plan-auto-authorize-notice'
 
 vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { from: vi.fn() } }))
@@ -88,6 +89,22 @@ describe('daily-plan-auto-publish function', () => {
     expect(finishRun.mock.calls[0][0]).toMatchObject({ runId: 'run-1' })
     expect(finishRun.mock.calls[0][0].summary).toMatchObject({ authorizations: 0, records: [] })
     expect(out).toEqual({})
+  })
+
+  it('🔴 the run log carries the live-switch diagnosis (set / exactly true / meant as true), never the value', async () => {
+    const startRun = vi.fn(async () => 'run-1')
+    const finishRun = vi.fn(async (_input: { liveSwitch?: LiveSwitchDiagnosis; error?: string }) => undefined)
+    const fn = createDailyPlanAutoPublishFunction({
+      buildDeps: () => emptyDeps(async () => []),
+      runAutoAuthorize: async () => NO_AUTO,
+      startRun,
+      finishRun,
+      liveSwitch: () => describeLiveSwitch({ DAILY_PLAN_AUTO_PUBLISH_LIVE: ' True' }),
+    })
+    await handlerOf(fn)({ step: fakeStep() })
+    expect(finishRun.mock.calls[0][0].liveSwitch).toEqual({
+      live_set: true, live_strict_true: false, live_loose_true: true, live_length: 5, clients_set: false, clients_count: 0,
+    })
   })
 
   it('🔴 a failing sweep closes the run log with the error FIRST, then fails the run loudly', async () => {
