@@ -39,3 +39,9 @@
 
 - 卡住时请 PM 在网页上看一眼合并框，那里会写挡住的具体原因；命令行和 API 只给出 BLOCKED。
 - 对比合并闸写绿记录的那一刻和 GitHub 重新计算可合并状态的时间先后。
+
+## 2026-12-11 根因
+
+草稿时 `Run PR checks` 被 `if: github.event.pull_request.draft == false` 跳过，记成 SKIPPED；转正式后又有一条 SUCCESS。GitHub 两条都算必过（GraphQL `isRequired(pullRequestNumber:)` 都是 true），SKIPPED 永远挡着。
+近 40 张已合的单：有「SKIPPED + SUCCESS」两条的 8 张（4098、4101、4111、4117、4125、4133、4147、4163）全是 PM 网页手动合；其余都是 github-actions 自己合。
+绕过：转正式后 `gh pr update-branch <单号>`，新提交上没有那条 SKIPPED，机器人重签，合并闸约 10 分钟后自己合（#4164、#4199 12-11 实测）。别 `gh run rerun` 草稿那次运行：仍是草稿、又记 SKIPPED，合并闸还会把自动合并关掉（#4199 实测）。
