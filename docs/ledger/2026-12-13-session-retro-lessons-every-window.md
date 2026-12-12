@@ -4,7 +4,7 @@ title: 长任务自动复盘，经验让每个新窗口都读到并照做
 status: done
 owner: agent
 decided_on: 2026-12-13
-source: session:05cdc140
+source: session:3aec0041
 verify_by: 2026-12-20
 verify_how: 抽一个新开的窗口，看它是否主动引用经验编号
 done_on: 2026-12-13
