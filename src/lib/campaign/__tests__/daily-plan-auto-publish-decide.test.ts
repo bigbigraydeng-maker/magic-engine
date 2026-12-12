@@ -18,6 +18,7 @@ import {
   isLiveFor,
   isRecallBlocked,
   isStaleClaim,
+  lateSlotTime,
   nzDateString,
   readAutoPublishSwitches,
   type AttemptRow,
@@ -605,5 +606,32 @@ describe('classifyRunResult — aborted before send', () => {
       now: new Date('2026-10-12T00:00:00Z'),
     })
     expect(outcome).toEqual({ status: 'blocked', reasonCode: 'ABORTED_BEFORE_SEND' })
+  })
+})
+
+describe('lateSlotTime — today\'s late slot for a Post whose own time has passed', () => {
+  // 2026-12-12 is New Zealand summer time (UTC+13)
+  const at = (iso: string) => new Date(iso)
+
+  it('is the first 5-minute mark at least 20 minutes ahead', () => {
+    expect(lateSlotTime(at('2026-12-12T03:00:00Z'), '2026-12-12')).toBe('16:20')
+    expect(lateSlotTime(at('2026-12-12T03:03:00Z'), '2026-12-12')).toBe('16:25')
+    expect(lateSlotTime(at('2026-12-12T03:00:30Z'), '2026-12-12')).toBe('16:25')
+  })
+
+  it('may land exactly on 21:00, never after it', () => {
+    expect(lateSlotTime(at('2026-12-12T07:40:00Z'), '2026-12-12')).toBe('21:00')
+    expect(lateSlotTime(at('2026-12-12T07:41:00Z'), '2026-12-12')).toBeNull()
+  })
+
+  it('is null once 20 minutes on is another day, or for a date that is not that day', () => {
+    expect(lateSlotTime(at('2026-12-12T10:50:00Z'), '2026-12-12')).toBeNull()
+    expect(lateSlotTime(at('2026-12-12T03:00:00Z'), '2026-12-13')).toBeNull()
+    expect(lateSlotTime(at('2026-12-12T03:00:00Z'), '2026-12-11')).toBeNull()
+  })
+
+  it('works on winter time too', () => {
+    // 2026-07-01 is New Zealand winter time (UTC+12): 04:00Z = 16:00
+    expect(lateSlotTime(at('2026-07-01T04:00:00Z'), '2026-07-01')).toBe('16:20')
   })
 })

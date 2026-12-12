@@ -28,6 +28,7 @@ vi.mock('@/lib/social/weekly-plan/publish-gate', async importOriginal => ({
 }))
 
 import { POST } from '../route'
+import { runDailyPlanPublish } from '@/lib/campaign/daily-plan-publish-runner'
 import { requirePaidClientAccess } from '@/lib/auth/client-access'
 import { supabaseAdmin } from '@/lib/supabase'
 import { sendInngestEvent } from '@/lib/workflows/inngest-event'
@@ -1615,6 +1616,50 @@ describe('publish bridge — spacing between a client\'s image posts', () => {
     const json = await response.json()
     expect(json.error).toBe('POST_TIME_TOO_CLOSE')
     expect(json.blocked.map((b: { date: string }) => b.date)).toEqual([DATES[1]])
+  })
+
+  describe('a same-day send-time override (the unattended publisher\'s late slot)', () => {
+    const command = (noPublish: boolean) => ({
+      client_id: CLIENT_ID, campaign_id: CAMPAIGN_ID, plan_id: PLAN_ID, plan_revision: PLAN_REVISION,
+      review_revision: REVIEW_REVISION, page_id: PAGE_ID, approved: true as const, publish_authorization: true as const,
+      dates: [DATES[0]], no_publish: noPublish, date_offset_days: 0,
+    })
+    const run = (noPublish: boolean, time: string) =>
+      runDailyPlanPublish({
+        clientId: CLIENT_ID, command: command(noPublish), approvedByUserId: USER_ID, allowImmediate: false,
+        publishTimeOverrides: { [DATES[0]]: time },
+      })
+
+    it('🔴 the spacing gate judges the override, not the Post\'s own 08:00', async () => {
+      // another plan booked 09:30 NZ (21:30Z the day before): 10:00 clashes, 13:00 is clear
+      stubTables({ bookedPlans: [otherPlan('2026-09-02T21:30:00.000Z')] })
+      const clash = await run(true, '10:00')
+      expect(clash.body.error).toBe('POST_TIME_TOO_CLOSE')
+      expect(clash.body.blocked).toEqual([expect.objectContaining({ date: DATES[0], at: '2026-09-02T22:00:00.000Z' })])
+
+      stubTables({ bookedPlans: [otherPlan('2026-09-02T21:30:00.000Z')] })
+      expect((await run(true, '13:00')).status).toBe(200)
+      expect(mockPublish).not.toHaveBeenCalled()
+    })
+
+    it('🔴 the send is scheduled at the override and the receipt books it there', async () => {
+      stubTables({ bookedPlans: [otherPlan('2026-09-02T21:30:00.000Z')] })
+      armProvider()
+      const sent = await run(false, '13:00')
+      expect(sent.status).toBe(200)
+      expect(mockPublish).toHaveBeenCalledTimes(1)
+      expect(mockPublish.mock.calls[0][0].scheduledPublishTime?.toISOString()).toBe('2026-09-03T01:00:00.000Z')
+      const receipt = sent.body.receipt as { published: Array<{ date: string; scheduled_publish_time?: string }> }
+      expect(receipt.published).toEqual([expect.objectContaining({ date: DATES[0], scheduled_publish_time: '2026-09-03T01:00:00.000Z' })])
+    })
+
+    it('🔴 a malformed override is refused like any send time, never guessed', async () => {
+      stubTables()
+      const refused = await run(false, '1pm')
+      expect(refused.status).toBe(409)
+      expect(refused.body.error).toBe('PUBLISH_TIME_INVALID')
+      expect(mockPublish).not.toHaveBeenCalled()
+    })
   })
 
   it('🔴 a receipt the gate cannot read refuses the batch rather than assuming nothing is booked', async () => {

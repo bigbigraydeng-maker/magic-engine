@@ -477,6 +477,7 @@ describe('runAutoPublishSweep — recalled dates', () => {
 
 describe('runAutoPublishSweep — the publish window', () => {
   const AFTER_SLOT = new Date('2026-10-11T21:00:00Z') // 10:00 NZ on 10-12: today's 08:00 slot has passed
+  const TOO_LATE = new Date('2026-10-12T07:45:00Z') // 20:45 NZ on 10-12: 20 minutes on is past 21:00, no late slot left
 
   it('🔴 a Post with its own later time is still on time when the 08:00 slot has passed', async () => {
     const { deps, runPublish } = build({ now: AFTER_SLOT, grants: [grant({ dates: [TODAY] })], plan: { publishTimes: { [TODAY]: '18:00' } } })
@@ -485,15 +486,53 @@ describe('runAutoPublishSweep — the publish window', () => {
     expect(runPublish.mock.calls.filter(c => c[0].command.no_publish === false).map(c => c[0].command.dates)).toEqual([[TODAY]])
   })
 
-  it('🔴 a Post whose own time has passed is MISSED_WINDOW even when 08:00 is still ahead', async () => {
+  it('🔴 today\'s Post whose own time has passed moves to the first 5-minute mark 20+ minutes ahead, dry run and send both at that time', async () => {
     // 05:00 NZ on 10-12; this Post was set for 04:30
     const early = new Date('2026-10-11T16:00:00Z')
-    const { deps } = build({ now: early, grants: [grant({ dates: [TODAY] })], plan: { publishTimes: { [TODAY]: '04:30' } } })
-    expect(resultsOf(await runAutoPublishSweep(deps))).toEqual([`${TODAY}:missed_window(MISSED_WINDOW)`])
+    const { deps, runPublish } = build({ now: early, grants: [grant({ dates: [TODAY] })], plan: { publishTimes: { [TODAY]: '04:30' } } })
+    const summary = await runAutoPublishSweep(deps)
+    expect(resultsOf(summary)).toEqual([`${TODAY}:published`])
+    expect(summary.records[0].moved_to).toBe('05:20')
+    expect(runPublish.mock.calls.map(c => [c[0].command.no_publish, c[0].publishTimeOverrides])).toEqual([
+      [true, { [TODAY]: '05:20' }],
+      [false, { [TODAY]: '05:20' }],
+    ])
   })
 
-  it('🔴 a passed slot is MISSED_WINDOW: claimed and closed, never sent, never published late', async () => {
-    const { deps, runPublish, finishAttempt } = build({ now: AFTER_SLOT })
+  it('🔴 a Post under 15 minutes away is moved too, not dropped', async () => {
+    // 07:50 NZ on 10-12; the Post keeps the default 08:00
+    const close = new Date('2026-10-11T18:50:00Z')
+    const { deps, runPublish } = build({ now: close, grants: [grant({ dates: [TODAY] })] })
+    const summary = await runAutoPublishSweep(deps)
+    expect(resultsOf(summary)).toEqual([`${TODAY}:published`])
+    expect(summary.records[0].moved_to).toBe('08:10')
+    expect(runPublish.mock.calls.filter(c => c[0].command.no_publish === false).map(c => c[0].publishTimeOverrides)).toEqual([{ [TODAY]: '08:10' }])
+  })
+
+  it('a Post still on time is sent at its own time, with no override', async () => {
+    const { deps, runPublish } = build()
+    const summary = await runAutoPublishSweep(deps)
+    expect(summary.records.every(r => r.moved_to === undefined)).toBe(true)
+    expect(runPublish.mock.calls.every(c => c[0].publishTimeOverrides === undefined)).toBe(true)
+  })
+
+  it('🔴 a moved Post the gates refuse at its new time (too close to another image post) is blocked for that date, never sent', async () => {
+    const { deps, runPublish, finishAttempt } = build({
+      now: AFTER_SLOT,
+      runPublish: async input =>
+        input.command.dates?.[0] === TODAY
+          ? { status: 409, body: { success: false, error: 'POST_TIME_TOO_CLOSE' } }
+          : input.command.no_publish ? { status: 200, body: { success: true, mode: 'DRY_RUN' } } : publishedBody(input.command.dates?.[0] ?? ''),
+    })
+    const summary = await runAutoPublishSweep(deps)
+    expect(resultsOf(summary)).toContain(`${TODAY}:blocked(POST_TIME_TOO_CLOSE)`)
+    expect(summary.records.find(r => r.date === TODAY)?.moved_to).toBe('10:20')
+    expect(finishAttempt.mock.calls.map(c => c[0].patch)).toContainEqual(expect.objectContaining({ status: 'blocked', reason_code: 'POST_TIME_TOO_CLOSE' }))
+    expect(runPublish.mock.calls.filter(c => c[0].command.no_publish === false).map(c => c[0].command.dates)).toEqual([[TOMORROW]])
+  })
+
+  it('🔴 with no late slot left today it is MISSED_WINDOW: claimed and closed, never sent, never published late', async () => {
+    const { deps, runPublish, finishAttempt } = build({ now: TOO_LATE })
     const summary = await runAutoPublishSweep(deps)
     expect(resultsOf(summary)).toContain(`${TODAY}:missed_window(MISSED_WINDOW)`)
     expect(finishAttempt.mock.calls[0][0].patch).toMatchObject({ status: 'missed_window' })
@@ -509,9 +548,16 @@ describe('runAutoPublishSweep — the publish window', () => {
   })
 
   it('practice mode reports the missed window but writes nothing', async () => {
-    const { deps, claimAttempt } = build({ now: AFTER_SLOT, live: false })
+    const { deps, claimAttempt } = build({ now: TOO_LATE, live: false })
     const summary = await runAutoPublishSweep(deps)
     expect(resultsOf(summary)).toContain(`${TODAY}:missed_window(MISSED_WINDOW)`)
+    expect(claimAttempt).not.toHaveBeenCalled()
+  })
+
+  it('practice mode shows the moved time as would_publish and writes nothing', async () => {
+    const { deps, claimAttempt } = build({ now: AFTER_SLOT, live: false })
+    const summary = await runAutoPublishSweep(deps)
+    expect(summary.records.find(r => r.date === TODAY)).toMatchObject({ result: 'would_publish', moved_to: '10:20' })
     expect(claimAttempt).not.toHaveBeenCalled()
   })
 })

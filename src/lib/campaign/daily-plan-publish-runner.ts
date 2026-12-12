@@ -186,6 +186,7 @@ async function buildCandidates(
   clientId: string,
   row: PlanRow,
   command: CampaignDailyPublishCommand,
+  timeOverrides?: Readonly<Record<string, string>>,
 ): Promise<PublishCandidate[] | PublishRefusal> {
   const queue = reviewedPostsFromQueueReceipt(row)
   const wanted = command.dates ? new Set(command.dates) : null
@@ -213,9 +214,10 @@ async function buildCandidates(
   for (const entry of selected) {
     const post = bundleByDate.get(entry.date)?.post
     const asset = assetById.get(entry.image_asset_id)
-    // The Post's own time, else the plan's schedule sheet (daily-plan-post-times.ts). A send time that cannot be
-    // read is refused, never guessed (absent = 08:00).
-    const publishTime = publishTimeFor(row.planData, entry.date)
+    // The Post's own time, else the plan's schedule sheet (daily-plan-post-times.ts); a caller's same-day override
+    // (the unattended publisher's late slot) replaces both. A send time that cannot be read is refused, never guessed
+    // (absent = 08:00).
+    const publishTime = timeOverrides?.[entry.date] ?? publishTimeFor(row.planData, entry.date)
     if (post && parsePublishTime(publishTime) === null) {
       badTimes.push(entry.date)
       continue
@@ -457,6 +459,12 @@ export interface RunDailyPlanPublishInput {
   requestTimeoutMs?: number
   /** Last-moment check before the Facebook call; false = do not send that date. */
   beforeSend?: (date: string) => Promise<boolean>
+  /**
+   * Send time ("HH:MM", New Zealand) by date, replacing the Post's own time for this run: the spacing gate, the
+   * schedule and the receipt all use it. Only the unattended publisher sets it, for a same-day late slot
+   * (daily-plan-auto-publish-worker.ts). A malformed one is refused like any send time.
+   */
+  publishTimeOverrides?: Readonly<Record<string, string>>
 }
 
 export interface RunDailyPlanPublishResult {
@@ -482,7 +490,7 @@ export async function runDailyPlanPublish(input: RunDailyPlanPublishInput): Prom
   const row = await loadReviewedPlan(clientId, command)
   if (isRefusal(row)) return refuse(row)
 
-  const candidates = await buildCandidates(clientId, row, command)
+  const candidates = await buildCandidates(clientId, row, command, input.publishTimeOverrides)
   if (isRefusal(candidates)) return refuse(candidates)
 
   const previousParsed = row.planData.publish_meta
