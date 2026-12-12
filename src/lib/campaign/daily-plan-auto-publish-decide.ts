@@ -57,6 +57,29 @@ export function nzDateString(now: Date): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Auckland' }).format(now)
 }
 
+/** How far ahead a Post whose own time today has passed is moved (Facebook needs at least 15 minutes). */
+export const LATE_SLOT_LEAD_MINUTES = 20
+/** The latest New Zealand time a moved Post may go out the same day; after it the date is MISSED_WINDOW. */
+export const LATE_SLOT_LATEST = '21:00'
+
+/**
+ * Same-day send time ("HH:MM", New Zealand) for a Post whose own time has passed: the first 5-minute mark at least
+ * LATE_SLOT_LEAD_MINUTES from `now`. Null when that is no longer `date` in New Zealand or is after LATE_SLOT_LATEST.
+ */
+export function lateSlotTime(now: Date, date: string): string | null {
+  const at = new Date(now.getTime() + LATE_SLOT_LEAD_MINUTES * 60_000)
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Pacific/Auckland', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(at)
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find(p => p.type === type)?.value ?? ''
+  if (`${part('year')}-${part('month')}-${part('day')}` !== date) return null
+  const partMinute = at.getUTCSeconds() > 0 || at.getUTCMilliseconds() > 0 ? 1 : 0
+  const minutes = Math.ceil((Number(part('hour')) * 60 + Number(part('minute')) + partMinute) / 5) * 5
+  const [latestHour, latestMinute] = LATE_SLOT_LATEST.split(':').map(Number)
+  if (minutes > latestHour * 60 + latestMinute) return null
+  return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`
+}
+
 /**
  * Add N calendar days to a `YYYY-MM-DD` string, staying in that format.
  *

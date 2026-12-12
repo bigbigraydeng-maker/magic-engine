@@ -39,7 +39,7 @@ const STOP_WORDS: Record<string, Words> = {
   ASSET_BLOCKED: { what: '用了客户黑名单里的图（或用它做的海报）', how: '换图后重新审' },
   BLOCKED_ASSET_LIST_UNREADABLE: { what: '客户设置里的素材黑名单写法不对，读懂之前图文一律不发', how: '找开发把黑名单改成完整素材编号的列表' },
   PUBLISHED_POSTS_UNREADABLE: { what: '有一份方案的发布记录读不懂，看不出别的图文排在几点', how: '找开发查那份发布记录' },
-  MISSED_WINDOW: { what: '到点时没发出去，过了时间系统不补发', how: '要补就在图文帖子页手动发' },
+  MISSED_WINDOW: { what: '到点时没发出去，当天晚上 9 点前也没能顺延发出，系统不再补发', how: '要补就在图文帖子页手动发' },
   RECEIPT_FAILED_UNKNOWN: { what: '发没发出去不确定，系统不会重发', how: '去 Facebook 主页看这一天有没有这条；没有就在图文帖子页手动发' },
   FAILED_FINAL: { what: '发不出去，系统试过几次后不再试', how: '打开图文帖子页看原因；要补就在那里手动发' },
 }

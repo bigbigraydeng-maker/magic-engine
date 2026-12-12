@@ -9,8 +9,11 @@
  *   authorisation   revoked / not armed / expired / plan changed -> do nothing
  *   scope           client archived or campaign not active       -> do nothing
  *   recall          tombstone, or the receipt's `recalled[]` unless lifted -> never
- *   window          only today and tomorrow (NZ); a slot that has passed is
- *                   MISSED_WINDOW, never a late post
+ *   window          only today and tomorrow (NZ). Today's Post whose time has
+ *                   passed (or is under 15 minutes away) moves to a late slot the
+ *                   same day (lateSlotTime: 20+ minutes ahead, by 21:00) and goes
+ *                   through every gate at that time, spacing included; an earlier
+ *                   date, or too late today, is MISSED_WINDOW for a person
  *   gates           each due date is dry-run on its own; a refusal stops only
  *                   that date (the other dates of the plan still go)
  *   standing        a grant written by the system (the client's standing
@@ -47,6 +50,7 @@ import {
   grantIsLive,
   isRecallBlocked,
   isStaleClaim,
+  lateSlotTime,
   nzDateString,
   type AttemptOutcome,
   type AutoPublishSwitches,
@@ -94,6 +98,8 @@ export interface RunPublishInput {
   requestTimeoutMs?: number
   /** Last-moment check, run right before the Facebook call: false = do not send. */
   beforeSend?: (date: string) => Promise<boolean>
+  /** Same-day late slot: the send time ("HH:MM", NZ) that replaces the Post's own for this date. */
+  publishTimeOverrides?: Readonly<Record<string, string>>
 }
 
 export interface AutoPublishWorkerDeps {
@@ -138,6 +144,8 @@ export interface SweepDateRecord {
   /** What happened, or what a live sweep would have done. */
   result: string
   reason?: string
+  /** Set when today's Post was moved to a late slot: the send time used ("HH:MM", New Zealand). */
+  moved_to?: string
 }
 
 export interface SweepSummary {
@@ -152,6 +160,13 @@ interface DatePlan {
   date: string
   existing: AttemptRecord | null
   decision: ReturnType<typeof decideClaim>
+  /** Today's late slot ("HH:MM", NZ) when the Post's own time has passed. */
+  lateTime?: string
+}
+
+/** The runner input that carries a date's late slot, if it has one. */
+function lateSlotInput(item: DatePlan): Pick<RunPublishInput, 'publishTimeOverrides'> {
+  return item.lateTime ? { publishTimeOverrides: { [item.date]: item.lateTime } } : {}
 }
 
 async function weekPackBlock(deps: AutoPublishWorkerDeps, clientId: string, scheduledDate: string): Promise<string | null> {
@@ -209,8 +224,11 @@ export async function runAutoPublishSweep(deps: AutoPublishWorkerDeps): Promise<
     const standing = system ? await standingOn(deps, auth.client_id) : false
     const live = grantIsLive(deps.switches, auth.client_id, { systemGrant: system, standingOn: standing })
     const mode: SweepDateRecord['mode'] = live ? 'live' : 'practice'
-    const note = (date: string, result: string, reason?: string) =>
-      records.push({ client_id: auth.client_id, plan_id: auth.plan_id, date, mode, result, ...(reason ? { reason } : {}) })
+    const note = (date: string, result: string, reason?: string, movedTo?: string) =>
+      records.push({
+        client_id: auth.client_id, plan_id: auth.plan_id, date, mode, result,
+        ...(reason ? { reason } : {}), ...(movedTo ? { moved_to: movedTo } : {}),
+      })
 
     try {
       const state = await deps.loadPlanState(auth.plan_id, auth.client_id)
@@ -334,8 +352,9 @@ export async function runAutoPublishSweep(deps: AutoPublishWorkerDeps): Promise<
         todo.push({ date, existing, decision })
       }
 
-      // 2. A send time that is malformed or does not exist in NZ stops that date (never guessed); a slot that has
-      //    already passed is never published late.
+      // 2. A send time that is malformed or does not exist in NZ stops that date (never guessed). Today's Post whose
+      //    slot has passed (or is under 15 minutes away) moves to a late slot the same day; an earlier date, or one
+      //    with no late slot left today, is MISSED_WINDOW and never published late.
       const sendable: DatePlan[] = []
       for (const item of todo) {
         const time = state.publishTimes?.[item.date]
@@ -345,7 +364,8 @@ export async function runAutoPublishSweep(deps: AutoPublishWorkerDeps): Promise<
           continue
         }
         const slot = resolvePublishSchedule(item.date, now, 0, time)
-        if (item.date < today || slot.publishNow) {
+        const lateTime = item.date === today && slot.publishNow ? lateSlotTime(now, item.date) : null
+        if (item.date < today || (slot.publishNow && lateTime === null)) {
           if (live) {
             const requestId = randomUUID()
             const claimed = await claimFor(deps, auth, item, requestId, now)
@@ -363,7 +383,7 @@ export async function runAutoPublishSweep(deps: AutoPublishWorkerDeps): Promise<
           note(item.date, 'missed_window', 'MISSED_WINDOW')
           continue
         }
-        sendable.push(item)
+        sendable.push(lateTime === null ? item : { ...item, lateTime })
       }
       if (sendable.length === 0) continue
 
@@ -376,6 +396,7 @@ export async function runAutoPublishSweep(deps: AutoPublishWorkerDeps): Promise<
           approvedByUserId: auth.authorized_by_user_id,
           now,
           allowImmediate: false,
+          ...lateSlotInput(item),
         })
         if (gate.status === 200) {
           passed.push(item)
@@ -383,13 +404,13 @@ export async function runAutoPublishSweep(deps: AutoPublishWorkerDeps): Promise<
         }
         const reason = typeof gate.body.error === 'string' && gate.body.error ? gate.body.error : `HTTP_${gate.status}`
         await recordBlocked(deps, auth, item, reason, live, now)
-        note(item.date, 'blocked', reason)
+        note(item.date, 'blocked', reason, item.lateTime)
       }
       if (passed.length === 0) continue
 
       // 4. Practice mode stops here: it proved every gate passes, and sends nothing.
       if (!live) {
-        for (const item of passed) note(item.date, 'would_publish')
+        for (const item of passed) note(item.date, 'would_publish', undefined, item.lateTime)
         continue
       }
 
@@ -474,6 +495,7 @@ export async function runAutoPublishSweep(deps: AutoPublishWorkerDeps): Promise<
             allowImmediate: false,
             requestTimeoutMs: UNATTENDED_REQUEST_TIMEOUT_MS,
             beforeSend: stillMine,
+            ...lateSlotInput(item),
           })
           outcome = classifyRunResult({ date: item.date, httpStatus: result.status, body: result.body, attemptNo, now })
         } catch {
@@ -490,7 +512,7 @@ export async function runAutoPublishSweep(deps: AutoPublishWorkerDeps): Promise<
         })
         await emitAttempt(deps, auth, item.date, requestId, outcome.status, 'reasonCode' in outcome ? outcome.reasonCode : null, now)
         if (finished) {
-          note(item.date, outcome.status, outcome.status === 'published' ? undefined : outcome.reasonCode)
+          note(item.date, outcome.status, outcome.status === 'published' ? undefined : outcome.reasonCode, item.lateTime)
         } else {
           // The send may have gone out but its record could not be written (the claim changed under us).
           // Surface the post id in the run log and count it as an error so it cannot pass unnoticed.
