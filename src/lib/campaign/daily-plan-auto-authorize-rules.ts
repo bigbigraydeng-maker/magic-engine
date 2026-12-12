@@ -43,14 +43,28 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** On only when `enabled === true` AND a non-empty basis (≤ 300 characters) says why. Anything else is off. */
-export function readImagePostAutoAuthorize(calendarConfig: unknown): ImagePostAutoAuthorizeSettings {
+/** A per-client switch `{ enabled: true, basis }`: on only with `enabled === true` AND a non-empty basis (≤ 300). */
+function readBasisSwitch(calendarConfig: unknown, key: string): ImagePostAutoAuthorizeSettings {
   if (!isRecord(calendarConfig)) return OFF
-  const section = calendarConfig.image_post_auto_authorize
+  const section = calendarConfig[key]
   if (!isRecord(section) || section.enabled !== true) return OFF
   const basis = typeof section.basis === 'string' ? section.basis.trim() : ''
   if (basis.length === 0 || basis.length > MAX_BASIS_LENGTH) return OFF
   return { enabled: true, basis }
+}
+
+/** On only when `enabled === true` AND a non-empty basis (≤ 300 characters) says why. Anything else is off. */
+export function readImagePostAutoAuthorize(calendarConfig: unknown): ImagePostAutoAuthorizeSettings {
+  return readBasisSwitch(calendarConfig, 'image_post_auto_authorize')
+}
+
+/**
+ * The client's own live switch for system grants (`image_post_live_publish = { enabled: true, basis }`): with the
+ * standing switch also on, the unattended publisher sends for real without the deploy's global live switch. Same
+ * reading rules as the standing switch; the global kill switch still stops it (the publisher checks that).
+ */
+export function readImagePostLivePublish(calendarConfig: unknown): ImagePostAutoAuthorizeSettings {
+  return readBasisSwitch(calendarConfig, 'image_post_live_publish')
 }
 
 export function isImagePostAutoAuthorizeKilled(raw: string | undefined): boolean {
