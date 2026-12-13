@@ -137,7 +137,14 @@ describe('runAutoCatalogueForClient', () => {
     expect(r.stoppedBy).toBeNull()
   })
 
-  it.each(['quota', 'no_mailbox', 'catalogue_expired', 'settings_unavailable'])('a refusal about the mailbox or settings (%s) stops the batch', async (reason) => {
+  it('a guest with no usable first name is skipped, the rest of the batch still goes (2026-12-14: one stopped 20 others)', async () => {
+    const { d } = deps([row('a'), row('b'), row('c')], {}, [refused('guest_name_missing')])
+    const r = await runAutoCatalogueForClient(CLIENT, d)
+    expect(r.guests.map((g) => [g.contactId, g.outcome])).toEqual([['a', 'refused'], ['b', 'sent'], ['c', 'sent']])
+    expect(r.stoppedBy).toBeNull()
+  })
+
+  it.each(['quota', 'no_mailbox', 'catalogue_expired', 'settings_unavailable', 'catalogue_render_failed'])('a refusal about the mailbox or settings (%s) stops the batch', async (reason) => {
     const { d, sent } = deps([row('a'), row('b'), row('c')], {}, [refused(reason)])
     const r = await runAutoCatalogueForClient(CLIENT, d)
     expect(r.guests.map((g) => g.outcome)).toEqual(['refused', 'not_tried', 'not_tried'])
