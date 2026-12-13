@@ -67,6 +67,7 @@ function makeDeps(
     runOne: vi.fn(async (orderId: string) => okResult(orderId)),
     listArmCandidates: vi.fn(async () => ['a1']),
     standingNow: vi.fn(async () => true),
+    faceWaiverNow: vi.fn(async () => null),
     armOne: vi.fn(async (orderId: string): Promise<StandingArmResult> => armed(orderId)),
     startRun: vi.fn(async () => 'run-1'),
     finishRun: vi.fn(async () => undefined),
@@ -216,12 +217,12 @@ describe('Reel 常设授权接进每小时那一轮', () => {
     expect(deps.listArmCandidates).toHaveBeenCalledTimes(1)
     expect(deps.listArmCandidates).toHaveBeenCalledWith('c1', '2026-11-09')
     expect(order[0]).toBe('arm:a1')
-    expect(out.standing).toEqual([{ client_id: 'c1', results: [armed('a1')], error: null }])
+    expect(out.standing).toEqual([{ client_id: 'c1', face_check: { enforced: true, basis: null }, results: [armed('a1')], error: null }])
     const calls = (deps.runOne as unknown as Calls<[string, { dryRun: boolean; standing: boolean }]>).mock.calls
     expect(calls.map(([id, o]) => [id, o.standing, o.dryRun])).toEqual([
       ['o1', true, false], ['o2', true, false], ['o3', false, false],
     ])
-    expect(deps.armOne).toHaveBeenCalledWith('a1', { today: '2026-11-09', dryRun: false })
+    expect(deps.armOne).toHaveBeenCalledWith('a1', { today: '2026-11-09', dryRun: false, faceWaiver: null })
   })
 
   it('🔴 这一轮里开关刚被关掉 → 到点那一刻再读一次，不认系统授权', async () => {
@@ -235,6 +236,25 @@ describe('Reel 常设授权接进每小时那一轮', () => {
     const broken = makeDeps(ON, { listClients: twoClients(), standingNow: vi.fn(async () => { throw new Error('db down') }) })
     await handlerOf(createReelScheduledFunction(broken))({ event: cronEvent, step: fakeStep() })
     for (const [, o] of (broken.runOne as unknown as Calls<[string, { standing: boolean }]>).mock.calls) expect(o.standing).toBe(false)
+  })
+
+  it('🔴 正脸检查的开关：授权前读一次、每条公开前再读一次；没开常设授权的客户根本不读，一律照拦', async () => {
+    const deps = makeDeps(ON, { listClients: twoClients(), faceWaiverNow: vi.fn(async () => 'owner said so') })
+    const out = (await handlerOf(createReelScheduledFunction(deps))({ event: cronEvent, step: fakeStep() })) as { standing: { face_check: unknown }[] }
+    expect(out.standing[0].face_check).toEqual({ enforced: false, basis: 'owner said so' })
+    expect(deps.armOne).toHaveBeenCalledWith('a1', { today: '2026-11-09', dryRun: false, faceWaiver: 'owner said so' })
+    const calls = (deps.runOne as unknown as Calls<[string, { faceWaiver: string | null }]>).mock.calls
+    expect(calls.map(([id, o]) => [id, o.faceWaiver])).toEqual([['o1', 'owner said so'], ['o2', 'owner said so'], ['o3', null]])
+    expect(deps.faceWaiverNow).toHaveBeenCalledTimes(3)
+    expect(deps.faceWaiverNow).not.toHaveBeenCalledWith('c2')
+  })
+
+  it('🔴 开关读不到 → 当成照拦，别的照跑', async () => {
+    const deps = makeDeps(ON, { listClients: twoClients(), faceWaiverNow: vi.fn(async () => { throw new Error('db down') }) })
+    const out = (await handlerOf(createReelScheduledFunction(deps))({ event: cronEvent, step: fakeStep() })) as { standing: { face_check: unknown; error: string | null }[] }
+    expect(out.standing[0]).toMatchObject({ face_check: { enforced: true, basis: null }, error: null })
+    expect(deps.armOne).toHaveBeenCalledWith('a1', { today: '2026-11-09', dryRun: false, faceWaiver: null })
+    for (const [, o] of (deps.runOne as unknown as Calls<[string, { faceWaiver: string | null }]>).mock.calls) expect(o.faceWaiver).toBeNull()
   })
 
   it('🔴 总闸关掉 → 谁都不授权，到点核对也不认系统授权', async () => {
@@ -283,7 +303,7 @@ describe('Reel 常设授权接进每小时那一轮', () => {
       dry_run: boolean; standing: unknown[]
     }
     expect(out.dry_run).toBe(true)
-    expect(deps.armOne).toHaveBeenCalledWith('a1', { today: '2026-11-09', dryRun: true })
+    expect(deps.armOne).toHaveBeenCalledWith('a1', { today: '2026-11-09', dryRun: true, faceWaiver: null })
     expect(out.standing).toHaveLength(1)
     const calls = (deps.runOne as unknown as Calls<[string, { dryRun: boolean; standing: boolean }]>).mock.calls
     for (const [, o] of calls) expect(o).toMatchObject({ dryRun: true, standing: true })

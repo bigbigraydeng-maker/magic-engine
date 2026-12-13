@@ -11,6 +11,8 @@ vi.mock('@/lib/cron/run-logger', () => ({
   startCronRunId: (job: string) => startCronRunId(job),
   cronRunHandle: () => ({ finish: (o: Record<string, unknown>) => finish(o) }),
   startCronRun: vi.fn(),
+  // Imported by a sibling function file through the functions index; not used by this job.
+  finishCronRunIfOpen: vi.fn(),
   failOpenCronRuns: (job: string, msg: string, opts: unknown) => failOpenCronRuns(job, msg, opts),
 }))
 vi.mock('@/lib/supabase', () => ({ supabaseAdmin: {} }))

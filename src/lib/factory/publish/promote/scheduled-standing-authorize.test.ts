@@ -15,7 +15,7 @@ import { createReelScheduledFunction } from '@/lib/inngest/functions/cloud-reel-
 import { armStandingReel } from './scheduled-standing-authorize'
 import { runScheduledPromote } from './scheduled-action'
 import { readGrant, withGrant, type ScheduledGrant } from './scheduled-grant'
-import { REEL_STANDING_AUTHORIZER, grantApprover, standingReelAllowed } from './standing-reel-grant'
+import { REEL_STANDING_AUTHORIZER, grantApprover, readFaceCheckWaiver, standingReelAllowed } from './standing-reel-grant'
 import type { MetaReelView, PromoteDeps, TrafficRow } from './types'
 import type { PublishTarget } from '../../types'
 
@@ -35,9 +35,14 @@ interface World {
   orderStatus: string
   publishOn: string | null
   excluded: boolean
+  /** Written as the mark instead of the usual object. */
+  mark?: unknown
   /** Identifiable faces per 马良 v2 check; null = not checked. */
   faces: number[] | null
+  checkStatus?: string
   consent: Record<string, unknown> | null
+  engine?: string
+  caption?: string
   row: TrafficRow
   meta: MetaReelView
   log: string[]
@@ -68,12 +73,13 @@ function makeDeps(w: World): PromoteDeps {
     store: {
       async loadOrder() {
         const brief = {
-          copy: { caption: CAPTION, endcard: w.endcard },
-          ...(w.publishOn ? { weekly_pack: { publish_on: w.publishOn, ...(w.excluded ? { excluded_by_card: { run_id: 'card-1' } } : {}) } } : {}),
+          copy: { caption: w.caption ?? CAPTION, endcard: w.endcard },
+          ...(w.engine ? { engine: w.engine } : {}),
+          ...(w.publishOn ? { weekly_pack: { publish_on: w.publishOn, ...(w.excluded ? { excluded_by_card: w.mark === undefined ? { run_id: 'card-1' } : w.mark } : {}) } } : {}),
           ...(w.consent ? { talent_consent: w.consent } : {}),
         }
         const maliang = w.faces === null ? {} : {
-          maliang_check: { check_version: 'v2', status: 'pass', identifiable_faces: w.faces.map((count) => ({ count, t_start: 0, t_end: 5 })) },
+          maliang_check: { check_version: 'v2', status: w.checkStatus ?? 'pass', identifiable_faces: w.faces.map((count) => ({ count, t_start: 0, t_end: 5 })) },
         }
         return {
           id: ORDER_ID, client_id: CLIENT_ID, status: w.orderStatus, master_brief_id: 'mb1', brief,
@@ -124,10 +130,10 @@ function makeDeps(w: World): PromoteDeps {
 
 let w: World
 let deps: PromoteDeps
-const arm = (dryRun = false, today = TODAY) => armStandingReel(deps, { orderId: ORDER_ID, today, dryRun })
+const arm = (dryRun = false, today = TODAY, faceWaiver?: string | null) => armStandingReel(deps, { orderId: ORDER_ID, today, dryRun, faceWaiver })
 const grant = () => readGrant(w.row.payload)
-const run = (standing: boolean) => runScheduledPromote(deps, {
-  orderId: ORDER_ID, executedBy: 'system:week-card:t', isApprover: grantApprover((e) => e === ADMIN, standing), dryRun: false,
+const run = (standing: boolean, faceWaiver?: string | null) => runScheduledPromote(deps, {
+  orderId: ORDER_ID, executedBy: 'system:week-card:t', isApprover: grantApprover((e) => e === ADMIN, standing), dryRun: false, faceWaiver,
 })
 function putGrant(over: Partial<ScheduledGrant>): void {
   w.row.payload = withGrant(w.row.payload, {
@@ -328,6 +334,263 @@ describe('客人正脸片：没登记出镜同意，系统不授权、到点也�
   })
 })
 
+describe('客户关掉正脸检查（PM 2026-12-13）：授权和公开前两处都认，其它闸一项不动', () => {
+  const BASIS = 'owner 2026-12-13'
+  const WAIVER = { faces_seen: 2, consent_record: 'none', basis: BASIS }
+
+  it('有脸、没同意记录 → 授权并公开；授权记录和运行结果都写着看到几个人、没有同意记录、依据', async () => {
+    w.faces = [2]
+    expect(await arm(false, TODAY, BASIS)).toMatchObject({ outcome: 'armed', needs_person: false, face_waiver: WAIVER })
+    expect(grant()).toMatchObject({ status: 'armed', authorized_by: REEL_STANDING_AUTHORIZER, face_waiver: WAIVER })
+    expect(await run(true, BASIS)).toMatchObject({ outcome: 'published', face_waiver: WAIVER })
+    expect(grant()).toMatchObject({ status: 'consumed', face_waiver: WAIVER })
+  })
+
+  it('没查过脸 → 放行，两处都写 not_checked', async () => {
+    w.faces = null
+    const unchecked = { ...WAIVER, faces_seen: 'not_checked' }
+    expect(await arm(false, TODAY, BASIS)).toMatchObject({ outcome: 'armed', face_waiver: unchecked })
+    expect(grant()?.face_waiver).toEqual(unchecked)
+    expect(await run(true, BASIS)).toMatchObject({ outcome: 'published', face_waiver: unchecked })
+  })
+
+  it('演练：报「会授权」并带放行依据，什么都不写', async () => {
+    w.faces = [2]
+    expect(await arm(true, TODAY, BASIS)).toMatchObject({ outcome: 'would_arm', face_waiver: WAIVER })
+    expect(grant()).toBeNull()
+  })
+
+  it('没脸的片照旧，不留放行记录', async () => {
+    const r = await arm(false, TODAY, BASIS)
+    expect(r.outcome).toBe('armed')
+    expect(r).not.toHaveProperty('face_waiver')
+    expect(grant()).not.toHaveProperty('face_waiver')
+  })
+
+  it('🔴 授权以后检查重新打开 → 到点不公开，系统授权作废，要人看；下一轮也不再授权', async () => {
+    w.faces = [2]
+    await arm(false, TODAY, BASIS)
+    expect(await run(true, null)).toMatchObject({ outcome: 'stale', reason: 'face_hold:faces_need_consent', needs_person: true })
+    expect(w.log).not.toContain('meta.promote')
+    expect(grant()?.status).toBe('stale')
+    expect(await arm()).toMatchObject({ outcome: 'blocked', reason: 'face_hold:faces_need_consent' })
+  })
+
+  it('授权时没看到人、公开前看到了 → 放行，授权记录补上当时看到的', async () => {
+    await arm(false, TODAY, BASIS)
+    expect(grant()).not.toHaveProperty('face_waiver')
+    w.faces = [2]
+    expect(await run(true, BASIS)).toMatchObject({ outcome: 'published', face_waiver: WAIVER })
+    expect(grant()?.face_waiver).toEqual(WAIVER)
+  })
+
+  it.each([
+    ['同意记录只写了投广告', { scope: ['meta_ads'] }, 'faces_need_consent'],
+    ['同意记录登记成「不需要」', { status: 'not_needed', scope: [] }, 'faces_need_consent'],
+    ['同意记录格式坏了', { evidence: '' }, 'consent_invalid'],
+  ])('🔴 %s → 授权照拦；授权后才变成这样，到点也照拦', async (_name, over, reason) => {
+    const consent = {
+      status: 'granted', scope: ['facebook_organic'], subject: 'guest couple', confirmed_by: ADMIN,
+      confirmed_at: '2026-12-11T00:00:00.000Z', evidence: 'client confirmed by email',
+    }
+    w.faces = [2]
+    w.consent = { ...consent, ...over }
+    expect(await arm(false, TODAY, BASIS)).toMatchObject({ outcome: 'blocked', reason: `face_hold:${reason}` })
+    expect(grant()).toBeNull()
+    w.consent = consent
+    expect(await arm(false, TODAY, BASIS)).toMatchObject({ outcome: 'armed' })
+    w.consent = { ...consent, ...over }
+    const done = await run(true, BASIS)
+    expect(done.outcome).not.toBe('published')
+    expect(done.needs_person).toBe(true)
+    expect(w.log).not.toContain('meta.promote')
+  })
+
+  it('同意记录后来补上了 → 公开时清掉旧的放行记录', async () => {
+    w.faces = [2]
+    await arm(false, TODAY, BASIS)
+    w.consent = {
+      status: 'granted', scope: ['facebook_organic'], subject: 'guest couple', confirmed_by: ADMIN,
+      confirmed_at: '2026-12-11T00:00:00.000Z', evidence: 'client confirmed by email',
+    }
+    const done = await run(true, null)
+    expect(done.outcome).toBe('published')
+    expect(done).not.toHaveProperty('face_waiver')
+    expect(grant()).not.toHaveProperty('face_waiver')
+  })
+
+  it('已经在脸书公开、上一轮没记完账，检查又打开了 → 只补记录，不误报成没发，但仍告诉人；当时的放行依据保留', async () => {
+    w.faces = [2]
+    await arm(false, TODAY, BASIS)
+    w.meta.published = true
+    expect(await run(true, null)).toMatchObject({
+      outcome: 'synced', reason: 'face_hold:faces_need_consent', needs_person: true, face_waiver: WAIVER,
+    })
+    expect(w.log).not.toContain('meta.promote')
+    expect(grant()).toMatchObject({ status: 'consumed', face_waiver: WAIVER })
+  })
+
+  it('核对时有人刚在周卡上批了 → 人的授权上不写系统的放行记录', async () => {
+    w.faces = [2]
+    await arm(false, TODAY, BASIS)
+    const fingerprint = grant()?.fingerprint
+    w.onRead = () => {
+      w.onRead = null
+      putGrant({ authorized_by: ADMIN, fingerprint })
+      w.row.payload['promote_rev'] = 'person-rev'
+    }
+    const done = await run(true, BASIS)
+    expect(done.outcome).toBe('published')
+    expect(done).not.toHaveProperty('face_waiver')
+    expect(grant()).toMatchObject({ status: 'consumed', authorized_by: ADMIN })
+    expect(grant()).not.toHaveProperty('face_waiver')
+  })
+
+  it('没公开成的结果不带放行记录', async () => {
+    w.faces = [2]
+    await arm(false, TODAY, BASIS)
+    w.publishOn = '2026-10-22'
+    const done = await run(true, BASIS)
+    expect(done.outcome).not.toBe('published')
+    expect(done).not.toHaveProperty('face_waiver')
+  })
+
+  it.each([
+    ['画面检查没通过', () => { w.checkStatus = 'fail' }, 'face_hold:visual_check_failed'],
+    ['审片清单没全过（含 logo）', () => { review.passes = false }, '审片清单'],
+    ['正文命中红线', () => {
+      w.caption = 'badword deal'
+      w.meta.description = 'badword deal'
+    }, '命中红线'],
+    ['脸书草稿和库里的文案不一致', () => { w.meta.description = 'another text' }, '不一致'],
+    ['团目录读不到', () => { deps = { ...deps, loadFactSource: async () => ({ ok: false as const, reason: 'catalog_unreadable' }) } }, '团目录'],
+    ['外部上传片没登记出镜同意', () => { w.engine = 'external_upload' }, '出镜授权'],
+  ])('🔴 %s → 关了正脸检查也照拦', async (_name, arrange, reason) => {
+    w.faces = [2]
+    arrange()
+    const r = await arm(false, TODAY, BASIS)
+    expect(r).toMatchObject({ outcome: 'blocked', needs_person: true })
+    expect(r.reason).toContain(reason)
+    expect(grant()).toBeNull()
+  })
+
+  it('🔴 有排除标记 → 照样跳过', async () => {
+    w.faces = [2]
+    w.excluded = true
+    expect(await arm(false, TODAY, BASIS)).toMatchObject({ outcome: 'skipped', reason: 'excluded_by_card' })
+    expect(grant()).toBeNull()
+  })
+})
+
+describe('授权以后加了排除标记（例如客人反悔）：系统授权的到点不公开', () => {
+  it('🔴 日子没清、人脸检查关着 → 不公开，授权作废，要人看；下一轮也不再授权', async () => {
+    w.faces = [2]
+    expect(await arm(false, TODAY, 'owner')).toMatchObject({ outcome: 'armed' })
+    w.excluded = true
+    expect(await run(true, 'owner')).toEqual({ order_id: ORDER_ID, outcome: 'stale', reason: 'excluded_by_card', needs_person: true })
+    expect(w.log).not.toContain('meta.promote')
+    expect(grant()).toMatchObject({ status: 'stale', reason: 'excluded_by_card' })
+    expect(await arm(false, TODAY, 'owner')).toMatchObject({ outcome: 'skipped', reason: 'excluded_by_card' })
+    expect(grant()?.status).toBe('stale')
+  })
+
+  it.each([[true], ['guest changed their mind'], [['guest']], [{}]])('🔴 标记写得不规范（%j）→ 一样拦，授权那一步也不再授权', async (mark) => {
+    await arm()
+    w.excluded = true
+    w.mark = mark
+    expect(await run(true)).toMatchObject({ outcome: 'stale', reason: 'excluded_by_card', needs_person: true })
+    expect(w.log).not.toContain('meta.promote')
+    expect(await arm()).toMatchObject({ outcome: 'skipped', reason: 'excluded_by_card' })
+  })
+
+  it.each([[null], [false]])('标记是 %j（等于没标）→ 照常公开', async (mark) => {
+    w.excluded = true
+    w.mark = mark
+    expect(await arm()).toMatchObject({ outcome: 'armed' })
+    expect(await run(true)).toMatchObject({ outcome: 'published' })
+  })
+
+  it('同时有别的检查没过 → 原因仍写「排除」，不让人以为改好就能再授权', async () => {
+    await arm()
+    w.excluded = true
+    w.meta.description = 'another text'
+    expect(await run(true)).toMatchObject({ outcome: 'stale', reason: 'excluded_by_card', needs_person: true })
+    expect(grant()).toMatchObject({ status: 'stale', reason: 'excluded_by_card' })
+  })
+
+  it('没脸的片、没关人脸检查的客户，一样拦', async () => {
+    await arm()
+    w.excluded = true
+    expect(await run(true)).toMatchObject({ outcome: 'stale', reason: 'excluded_by_card', needs_person: true })
+    expect(w.log).not.toContain('meta.promote')
+  })
+
+  it('演练只报会拦，不改授权', async () => {
+    await arm()
+    w.excluded = true
+    const r = await runScheduledPromote(deps, { orderId: ORDER_ID, executedBy: 't', isApprover: () => true, dryRun: true })
+    expect(r).toMatchObject({ outcome: 'stale', reason: 'excluded_by_card' })
+    expect(grant()?.status).toBe('armed')
+  })
+
+  it('已经在脸书公开了 → 只补记录，但告诉人这条有排除标记', async () => {
+    await arm()
+    w.excluded = true
+    w.meta.published = true
+    expect(await run(true)).toMatchObject({ outcome: 'synced', reason: 'excluded_by_card', needs_person: true })
+    expect(w.log).not.toContain('meta.promote')
+  })
+
+  it('核对的那几秒里有人亲手批了、又有别的检查没过 → 人的授权也不会被写成「排除」', async () => {
+    await arm()
+    const fingerprint = grant()?.fingerprint
+    w.excluded = true
+    w.meta.description = 'another text'
+    w.onRead = () => {
+      w.onRead = null
+      putGrant({ authorized_by: ADMIN, fingerprint })
+      w.row.payload['promote_rev'] = 'person-rev'
+    }
+    await run(true)
+    expect(w.log).not.toContain('meta.promote')
+    expect(grant()).toMatchObject({ status: 'armed', authorized_by: ADMIN })
+    expect(grant()?.reason).not.toBe('excluded_by_card')
+  })
+
+  it('核对的那几秒里有人亲手批了 → 这一轮不发，但不作废人的授权；下一轮按人的决定发', async () => {
+    await arm()
+    const fingerprint = grant()?.fingerprint
+    w.excluded = true
+    w.onRead = () => {
+      w.onRead = null
+      putGrant({ authorized_by: ADMIN, fingerprint })
+      w.row.payload['promote_rev'] = 'person-rev'
+    }
+    expect((await run(true)).outcome).toBe('stale')
+    expect(w.log).not.toContain('meta.promote')
+    expect(grant()).toMatchObject({ status: 'armed', authorized_by: ADMIN })
+    expect((await run(true)).outcome).toBe('published')
+  })
+
+  it('人亲手批的、带标记、又有别的检查没过 → 写真实原因，不写「排除」', async () => {
+    await arm()
+    putGrant({ fingerprint: grant()?.fingerprint })
+    w.excluded = true
+    w.meta.description = 'another text'
+    const r = await run(true)
+    expect(r).toMatchObject({ needs_person: true })
+    expect(r.reason).not.toBe('excluded_by_card')
+    expect(w.log).not.toContain('meta.promote')
+  })
+
+  it('人亲手批的 → 照旧按人的决定公开', async () => {
+    await arm()
+    putGrant({ fingerprint: grant()?.fingerprint })
+    w.excluded = true
+    expect(await run(false)).toMatchObject({ outcome: 'published' })
+  })
+})
+
 describe('首评做不出追踪链接：照发，记一笔，不拦', () => {
   it('结尾卡没网址 → 照样授权、到点公开；不发首评；回执标「要人看」并告警', async () => {
     w.endcard = { cta: 'Book now' }
@@ -357,7 +620,8 @@ describe('演练（当场试跑）：每小时那一轮整条链路，假网络�
   type Handler = (args: { event: unknown; step: unknown }) => Promise<unknown>
   const step = { run: async (_id: string, fn: () => Promise<unknown>) => fn() }
 
-  function tick(config: Record<string, unknown>, env: Record<string, string | undefined>): Promise<unknown> {
+  /** faceConfigs: what the client settings say at each successive read of the face switch (default: `config` every time). */
+  function tick(config: Record<string, unknown>, env: Record<string, string | undefined>, faceConfigs: unknown[] = []): Promise<unknown> {
     const fn = createReelScheduledFunction({
       env: () => env,
       now: () => new Date(T0),
@@ -365,9 +629,11 @@ describe('演练（当场试跑）：每小时那一轮整条链路，假网络�
       loadDueOrderIds: async (_c, day) => (grant()?.status === 'armed' && grant()?.publish_on === day ? [ORDER_ID] : []),
       listArmCandidates: async () => [ORDER_ID],
       standingNow: async () => standingReelAllowed({ ...config }, env.REEL_AUTO_AUTHORIZE_OFF),
-      armOne: (id, o) => armStandingReel(deps, { orderId: id, today: o.today, dryRun: o.dryRun }),
+      faceWaiverNow: async () => readFaceCheckWaiver(faceConfigs.length > 1 ? faceConfigs.shift() : faceConfigs[0] ?? config),
+      armOne: (id, o) => armStandingReel(deps, { orderId: id, ...o }),
       runOne: (id, o) => runScheduledPromote(deps, {
         orderId: id, executedBy: o.executedBy, dryRun: o.dryRun, asOf: o.asOf, isApprover: grantApprover((e) => e === ADMIN, o.standing),
+        faceWaiver: o.faceWaiver,
       }),
       startRun: async () => 'drill-run',
       finishRun: async () => undefined,
@@ -384,6 +650,42 @@ describe('演练（当场试跑）：每小时那一轮整条链路，假网络�
     expect(out.failures).toEqual([])
     expect(w.log).toEqual(expect.arrayContaining(['meta.promote', 'comment']))
     expect(grant()).toMatchObject({ status: 'consumed', authorized_by: REEL_STANDING_AUTHORIZER })
+  })
+
+  describe('正脸检查开关，整条链路', () => {
+    type Out = {
+      standing: { face_check: unknown; results: Record<string, unknown>[] }[]
+      clients: { results: Record<string, unknown>[] }[]
+      failures: string[]
+    }
+    const FACE_OFF = { reel_auto_authorize: { enabled: true, basis: 'drill', face_check: { enforce: false, basis: 'owner 2026-12-13' } } }
+    const WAIVER = { faces_seen: 1, consent_record: 'none', basis: 'owner 2026-12-13' }
+
+    it('关着：有脸没同意记录的片授权并公开，回执写着程序读到的开关和放行依据', async () => {
+      w.faces = [1]
+      const out = await tick(FACE_OFF, ON) as Out
+      expect(out.standing[0].face_check).toEqual({ enforced: false, basis: 'owner 2026-12-13' })
+      expect(out.standing[0].results[0]).toMatchObject({ outcome: 'armed', face_waiver: WAIVER })
+      expect(out.clients[0].results[0]).toMatchObject({ outcome: 'published', face_waiver: WAIVER })
+      expect(out.failures).toEqual([])
+    })
+
+    it('没写这个开关：同一条片照拦，回执写着照拦', async () => {
+      w.faces = [1]
+      const out = await tick(STANDING, ON) as Out
+      expect(out.standing[0].face_check).toEqual({ enforced: true, basis: null })
+      expect(out.standing[0].results[0]).toMatchObject({ outcome: 'blocked', reason: 'face_hold:faces_need_consent' })
+      expect(grant()).toBeNull()
+      expect(w.log).not.toContain('meta.promote')
+    })
+
+    it('🔴 同一轮里刚授权、公开前开关被重新打开 → 不公开', async () => {
+      w.faces = [1]
+      const out = await tick(FACE_OFF, ON, [FACE_OFF, STANDING]) as Out
+      expect(out.standing[0].results[0]).toMatchObject({ outcome: 'armed' })
+      expect(out.clients[0].results[0]).toMatchObject({ outcome: 'stale', reason: 'face_hold:faces_need_consent' })
+      expect(w.log).not.toContain('meta.promote')
+    })
   })
 
   it('没开常设授权 / 总闸关着 → 一样都不动', async () => {

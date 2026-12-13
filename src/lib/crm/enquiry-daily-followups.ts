@@ -2,7 +2,11 @@
  * "Follow up today" — a section of the daily enquiry email (PM 2026-12-11: staff did not follow up guests after one
  * unanswered call or after emailing a quote; "也在每天早上给 CTS 发送的邮件内做好提示"). Read-only.
  *
- * Three short lists, all judged by the same rules as the CRM worklist (segments `followUp`), never by a second set:
+ * Four short lists, all judged by the same rules as the CRM worklist (`segmentContact`), never by a second set:
+ *   · firstCall    — came in through a Facebook lead form in the last 48 hours and nobody has reached out yet
+ *                    (PM 2026-12-13: the email only listed yesterday's enquiries, so a guest missed for one day fell
+ *                    off it). The worklist decides "nobody has reached out" (`new_untouched`, or a returning guest's
+ *                    new form); this file only adds the 48-hour window and the form channel.
  *   · secondCall   — rang once or more through the phone system, never reached, nobody else has reached them since
  *   · emailNoReply — our last personal email (a quote, an itinerary, an answer) got no reply for 3+ days
  *   · aiChanges    — guests handed to the AI follow-up, or back to staff, yesterday (contact_automation_events)
@@ -33,7 +37,17 @@ export interface AiChangeRow {
   atMs: number
 }
 
+export interface FirstCallRow {
+  contactId: string
+  name: string
+  /** When the latest Facebook form came in. */
+  sinceMs: number
+  /** Enquired before and has now filled in a new form (the worklist's "returning" guest). */
+  returning: boolean
+}
+
 export interface FollowupsToday {
+  firstCall: FirstCallRow[]
   secondCall: FollowupRow[]
   emailNoReply: FollowupRow[]
   aiChanges: AiChangeRow[]
@@ -44,6 +58,10 @@ export const FOLLOWUP_LOOKBACK_DAYS = 30
 /** The email only lists emails from the last two weeks (3rd to 14th day); older ones stay on the CRM list. A first
  *  dry run on CTS data listed 203 guests, some emailed 200 days ago: a list that long is not read. */
 export const EMAIL_NO_REPLY_EMAIL_DAYS = 14
+/** A new ad enquiry stays in the email's "not phoned yet" list this long (PM 2026-12-13: 48 hours). */
+export const FIRST_CALL_HOURS = 48
+/** The channel an ad enquiry arrives on. */
+const AD_FORM_CHANNEL = 'meta_lead_form'
 const DAY_MS = 86_400_000
 const IN_CHUNK = 100
 
@@ -59,15 +77,21 @@ export function followupsToday(
   touches: readonly TouchpointRowLike[],
   stageMeta: Map<string, StageMetaLike>,
   now: Date,
-): Pick<FollowupsToday, 'secondCall' | 'emailNoReply'> {
+): Pick<FollowupsToday, 'firstCall' | 'secondCall' | 'emailNoReply'> {
   const byContact = new Map<string, TouchpointRowLike[]>()
   for (const t of touches) byContact.set(t.contact_id, [...(byContact.get(t.contact_id) ?? []), t])
+  const firstCall: FirstCallRow[] = []
   const secondCall: FollowupRow[] = []
   const emailNoReply: FollowupRow[] = []
   for (const c of contacts) {
     if (c.ai_takeover_since) continue
     const own = byContact.get(c.id) ?? []
     const seg = segmentContact(buildContactModel(c, own, stageMeta), now)
+    const formMs = lastMs(own, (t) => t.channel === AD_FORM_CHANNEL && t.direction === 'inbound')
+    const untouched = seg.followUp === undefined && (seg.segment === 'new_untouched' || (seg.segment === 'replied' && Boolean(seg.returning)))
+    if (untouched && formMs > 0 && formMs <= now.getTime() && now.getTime() - formMs <= FIRST_CALL_HOURS * 3_600_000) {
+      firstCall.push({ contactId: c.id, name: digestName(c.display_name), sinceMs: formMs, returning: seg.segment === 'replied' })
+    }
     if (seg.followUp === 'second_call') {
       const calls = own.filter((t) => t.channel === 'phone' && t.direction === 'outbound')
       const n = Number(/打过 (\d+) 通/.exec(seg.reason)?.[1] ?? calls.length)
@@ -84,7 +108,8 @@ export function followupsToday(
     }
   }
   const byOldest = (a: FollowupRow, b: FollowupRow) => a.sinceMs - b.sinceMs || a.name.localeCompare(b.name)
-  return { secondCall: secondCall.sort(byOldest), emailNoReply: emailNoReply.sort(byOldest) }
+  firstCall.sort((a, b) => a.sinceMs - b.sinceMs || a.name.localeCompare(b.name))
+  return { firstCall, secondCall: secondCall.sort(byOldest), emailNoReply: emailNoReply.sort(byOldest) }
 }
 
 type RawTouch = Omit<TouchpointRowLike, 'direction'> & { direction: string | null }
