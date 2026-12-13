@@ -22,7 +22,7 @@ import {
   type EnquiryEntry,
 } from './enquiry-daily-digest'
 import type { CallbackToday } from './enquiry-daily-callbacks'
-import type { FollowupRow, FollowupsToday } from './enquiry-daily-followups'
+import { FIRST_CALL_HOURS, type FirstCallRow, type FollowupRow, type FollowupsToday } from './enquiry-daily-followups'
 
 /** 「Tue 24 Nov」—— 按客户所在地的日历日显示。 */
 export function dayLabel(dayStartMs: number, timeZone: string): string {
@@ -96,6 +96,8 @@ function renderCallbacks(callbacks: readonly CallbackToday[] | null, clientId: s
 
 /** Longest list shown per group; the rest is counted, never silently dropped. */
 const FOLLOWUP_SHOWN = 15
+/** The first-call list is the one staff must not lose anybody from, so it shows more before counting the rest. */
+const FIRST_CALL_SHOWN = 30
 
 function daysAgo(ms: number, nowMs: number): string {
   const d = Math.max(0, Math.floor((nowMs - ms) / 86_400_000))
@@ -109,15 +111,31 @@ function followupList(rows: readonly FollowupRow[], clientId: string, nowMs: num
   return shown + more
 }
 
+function hoursAgo(ms: number, nowMs: number): string {
+  const h = Math.max(0, Math.floor((nowMs - ms) / 3_600_000))
+  return h < 1 ? 'in the last hour' : h === 1 ? '1 hour ago' : `${h} hours ago`
+}
+
+function firstCallList(rows: readonly FirstCallRow[], clientId: string, nowMs: number): string {
+  const shown = rows.slice(0, FIRST_CALL_SHOWN).map((r) => `
+    <div style="padding:5px 0;border-top:1px solid #e2e8f0;font-size:14px"><b>${esc(r.name)}</b> · came in ${esc(hoursAgo(r.sinceMs, nowMs))}${r.returning ? ' · enquired before, new form' : ''} · <a href="${esc(contactUrl(clientId, r.contactId))}" style="color:#2563eb">open in CRM</a></div>`).join('')
+  const more = rows.length > FIRST_CALL_SHOWN ? `<p style="font-size:13px;color:#64748b;margin:4px 0 0">…and ${rows.length - FIRST_CALL_SHOWN} more on today's list in the CRM.</p>` : ''
+  return shown + more
+}
+
 /** `null` = could not be read: say so, never an empty box that reads as "nothing to do". */
 function renderFollowups(f: FollowupsToday | null, clientId: string, nowMs: number): string {
   const box = (inner: string) => `<div style="background:#f0f9ff;border:1px solid #bae6fd;border-radius:8px;padding:12px 14px;margin:0 0 18px">${inner}</div>`
   const title = '<p style="font-size:15px;font-weight:600;margin:0 0 4px">Follow up today</p>'
   if (f === null) return box(`${title}<p style="font-size:14px;margin:0">This list could not be loaded this morning. Please check today's list in the CRM.</p>`)
-  if (f.secondCall.length === 0 && f.emailNoReply.length === 0 && f.aiChanges.length === 0) {
-    return box(`${title}<p style="font-size:14px;margin:0">Nobody is waiting for a second call or a reply to our email.</p>`)
+  if (f.firstCall.length === 0 && f.secondCall.length === 0 && f.emailNoReply.length === 0 && f.aiChanges.length === 0) {
+    return box(`${title}<p style="font-size:14px;margin:0">Nobody is waiting for a first call, a second call or a reply to our email.</p>`)
   }
   const parts: string[] = []
+  if (f.firstCall.length > 0) {
+    parts.push(`<p style="font-size:14px;font-weight:600;margin:10px 0 2px">New Facebook enquiries, first call still to make — ${f.firstCall.length}</p><p style="font-size:12px;color:#64748b;margin:0 0 2px">Came in during the last ${FIRST_CALL_HOURS} hours and nobody has reached out yet. Longest wait first.</p>`
+      + firstCallList(f.firstCall, clientId, nowMs))
+  }
   if (f.secondCall.length > 0) {
     parts.push(`<p style="font-size:14px;font-weight:600;margin:10px 0 2px">Second call due — ${f.secondCall.length}</p><p style="font-size:12px;color:#64748b;margin:0 0 2px">Rang, no answer. Try again at a different time of day.</p>`
       + followupList(f.secondCall, clientId, nowMs, (r) => `${plural(r.calls, 'unanswered call', 'unanswered calls')}, last tried`))
