@@ -1,7 +1,9 @@
 /**
  * 社媒总管 · 每天早上给 PM 的那一条消息要用到的事实（纯数据）。
  *
- * 一个客户一份：几条片等审、下一张周卡点没点、周卡上每条片的 YouTube 进度，再加上社媒线自测那一行。
+ * 一个客户一份：几条片等审（谁审）、下一张周卡点没点、周卡上每条片的 YouTube 进度、图文放不了行的，
+ * 再加上社媒线自测已经判出来的：哪个平台要动手、断在哪一站。
+ * 哪件进给 PM 的消息、哪件归 AI 办，由 message.ts 分。
  * 全部按 ME 自己库里的记录读，读不到写 'unread'，绝不当成 0 条或「没事」。
  * 客户名从库里读，代码里不写任何客户的事实。
  */
@@ -95,24 +97,48 @@ export type StewardImagePosts =
       href: string
     }
 
+/** 一个平台要谁动手（social-line-selftest/platforms.ts 的 platformAsk）；没事的平台不在这里。 */
+export interface StewardPlatformAsk {
+  label: string
+  /** 四平台体检给这个平台的短词 */
+  word: string
+  /** pm_reconnect = 只有能管账号的人登录才接得回来；agent_check = AI 去核 */
+  ask: 'pm_reconnect' | 'agent_check'
+}
+
+/** 不用 PM 管、归 AI 窗口办的一件事。只进运行记录，不进给 PM 的消息。 */
+export interface StewardAgentItem {
+  client_id: string
+  client_name: string
+  kind: 'film_review' | 'image_post' | 'platform_check' | 'station_broken' | 'youtube' | 'unread'
+  what: string
+  how: string
+  href: string | null
+  /** 最早受影响的那一天（新西兰日期）；没有日子为 null */
+  due: string | null
+}
+
 export interface StewardClientFacts {
   client_id: string
   client_name: string
-  review: { pending: number; capped: boolean; href: string } | 'unread'
+  /** 谁审：客户开着 AI 审片（factory_config.ai_review）= agent；没开 = 人审 */
+  review: { pending: number; capped: boolean; href: string; by: 'agent' | 'pm' } | 'unread'
   week_card: StewardWeekCard | 'unread'
   youtube: StewardYouTube | 'unread'
   /** 图文常设授权；没有这一项 = 没开 */
   image_posts?: StewardImagePosts | 'unread'
-  /** 社媒线自测那一行（不带「社媒自测：」） */
-  selftest_line: string
+  /** 要有人动手的平台（授权断了、要核的）；没有为空 */
+  platform_asks: StewardPlatformAsk[]
+  /** 自测真断的那一站，例如「第 4 站「发布」」；没断（含还没到时候）为 null */
+  broken_station: string | null
 }
 
 /** 总管从社媒自测那里接过来的东西（自测已经读过、判过的，不再读第二遍）。 */
 export interface StewardInput {
   client_id: string
   client_name: string
-  /** 社媒自测那一行（不带「社媒自测：」） */
-  selftest_line: string
+  platform_asks: StewardPlatformAsk[]
+  broken_station: string | null
   /** 社媒自测四平台体检里 YouTube 是不是「通」 */
   youtube_connected: boolean
 }

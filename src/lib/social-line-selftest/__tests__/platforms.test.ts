@@ -3,7 +3,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { META_PAGE_SCOPES } from '@/lib/meta-oauth/client'
-import { RENEWS_ITSELF, checkPlatforms, platformWord, platformsText } from '../platforms'
+import { PROVEN_USE_HOURS, RENEWS_ITSELF, checkPlatforms, platformAsk, platformWord, platformsText } from '../platforms'
 import { CHANNEL_ID, NOW, conn, facts, iso, publicOrder } from './fixtures'
 
 const YT_SCOPES = [
@@ -41,9 +41,51 @@ describe('四平台体检', () => {
     expect(platformsText(checks)).toBe('Facebook 授权快到期、Instagram 没连、YouTube 通、TikTok 没接')
   })
 
-  it('主页授权还早 → 通；已过期 → 授权已过期', () => {
+  it('主页授权还早 → 通', () => {
     expect(byPlatform(checkPlatforms(facts(), NOW)).facebook.word).toBe('通')
-    expect(byPlatform(checkPlatforms(facts({ connections: [conn({ token_expiry: iso(2) })] }), NOW)).facebook.word).toBe('授权已过期')
+  })
+
+  // 2026-12-14（PM：「这个问题持续没有修复好」）：记录上 12-07 到期，之后天天发得出去，提醒却天天报「已过期」。
+  describe('🔴 Facebook 过了记录上的到期日：看到期之后有没有真用成过，不看日期', () => {
+    const expired = (over: Parameters<typeof facts>[0] = {}, row: Parameters<typeof conn>[0] = {}) =>
+      byPlatform(checkPlatforms(facts({ connections: [conn({ token_expiry: iso(7), ...row })], ...over }), NOW)).facebook
+    const story = (at: string | null) => ({ stories: { sent_in_window: 1, last_sent_at: at } })
+
+    it('到期之后 Story 发成过、Reel 转公开过 → 通，回执留下凭据', () => {
+      expect(expired(story(iso(0, 11)))).toMatchObject({ word: '通', connection: { used_after_expiry_at: iso(0, 11), days_left: -7 } })
+      expect(expired({ public_orders: [publicOrder('p', 1)] }).word).toBe('通')
+    })
+
+    it('没发过、最后一次在到期之前、或太久以前 → 未知，不说通也不说断', () => {
+      expect(expired().word).toBe('未知')
+      expect(expired(story(iso(8)))).toMatchObject({ word: '未知', connection: { used_after_expiry_at: null } })
+      // 刚到期一天、两天前发的：还在 72 小时内，但那是到期之前，证明不了什么
+      expect(expired(story(iso(2)), { token_expiry: iso(1) }).word).toBe('未知')
+      expect(expired(story(iso(-1))).word).toBe('未知')
+      expect(expired(story(iso(0, PROVEN_USE_HOURS))).word).toBe('通')
+      expect(expired(story(iso(0, PROVEN_USE_HOURS + 1))).word).toBe('未知')
+    })
+
+    it('图文不算凭据（可以提前交给 Facebook 定时）；人在后台手动转的公开也不算', () => {
+      expect(expired({ daily_plan_posts: { last_published_at: iso(1) } }).word).toBe('未知')
+      expect(expired({ public_orders: [publicOrder('m', 1, { published: { platform: 'facebook', video_state: 'PUBLISHED', ref: 'm', published_at: iso(1), estimated: true } })] }).word).toBe('未知')
+    })
+
+    it('真断了（同步任务标成 error）或缺权限 → 发成过也照报「要处理」', () => {
+      expect(expired(story(iso(0, 1)), { status: 'error' }).word).toBe('要处理')
+      expect(expired(story(iso(0, 1)), { scopes: ['pages_show_list'] }).word).toBe('要处理')
+    })
+  })
+
+  it('🔴 谁动手：真断了找 PM；要核的归 AI；出口没接的平台、没配目标的平台不提', () => {
+    const ask = (over: Parameters<typeof facts>[0]) => Object.fromEntries(checkPlatforms(facts(over), NOW).map(c => [c.platform, platformAsk(c)]))
+    const youtube = conn({ id: 'yt', provider: 'google_youtube', account_id: CHANNEL_ID, scopes: YT_SCOPES, token_expiry: iso(40) })
+    expect(ask({ connections: [conn(), youtube] })).toEqual({ facebook: null, instagram: null, youtube: null, tiktok: null })
+    expect(ask({ connections: [conn({ status: 'error' }), { ...youtube, status: 'error' }] })).toMatchObject({ facebook: 'pm_reconnect', youtube: 'pm_reconnect' })
+    expect(ask({ connections: [conn({ token_expiry: iso(7) })] })).toMatchObject({ facebook: 'agent_check', youtube: 'agent_check' })
+    expect(ask({ connections: [conn({ token_expiry: iso(-2) }), youtube] }).facebook).toBe('agent_check')
+    expect(ask({ connections: [conn()], social_facts: { ...facts().social_facts, youtubeChannelId: null } }).youtube).toBeNull()
+    expect(ask({ connections: [conn(), youtube, conn({ id: 'tt', provider: 'tiktok', account_id: 'tt', status: 'error' })] }).tiktok).toBeNull()
   })
 
   it('没有发布目标 → 没连；缺发帖权限 → 要处理；授权被断开 → 没连', () => {

@@ -1,9 +1,9 @@
 /**
  * 社媒总管 · 从 ME 自己的库里读一个客户今天早上要说的事实（只读，点名列，不读任何授权内容）。
  *
- * 每一块单独读、单独兜底：哪块读不到就记 'unread'，消息里如实说「读不到」，不当成 0 条或「没事」，
- * 也不连累别的块和社媒自测那一行。
- *   - 几条片等审：content_work_orders 里状态是 in_review 的条数（跟审核页同一个口径）
+ * 每一块单独读、单独兜底：哪块读不到就记 'unread'，消息里如实说「没读到」，不当成 0 条或「没事」，
+ * 也不连累别的块。
+ *   - 几条片等审：content_work_orders 里状态是 in_review 的条数（跟审核页同一个口径）；谁审看客户开没开 AI 审片
  *   - 下一张周卡：复用今日待办的读法（loadHandledWeekPacks），点过同意 / 选了先不发 / 还开着
  *   - 周卡上的片：复用周卡自己的片单（loadTargetWeekReels），再读这些片的 YouTube 回执
  *   - 昨天到点的片：过去 24 小时「到点自动公开」那类 YouTube 回执，YouTube 跟没跟、为什么
@@ -11,6 +11,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { aiReviewEnabled } from '@/lib/factory/ai-review-switch'
 import { loadHandledWeekPacks } from '@/lib/pm-todo/week-pack-items'
 import { addCalendarDays, cadenceFromConfig, isoDate, nzDateKey, targetWeek } from '@/lib/social/week-pack/cadence'
 import { weekPackSubject } from '@/lib/social/week-pack/facts'
@@ -35,6 +36,7 @@ export const IMAGE_RUN_WINDOW_MS = 2 * 60 * 60 * 1000
 
 interface ClientConfig {
   channelBound: boolean
+  aiReview: boolean
   config: unknown
 }
 
@@ -45,14 +47,14 @@ function rec(v: unknown): Record<string, unknown> | null {
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 200)
 
 async function readClientConfig(db: SupabaseClient, clientId: string): Promise<ClientConfig> {
-  const { data, error } = await db.from('clients').select('youtube_channel_id, publishing_calendar_config').eq('id', clientId).maybeSingle()
+  const { data, error } = await db.from('clients').select('youtube_channel_id, publishing_calendar_config, factory_config').eq('id', clientId).maybeSingle()
   if (error) throw new Error(`client_read_failed: ${error.message}`)
   const row = rec(data)
   const channel = typeof row?.['youtube_channel_id'] === 'string' ? row['youtube_channel_id'].trim() : ''
-  return { channelBound: channel !== '', config: row?.['publishing_calendar_config'] ?? null }
+  return { channelBound: channel !== '', aiReview: aiReviewEnabled(row?.['factory_config']), config: row?.['publishing_calendar_config'] ?? null }
 }
 
-async function readReview(db: SupabaseClient, clientId: string): Promise<StewardClientFacts['review']> {
+async function readReview(db: SupabaseClient, clientId: string, aiReview: boolean): Promise<StewardClientFacts['review']> {
   const { data, error } = await db
     .from('content_work_orders')
     .select('id')
@@ -61,7 +63,7 @@ async function readReview(db: SupabaseClient, clientId: string): Promise<Steward
     .limit(REVIEW_COUNT_CAP + 1)
   if (error) throw new Error(`review_read_failed: ${error.message}`)
   const n = Array.isArray(data) ? data.length : 0
-  return { pending: Math.min(n, REVIEW_COUNT_CAP), capped: n > REVIEW_COUNT_CAP, href: reviewHref(clientId) }
+  return { pending: Math.min(n, REVIEW_COUNT_CAP), capped: n > REVIEW_COUNT_CAP, href: reviewHref(clientId), by: aiReview ? 'agent' : 'pm' }
 }
 
 /** 下一张周卡：该哪天点，点没点。 */
@@ -205,7 +207,8 @@ async function orUnread<T>(label: string, read: () => Promise<T | 'unread'>): Pr
 export async function loadStewardFacts(db: SupabaseClient, input: StewardInput, now: Date, env: WeekPackEnv): Promise<StewardClientFacts> {
   const config = await orUnread('client', () => readClientConfig(db, input.client_id))
   const [review, weekCard, youtube, imagePosts] = await Promise.all([
-    orUnread('review', () => readReview(db, input.client_id)),
+    // 客户设置读不到就不知道该谁审，整块记「读不到」，不猜。
+    config === 'unread' ? Promise.resolve('unread' as const) : orUnread('review', () => readReview(db, input.client_id, config.aiReview)),
     config === 'unread' ? Promise.resolve('unread' as const) : orUnread('week_card', () => readWeekCard(db, input.client_id, config.config, now, env)),
     config === 'unread' ? Promise.resolve('unread' as const) : orUnread('youtube', () => readYouTube(db, input, config.channelBound, now, env)),
     config === 'unread' ? Promise.resolve('unread' as const) : orUnread('image_posts', () => readImagePosts(db, input.client_id, config.config, now)),
@@ -217,6 +220,7 @@ export async function loadStewardFacts(db: SupabaseClient, input: StewardInput, 
     week_card: weekCard,
     youtube,
     image_posts: imagePosts,
-    selftest_line: input.selftest_line,
+    platform_asks: input.platform_asks,
+    broken_station: input.broken_station,
   }
 }
