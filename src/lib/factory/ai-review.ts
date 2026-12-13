@@ -16,6 +16,7 @@ import {
   validateContentChecklist,
   type ContentCheckItemResult,
 } from '@/lib/social/content-review'
+import { aiReviewEnabled } from './ai-review-switch'
 import { ASSET_ONLY_NOT_PUBLISHABLE, isAssetOnly } from './deliverable'
 import { approveBudgetWithinCap } from './review-actions'
 
@@ -97,7 +98,7 @@ async function musicItem(brief: unknown): Promise<{ ok: true; item: Record<strin
 async function clientAllowsAiReview(supabase: SupabaseClient, clientId: string): Promise<boolean> {
   const { data, error } = await supabase.from('clients').select('factory_config').eq('id', clientId).maybeSingle()
   if (error) return false
-  return rec(rec(data?.factory_config).ai_review).enabled === true
+  return aiReviewEnabled(data?.factory_config)
 }
 
 async function foreignSource(supabase: SupabaseClient, clientId: string, items: ContentCheckItemResult[]): Promise<string | null> {
