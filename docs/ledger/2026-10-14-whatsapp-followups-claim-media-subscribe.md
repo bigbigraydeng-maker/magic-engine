@@ -1,11 +1,13 @@
 ---
 id: 2026-10-14-whatsapp-followups-claim-media-subscribe
 title: WhatsApp 下一步（暂停中）：历史「认领」流程、媒体补发入库、并存接入后的真实验证与订阅顺序
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-10-14
 source: session:12233466
 verify_how: 恢复开发时先读本卡；前提是历史收件箱那个 PR 已合并、建表脚本已由 PM 同意并在低峰应用
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 PM 10-14 令暂停新功能，本卡只记「没做的」，不排期；每步先过 A 级两审。
 1) 历史认领：收件箱待认领行变成客人/会话/触点（号码解析、时间合并、去重）；2) 媒体补发入库：目前只确认不存，媒体编号约 14 天过期，先用真实推送核对形状。

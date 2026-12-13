@@ -1,7 +1,7 @@
 ---
 id: 2026-11-09-plan-daily-total-cap
 title: 客户每天广告总上限改认已批准计划上的那个数
-status: done
+status: expired
 owner: agent
 decided_on: 2026-11-09
 source: pr:3673
@@ -9,6 +9,8 @@ verify_by: 2026-11-16
 verify_how: 相关测试里，上调读到的每天总上限来自已批准计划；计划没填、或只填了旧的客户总闸时上调停下。下调仍放行。各账户上限加总不当成这个数。
 done_on: 2026-11-09
 done_ref: commit:ec7e4b17fc18693870e90879f62a51e73e8b5e5c
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 
 每天总上限写在推广计划正文里，批准之后上调卡和内核花销检查都只读这一处。

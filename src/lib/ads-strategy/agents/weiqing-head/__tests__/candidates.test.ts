@@ -74,9 +74,10 @@ describe('候选清单', () => {
     const byCode = new Map(out.map(c => [c.code, c]))
     expect(out.map(c => c.code)).toEqual(['D3', 'followup_backlog', 'O1', 'O3'])
     expect(byCode.get('followup_backlog')).toMatchObject({
-      seen: '广告线索超过 24 小时没人跟进：4 条，另有更早的 2 条；24 小时内跟进率 50%',
-      suggestion: '组 a 4 条。打开客人名单逐条联系。',
+      seen: '近 7 天的广告线索里，超过 24 小时还没有员工联系的 4 人：AI 有没有给他们发过目录信没读到，先全算成需要员工打电话的 4 人；24 小时内跟进率 50%',
+      suggestion: '员工今天在 CRM「今天要联系」里把这 4 个人打一遍',
     })
+    expect(JSON.stringify(byCode.get('followup_backlog'))).not.toContain('组 a')
     expect(byCode.get('O3')?.suggestion).toContain('先补跟进，暂不建议加预算')
     expect(byCode.get('O1')?.suggestion).toContain('先补跟进，暂不建议加预算')
     expect(byCode.get('D3')?.suggestion).not.toContain('先补跟进')
@@ -93,6 +94,21 @@ describe('候选清单', () => {
     }
     const backlog = buildCandidates(input({ followup: { unreadable: false, groups: [], inWindow: 1, outsideWindow: 0, rateWithin24h: 0.9 } }))
     expect(backlog.map(c => c.code)).toEqual(['followup_backlog'])
+  })
+
+  it('线索跟进：AI 已发目录信的不算要打电话的；全被 AI 接了、或只剩老积压 → 不列这一条（闸照旧按跟进率）', () => {
+    const base = { unreadable: false, groups: [{ label: '组 a', count: 5 }], outsideWindow: 323, rateWithin24h: 0.35 }
+    const split = buildCandidates(input({ followup: { ...base, inWindow: 11, aiCatalogue: 5 } })).find(c => c.code === 'followup_backlog')
+    expect(split).toMatchObject({
+      seen: '近 7 天的广告线索里，超过 24 小时还没有员工联系的 11 人：AI 已经发过目录信、在等回信的 5 人；需要员工打电话的 6 人；24 小时内跟进率 35%',
+      suggestion: '员工今天在 CRM「今天要联系」里把这 6 个人打一遍',
+    })
+    expect(split?.seen).not.toContain('323')
+    const allAi = buildCandidates(input({ followup: { ...base, inWindow: 3, aiCatalogue: 3 }, opportunities: [diag('O3', 'd')] }))
+    expect(allAi.map(c => c.code)).toEqual(['O3'])
+    expect(allAi[0].suggestion).toContain('先补跟进，暂不建议加预算')
+    const onlyOld = buildCandidates(input({ followup: { ...base, inWindow: 0, aiCatalogue: 0 } }))
+    expect(onlyOld.map(c => c.code)).toEqual([])
   })
 
   it('单次成本那块不新鲜（stale）→ 不出候选', () => {

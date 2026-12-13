@@ -1,12 +1,14 @@
 ---
 id: 2026-10-28-crm-call-reached-advances-stage-and-fb-form-facts
 title: CRM 两个缺口：打通电话后客人仍显示「新线索」、Facebook 表单的预算和出发时间抽屉里看不到
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-10-28
 source: session:96dc6edf
 verify_by: 2026-10-30
 verify_how: 合并后等每小时那一轮跑完，打开 CTS 客人 Lala Teaomutu 的抽屉：阶段应是「已联系」、时间线里有一条「系统按通话接通判的」；再打开任意一位 Facebook 表单来的客人，往来记录上方应出现「出发时间 · 预算 NZD」一行。若阶段没变，查 brief-cycle 摘要里的 callAdvance（candidates/advanced/failed）
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 问题一：系统只给「还没有阶段」的人填阶段，填表当天会被放进「新线索」；之后员工拨出并接通电话，没有任何一处会据此改阶段，客人一直挂着「新线索」。
 修法：每小时那一轮多一步——阶段是「新线索」、且是 AI 放进去的（人手标的不碰）、且有一通接通的外呼电话，就改成「已联系」并留一条「系统按通话接通判的」记录。只用「接通」这个事实，不读通话内容。

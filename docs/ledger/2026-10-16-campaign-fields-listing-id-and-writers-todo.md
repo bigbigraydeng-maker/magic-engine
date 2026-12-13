@@ -1,12 +1,14 @@
 ---
 id: 2026-10-16-campaign-fields-listing-id-and-writers-todo
 title: 推广活动表两件待查待办：房源关联字段没人读可删（要单独走数据库改动），6 个业务字段没有输入框却有人在填、要查是谁写的
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-16
 source: session:c45254ff
 verify_by: 2026-10-30
 verify_how: 查清 6 个业务字段（优惠、目标人群、卖点、行动号召、渠道目标、活动角度）近 90 天是谁、从哪个入口写进去的，决定补输入框还是承认它们是 AI 写入；房源关联字段（listing_id）是否有人读，确认后另走数据库改动（最高风险级，要 PM 点头）
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 依据：docs/specs/2026-10-16-social-ia-master-plan-v0.1.md 的 D 节。统筹 10-16 定：这两件**只记待办卡，不动**。
 - 推广活动表的房源关联列（`campaign_briefs.listing_id`，不是联系人表那一列）：代码里没有任何地方读写，库里 0 行有值，列带外键，是为楼盘类客户预留的（和 ME 地产版方向有关）；**先搁置、不删**，删列是最高风险级数据库改动。

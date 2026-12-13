@@ -8,6 +8,8 @@ source: session:6b531a12
 verify_how: 下批素材若开投前做了模拟排名，开投 7 天后对真实结果，对得上才重新考虑结论；没做新预测就维持现结论
 done_on: 2026-12-04
 done_ref: doc:docs/ledger/evidence/2026-12-04-simulated-panel-ad-pretest-backtest--2026-12-04.md
+last_checked: 2026-12-11
+check_note: 判不了：台账里没有开投前做过新一轮模拟排名的记录，没有新样本；按判据维持原结论（不买不自建）
 ---
 起因：PM 读 Light Anchor（YC）文章，问能不能投放前先用模拟客人测素材；PM 回「做对照」。
 结果：3 组 AI 模拟客人（每组 40 人）只看文案盲评，三组彼此高度一致，但跟真实每条线索成本的排名相关度约 0（瞎猜水平）；真实最好的一条被三组都排最后。

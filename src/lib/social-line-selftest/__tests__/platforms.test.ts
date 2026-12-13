@@ -2,6 +2,7 @@
  * 四平台体检：每个平台一个短词 + 回执细节（考卷 §6）。全部按库里的记录判。
  */
 import { describe, expect, it } from 'vitest'
+import { META_PAGE_SCOPES } from '@/lib/meta-oauth/client'
 import { RENEWS_ITSELF, checkPlatforms, platformWord, platformsText } from '../platforms'
 import { CHANNEL_ID, NOW, conn, facts, iso, publicOrder } from './fixtures'
 
@@ -49,6 +50,15 @@ describe('四平台体检', () => {
     expect(byPlatform(checkPlatforms(facts({ social_facts: { ...facts().social_facts, facebookPublishPageId: null } }), NOW)).facebook.word).toBe('没连')
     expect(byPlatform(checkPlatforms(facts({ connections: [conn({ scopes: ['pages_show_list'] })] }), NOW)).facebook.word).toBe('要处理')
     expect(byPlatform(checkPlatforms(facts({ connections: [conn({ status: 'revoked' })] }), NOW)).facebook.word).toBe('没连')
+  })
+
+  // 2026-12-11（169）：主页那一行上表单客人 / 私信 / 评论 / 快拍要用的权限，少一项 07:25 就报「要处理」，不只看发帖那一项。
+  it('主页授权少了表单客人或私信权限 → 要处理（不再只看发帖权限）', () => {
+    const withoutLeads = META_PAGE_SCOPES.filter(scope => scope !== 'leads_retrieval')
+    expect(byPlatform(checkPlatforms(facts({ connections: [conn({ scopes: withoutLeads })] }), NOW)).facebook.word).toBe('要处理')
+    const withoutMessaging = META_PAGE_SCOPES.filter(scope => scope !== 'pages_messaging')
+    expect(byPlatform(checkPlatforms(facts({ connections: [conn({ scopes: withoutMessaging })] }), NOW)).facebook.word).toBe('要处理')
+    expect(byPlatform(checkPlatforms(facts({ connections: [conn({ scopes: [...META_PAGE_SCOPES, 'instagram_basic'] })] }), NOW)).facebook.word).toBe('通')
   })
 
   it('Facebook 最近一次真发出去：Reel 公开、Story 发出、每日计划帖子里取最晚的；草稿和手动转公开不算', () => {

@@ -158,4 +158,66 @@ describe('loadStewardFacts', () => {
     fake.failTables.add('youtube_publish_receipts')
     expect((await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)).youtube).toBe('unread')
   })
+
+  describe('图文常设授权那一块', () => {
+    const STANDING = { image_post_auto_authorize: { enabled: true, basis: 'PM said so' }, weekly_pack: { approve_weekday: 5 } }
+    const run = (startedAt: string, finished: boolean, summary: unknown) => ({
+      id: startedAt, job_name: 'daily-plan-auto-publish', started_at: startedAt, finished_at: finished ? startedAt : null, summary,
+    })
+    const withStanding = (logs: unknown[]) => {
+      const data = db()
+      ;(data.clients as Array<Record<string, unknown>>)[0].publishing_calendar_config = STANDING
+      data.cron_run_logs = logs as never
+      return data
+    }
+
+    it('没开常设授权 → 记「没开」，不去读运行记录', async () => {
+      const fake = setup()
+      const f = await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)
+      expect(f.image_posts).toEqual({ state: 'off' })
+      expect(fake.ops.some((o) => o.table === 'cron_run_logs')).toBe(false)
+    })
+
+    it('开着 → 取最近跑完的一轮，只列这个客户要人动手的', async () => {
+      setup(withStanding([
+        run('2026-12-06T18:20:00Z', false, {}),
+        run('2026-12-06T17:20:00Z', true, {
+          records: [{ client_id: A, plan_id: 'p1', date: '2026-12-08', mode: 'live', result: 'blocked', reason: 'POST_TIME_TOO_CLOSE' }],
+          auto_authorize: { records: [
+            { client_id: A, plan_id: 'p2', result: 'skipped', reason: 'PLAN_NOT_REVIEWED', dates: ['2026-12-09'] },
+            { client_id: OTHER, plan_id: 'p9', result: 'skipped', reason: 'PLAN_NOT_REVIEWED', dates: ['2026-12-09'] },
+          ] },
+        }),
+      ]))
+      const f = await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)
+      expect(f.image_posts).toMatchObject({ state: 'on', practice: false, href: `https://app.magicengine.com.au/dashboard/clients/${A}/daily-plan` })
+      const issues = f.image_posts !== 'unread' && f.image_posts?.state === 'on' ? f.image_posts.issues : []
+      expect(issues.map((i) => [i.plan_id, i.dates])).toEqual([['p2', ['2026-12-09']], ['p1', ['2026-12-08']]])
+    })
+
+    it('🔴 昨晚「不确定发没发」的那天也列出来（每小时记录只看今天往后）', async () => {
+      const data = withStanding([run('2026-12-06T17:20:00Z', true, { records: [] })])
+      ;(data as Record<string, unknown>).daily_plan_auto_publish_attempts = [
+        { client_id: A, plan_id: 'p1', date: '2026-12-06', status: 'unknown_outcome' },
+        { client_id: A, plan_id: 'p1', date: '2026-12-05', status: 'unknown_outcome' },
+        { client_id: OTHER, plan_id: 'p9', date: '2026-12-06', status: 'unknown_outcome' },
+      ]
+      setup(data)
+      const f = await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)
+      const issues = f.image_posts !== 'unread' && f.image_posts?.state === 'on' ? f.image_posts.issues : []
+      expect(issues.map((i) => [i.plan_id, i.dates])).toEqual([['p1', ['2026-12-06']]])
+    })
+
+    it('🔴 发布尝试记录读不到 → 读不到，不当成没事', async () => {
+      const fake = setup(withStanding([run('2026-12-06T17:20:00Z', true, { records: [] })]))
+      fake.failTables.add('daily_plan_auto_publish_attempts')
+      expect((await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)).image_posts).toBe('unread')
+    })
+
+    it('🔴 两小时内没有跑完的一轮 → 读不到，不当成没事', async () => {
+      setup(withStanding([run('2026-12-06T10:20:00Z', true, {})]))
+      expect((await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)).image_posts).toBe('unread')
+    })
+  })
 })
+

@@ -211,22 +211,23 @@ describe('rewrite after a fact-check block', () => {
     expect(result.proposals[0].skipReason).toBe('fact_contradiction_detected')
   })
 
-  it('an over-long rewrite is cut once: the judge reviews exactly the text that goes live', async () => {
+  // 2026-12-11: an over-long title used to be cut at 60 characters (mid-word) and published.
+  it('an over-long title is blocked, not cut; the description is still cut once before review', async () => {
     const { runStep4Applied } = await import('../runner')
     mockJudge
       .mockResolvedValueOnce({ consistent: false, reason: 'contradiction score 0.92 ≥ 0.5 threshold' })
       .mockResolvedValueOnce({ consistent: true, reason: 'no contradiction detected (score 0.10)' })
-    const long = { title: `${GOOD.title} ${'and more walks '.repeat(6)}`, desc: `${GOOD.desc} ${'More detail here. '.repeat(12)}` }
+    const long = { title: `${GOOD.title} ${'and more walks '.repeat(6)}`.trim(), desc: `${GOOD.desc} ${'More detail here. '.repeat(12)}` }
     const realCalls: Array<{ newTitle: string; newDesc: string }> = []
     const model = scriptedModel(BAD, long)
 
-    await runStep4Applied(fakeSupabase([]), fakeAdapter(OLD, realCalls), CONFIG, '2026-W50', [{ candidate: candidate(), evidence: EVIDENCE }], model.fn, false)
+    const result = await runStep4Applied(fakeSupabase([]), fakeAdapter(OLD, realCalls), CONFIG, '2026-W50', [{ candidate: candidate(), evidence: EVIDENCE }], model.fn, false)
 
-    expect(realCalls).toHaveLength(1)
-    expect(realCalls[0].newTitle.length).toBeLessThanOrEqual(60)
-    expect(realCalls[0].newDesc.length).toBeLessThanOrEqual(155)
-    expect(realCalls[0].newTitle).not.toBe(long.title)
-    expect(mockJudge.mock.calls[1]).toEqual([OLD.title, OLD.desc, realCalls[0].newTitle, realCalls[0].newDesc])
+    expect(realCalls).toHaveLength(0)
+    expect(result.proposals[0].skipReason).toBe('generated_title_incomplete')
+    expect(result.proposals[0].newTitle).toBe(long.title)
+    expect(result.proposals[0].newDesc.length).toBeLessThanOrEqual(155)
+    expect(mockJudge.mock.calls[1]).toEqual([OLD.title, OLD.desc, long.title, result.proposals[0].newDesc])
   })
 
   it('the generator failing during the rewrite leaves the page blocked and routed to a human', async () => {
@@ -378,7 +379,7 @@ describe('replay: 2026-W50 blocked proposals (fake model, fake judge, real hard 
       desc: "Liziba Station in Chongqing is the world's most photographed railway station. Learn what makes it unique, how to visit, and tips for the best photos.",
     }
     const rewrite = {
-      title: "Liziba Station Chongqing: China's Most Photographed",
+      title: "Liziba: China's Most Photographed Train Station",
       desc: 'Liziba Station is the most photographed railway station in China — and possibly the world. What it is, how to visit and get the best shot.',
     }
     expect(rewrite.desc.length).toBeLessThanOrEqual(155)

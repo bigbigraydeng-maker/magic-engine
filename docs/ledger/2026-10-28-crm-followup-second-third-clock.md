@@ -1,11 +1,13 @@
 ---
 id: 2026-10-28-crm-followup-second-third-clock
 title: 名单里没有「第 2/3 次跟进」的时钟，「交给系统跟」没有系统在跟（约 330 个表单客人谁都不在跟）：另写 followupDue 纯函数出第二堆名单（不动 Segment 枚举），节奏按 clients.industry 选剧本、缺省关
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-28
 source: doc:docs/specs/2026-10-28-crm-followup-ai-upgrade-design-v0.md
 verify_how: 实现 PR 里用线上数据干跑。501 个 7 至 90 天的表单客人每人落一个状态，分布与审核分桶一致（A152、B178、C45、D19、E107，允许上下 10%）；到期的人带第几次和原因；引擎代码里 grep 不到 CTS 的名字、3 个工作日、英文话术（它们只能在旅游剧本或客户配置里）；当场手动触发一次完整链路并贴输出；加快照测试：非旅游客户（地产、物流、美容）的名单在改动前后逐人不变。
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 现有六套提醒全回答「客人在等我们吗」，没有一个回答「我们发完了、他没回，要不要再推一把」；stale_conversation 直接进 cold，没有到期日。
 员工发出的第一封主动邮件有 193 封，随后有第二封的只有 22 封（11%），间隔中位 10 天。

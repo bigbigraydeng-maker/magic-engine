@@ -44,6 +44,7 @@ import {
   type DigestClient,
 } from '@/lib/crm/enquiry-daily-load'
 import { loadCallbacksToday, todayWindow } from '@/lib/crm/enquiry-daily-callbacks'
+import { loadFollowupsToday } from '@/lib/crm/enquiry-daily-followups'
 
 export const ENQUIRY_DIGEST_JOB = 'crm-enquiry-daily-digest'
 export const ENQUIRY_DIGEST_TZ = 'Pacific/Auckland'
@@ -85,6 +86,8 @@ export interface EnquiryClientReceipt {
   readonly orphans: number
   /** 今天约好回电、写进信里的人数。null = 这次没读出来（信里照说）。 */
   readonly callbacks_today?: number | null
+  /** "Follow up today" section: how many guests listed; null = could not be read (the email says so). */
+  readonly followups?: { second_call: number; email_no_reply: number; ai_changes: number } | null
   /** 被排除的 ME 测试线索人数。 */
   readonly test_excluded: number
   readonly sent: boolean
@@ -110,6 +113,8 @@ export interface EnquiryDigestDeps {
   loadRows: typeof loadEnquiryRows
   loadNames: typeof loadContactNames
   loadCallbacks: typeof loadCallbacksToday
+  /** Optional so existing callers / tests keep working; missing = the section is not shown. */
+  loadFollowups?: typeof loadFollowupsToday
   send: typeof sendEnquiryDailyDigest
   env?: EnquiryDigestEnv
 }
@@ -192,6 +197,16 @@ async function runForClient(
       return null
     }
   })
+  // Same rule as the callbacks: a failed read must not sink the whole email — null, and the email says so.
+  const loadFollowups = deps.loadFollowups
+  const followups = loadFollowups === undefined ? undefined : await step.run(`followups-${client.id}`, async () => {
+    try {
+      return await loadFollowups(deps.supabase, client.id, now, yesterdayWindow(now, ENQUIRY_DIGEST_TZ))
+    } catch (err) {
+      console.error(`[${ENQUIRY_DIGEST_JOB}] 读今天要跟的人失败`, client.id, errText(err, '未知错误'))
+      return null
+    }
+  })
   return step.run(`send-${client.id}`, async () => {
     const r = await deps.send({
       clientId: client.id,
@@ -201,6 +216,7 @@ async function runForClient(
       digest: scan.digest,
       today: dayLabel(today.startMs, ENQUIRY_DIGEST_TZ),
       callbacks,
+      ...(followups === undefined ? {} : { followups, nowMs: now.getTime() }),
       recipients,
       // 🔴 发信服务按这个键去重：重试在「已受理、回执没记下」之间崩掉也不会发第二封。
       idempotencyKey: `${ENQUIRY_DIGEST_JOB}:${client.id}:${new Date(dayStartMs).toISOString()}`,
@@ -209,6 +225,7 @@ async function runForClient(
       ...base,
       ...counts,
       callbacks_today: callbacks === null ? null : callbacks.length,
+      ...(followups === undefined ? {} : { followups: followups === null ? null : { second_call: followups.secondCall.length, email_no_reply: followups.emailNoReply.length, ai_changes: followups.aiChanges.length } }),
       sent: r.sent,
       no_publish: !r.sent,
       ...(r.reason ? { reason: r.reason } : {}),
@@ -305,5 +322,6 @@ export const crmEnquiryDailyDigest = createEnquiryDailyDigestFunction({
   loadRows: loadEnquiryRows,
   loadNames: loadContactNames,
   loadCallbacks: loadCallbacksToday,
+  loadFollowups: loadFollowupsToday,
   send: sendEnquiryDailyDigest,
 })

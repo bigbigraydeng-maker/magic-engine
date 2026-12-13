@@ -15,6 +15,7 @@ import {
 } from '../cloud-reel-scheduled-go-public'
 import { CLOUD_FN_PREFIX } from '../../client'
 import type { ScheduledResult } from '@/lib/factory/publish/promote/scheduled-action'
+import type { StandingArmResult } from '@/lib/factory/publish/promote/scheduled-standing-authorize'
 
 vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { from: vi.fn() } }))
 
@@ -42,6 +43,13 @@ const okResult = (orderId: string): ScheduledResult => ({
   needs_person: false,
 })
 
+const armed = (orderId: string): StandingArmResult => ({
+  order_id: orderId, outcome: 'armed', reason: 'all_gates_pass', publish_on: '2026-11-09', needs_person: false,
+})
+const STANDING = { reel_auto_authorize: { enabled: true, basis: 'owner approved auto release' } }
+const ON = { WEEKLY_PACK_REEL_SCHEDULED_PUBLIC: 'true' }
+type Calls<T extends unknown[]> = { mock: { calls: T[] } }
+
 function makeDeps(
   env: Record<string, string | undefined>,
   over: Partial<ReelScheduledDeps> = {},
@@ -57,6 +65,9 @@ function makeDeps(
       clientId === 'c1' ? ['o1', 'o2'] : ['o3'],
     ),
     runOne: vi.fn(async (orderId: string) => okResult(orderId)),
+    listArmCandidates: vi.fn(async () => ['a1']),
+    standingNow: vi.fn(async () => true),
+    armOne: vi.fn(async (orderId: string): Promise<StandingArmResult> => armed(orderId)),
     startRun: vi.fn(async () => 'run-1'),
     finishRun: vi.fn(async () => undefined),
     ...over,
@@ -186,5 +197,99 @@ describe('reel-scheduled-go-public function', () => {
 
   it('nzHour(new Date("2026-11-09T05:00:00Z")) === 18', () => {
     expect(nzHour(new Date('2026-11-09T05:00:00Z'))).toBe(18)
+  })
+})
+
+describe('Reel 常设授权接进每小时那一轮', () => {
+  const twoClients = () => vi.fn(async () => [{ id: 'c1', config: STANDING }, { id: 'c2', config: {} }])
+
+  it('🔴 开了常设授权的客户：先授权再处理当天的；只有它的到点核对认系统授权', async () => {
+    const order: string[] = []
+    const deps = makeDeps(ON, {
+      listClients: twoClients(),
+      armOne: vi.fn(async (id: string) => { order.push(`arm:${id}`); return armed(id) }),
+      runOne: vi.fn(async (id: string) => { order.push(`run:${id}`); return okResult(id) }),
+    })
+    const out = (await handlerOf(createReelScheduledFunction(deps))({ event: cronEvent, step: fakeStep() })) as {
+      standing: { client_id: string; results: StandingArmResult[] }[]
+    }
+    expect(deps.listArmCandidates).toHaveBeenCalledTimes(1)
+    expect(deps.listArmCandidates).toHaveBeenCalledWith('c1', '2026-11-09')
+    expect(order[0]).toBe('arm:a1')
+    expect(out.standing).toEqual([{ client_id: 'c1', results: [armed('a1')], error: null }])
+    const calls = (deps.runOne as unknown as Calls<[string, { dryRun: boolean; standing: boolean }]>).mock.calls
+    expect(calls.map(([id, o]) => [id, o.standing, o.dryRun])).toEqual([
+      ['o1', true, false], ['o2', true, false], ['o3', false, false],
+    ])
+    expect(deps.armOne).toHaveBeenCalledWith('a1', { today: '2026-11-09', dryRun: false })
+  })
+
+  it('🔴 这一轮里开关刚被关掉 → 到点那一刻再读一次，不认系统授权', async () => {
+    const deps = makeDeps(ON, { listClients: twoClients(), standingNow: vi.fn(async () => false) })
+    await handlerOf(createReelScheduledFunction(deps))({ event: cronEvent, step: fakeStep() })
+    const calls = (deps.runOne as unknown as Calls<[string, { standing: boolean }]>).mock.calls
+    for (const [, o] of calls) expect(o.standing).toBe(false)
+    expect(deps.standingNow).toHaveBeenCalledWith('c1')
+    expect(deps.standingNow).not.toHaveBeenCalledWith('c2')
+
+    const broken = makeDeps(ON, { listClients: twoClients(), standingNow: vi.fn(async () => { throw new Error('db down') }) })
+    await handlerOf(createReelScheduledFunction(broken))({ event: cronEvent, step: fakeStep() })
+    for (const [, o] of (broken.runOne as unknown as Calls<[string, { standing: boolean }]>).mock.calls) expect(o.standing).toBe(false)
+  })
+
+  it('🔴 总闸关掉 → 谁都不授权，到点核对也不认系统授权', async () => {
+    const deps = makeDeps({ ...ON, REEL_AUTO_AUTHORIZE_OFF: 'true' }, { listClients: twoClients() })
+    await handlerOf(createReelScheduledFunction(deps))({ event: cronEvent, step: fakeStep() })
+    expect(deps.listArmCandidates).not.toHaveBeenCalled()
+    const calls = (deps.runOne as unknown as Calls<[string, { standing: boolean }]>).mock.calls
+    for (const [, o] of calls) expect(o.standing).toBe(false)
+  })
+
+  it('🔴 到点公开的总开关没开 → 连授权也不做', async () => {
+    const deps = makeDeps({}, { listClients: twoClients() })
+    await handlerOf(createReelScheduledFunction(deps))({ event: cronEvent, step: fakeStep() })
+    expect(deps.listArmCandidates).not.toHaveBeenCalled()
+    expect(deps.armOne).not.toHaveBeenCalled()
+  })
+
+  it('还没到发布钟点也先授权（排好当天和明天的）', async () => {
+    const deps = makeDeps(ON, { listClients: twoClients(), now: () => new Date('2026-11-08T20:00:00Z') })
+    await handlerOf(createReelScheduledFunction(deps))({ event: cronEvent, step: fakeStep() })
+    expect(deps.armOne).toHaveBeenCalledTimes(1)
+    expect(deps.runOne).not.toHaveBeenCalled()
+  })
+
+  it('🔴 一条授权被闸拦下要人看 / 列清单出错 → 进失败清单，别的照跑', async () => {
+    const deps = makeDeps(ON, {
+      listClients: twoClients(),
+      listArmCandidates: vi.fn(async () => ['a1', 'a2']),
+      armOne: vi.fn(async (id: string): Promise<StandingArmResult> => {
+        if (id === 'a1') throw new Error('boom')
+        return { order_id: id, outcome: 'blocked', reason: 'review not passed', publish_on: '2026-11-09', needs_person: true }
+      }),
+    })
+    const out = (await handlerOf(createReelScheduledFunction(deps))({ event: cronEvent, step: fakeStep() })) as { failures: string[] }
+    expect(out.failures).toEqual(expect.arrayContaining(['a1:standing_failed:boom', 'a2:standing_blocked:review not passed']))
+    expect(deps.runOne).toHaveBeenCalledTimes(3)
+
+    const listFails = makeDeps(ON, { listClients: twoClients(), listArmCandidates: vi.fn(async () => { throw new Error('db down') }) })
+    const out2 = (await handlerOf(createReelScheduledFunction(listFails))({ event: cronEvent, step: fakeStep() })) as { failures: string[] }
+    expect(out2.failures).toContain('c1:standing:db down')
+  })
+
+  it('🔴 手动演练：只报会授权哪些，不写；到点核对按常设授权算', async () => {
+    const deps = makeDeps(ON, { listClients: twoClients() })
+    const out = (await handlerOf(createReelScheduledFunction(deps))({ event: dueEvent({ clientId: 'c1' }), step: fakeStep() })) as {
+      dry_run: boolean; standing: unknown[]
+    }
+    expect(out.dry_run).toBe(true)
+    expect(deps.armOne).toHaveBeenCalledWith('a1', { today: '2026-11-09', dryRun: true })
+    expect(out.standing).toHaveLength(1)
+    const calls = (deps.runOne as unknown as Calls<[string, { dryRun: boolean; standing: boolean }]>).mock.calls
+    for (const [, o] of calls) expect(o).toMatchObject({ dryRun: true, standing: true })
+
+    const other = makeDeps(ON, { listClients: twoClients() })
+    await handlerOf(createReelScheduledFunction(other))({ event: dueEvent({ clientId: 'c2' }), step: fakeStep() })
+    expect(other.armOne).not.toHaveBeenCalled()
   })
 })

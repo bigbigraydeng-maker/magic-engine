@@ -10,6 +10,7 @@ import {
   FIRST_COMMENT_FAILED, checkGrant, claimedGrant, grantWithStatus, isLeaseExpired, nzToday, readGrant, withGrant,
   type ScheduledGrant, type ScheduledGrantStatus,
 } from './scheduled-grant'
+import { REEL_STANDING_AUTHORIZER, standingFaceHold } from './standing-reel-grant'
 import { readPublishOn } from '@/lib/social/week-pack/manifest'
 import { CLAIM_LEASE_MS, type PromoteDeps, type PromoteOrder, type TrafficRow } from './types'
 
@@ -43,10 +44,15 @@ export function grantFingerprint(ctx: PromoteContext): string {
   return computeFingerprint({ videoId: ctx.videoId, description: ctx.view.description, firstComment: ctx.firstComment, approvedAt: ctx.approvedAt })
 }
 
-async function setGrant(deps: PromoteDeps, row: TrafficRow, status: ScheduledGrantStatus, reason: string): Promise<void> {
+/** `from`: only move a grant that is (still) in one of these states, judged on the latest payload. */
+async function setGrant(
+  deps: PromoteDeps, row: TrafficRow, status: ScheduledGrantStatus, reason: string, from?: readonly ScheduledGrantStatus[],
+): Promise<void> {
   await mutatePayload(deps, row, (cur) => {
     const g = readGrant(cur)
-    return g ? withGrant(cur, grantWithStatus(g, status, reason, deps.now())) : 'no_grant'
+    if (!g) return 'no_grant'
+    if (from && !from.includes(g.status)) return 'grant_moved_meanwhile'
+    return withGrant(cur, grantWithStatus(g, status, reason, deps.now()))
   }, 3)
 }
 
@@ -81,7 +87,7 @@ async function settleWithoutClaim(
     }
     // An earlier attempt died part-way. Re-arm and carry on: the run reads Facebook first, so a reel that did go
     // public is only synced (never published twice), and one that did not is promoted now.
-    await setGrant(deps, row, 'armed', 'rearmed_after_interrupt')
+    await setGrant(deps, row, 'armed', 'rearmed_after_interrupt', ['claimed'])
   }
   return null
 }
@@ -96,6 +102,12 @@ function finishedBeforeInterrupt(order: PromoteOrder, row: TrafficRow): 'consume
 async function claimAndRun(deps: PromoteDeps, order: PromoteOrder, row: TrafficRow, input: ScheduledInput): Promise<ScheduledResult> {
   const ctx = await buildContext(deps, order)
   if ('ok' in ctx) return contextFailed(deps, order, row, ctx.status, ctx.error, input.dryRun)
+  const held = systemGrantFaceHold(order, readGrant(row.payload))
+  if (held) {
+    // Consent withdrawn or faces found after the system armed it: never public on a system grant; back to a person.
+    if (!input.dryRun) await setGrant(deps, row, 'stale', held, ['armed'])
+    return result(order.id, 'stale', held, true)
+  }
   const today = input.dryRun && input.asOf ? input.asOf : nzToday(deps.now())
   const publishOn = readPublishOn(order.brief)
   const current = {
@@ -126,6 +138,13 @@ async function claimAndRun(deps: PromoteDeps, order: PromoteOrder, row: TrafficR
   return result(order.id, done.kind === 'synced' ? 'synced' : 'published', commentFailed ? FIRST_COMMENT_FAILED : done.kind, commentFailed)
 }
 
+/** The face rule binds system grants only; a person's grant is the person's call (standing-reel-grant.ts). */
+function systemGrantFaceHold(order: PromoteOrder, grant: ScheduledGrant | null): string | null {
+  if (grant?.authorized_by !== REEL_STANDING_AUTHORIZER) return null
+  const hold = standingFaceHold(order)
+  return hold ? `face_hold:${hold}` : null
+}
+
 async function platformWasCalled(deps: PromoteDeps, row: TrafficRow): Promise<boolean> {
   const fresh = await deps.store.loadTrafficRow(row.id, row.client_id).catch(() => null)
   // Cannot tell = assume it was called (report "unknown", the safe side). A clean Facebook refusal clears
@@ -143,7 +162,8 @@ async function contextFailed(
   // Unreadable catalog (503) or a passing Facebook read error (502): try again at the next wake-up; past the day it becomes "missed".
   if (status === 503 || status === 502) return result(order.id, 'blocked_retry', error.slice(0, 200), false)
   const next: ScheduledGrantStatus = status === 422 || status === 409 ? 'stale' : 'failed'
-  if (!dryRun) await setGrant(deps, row, next, error.slice(0, 200))
+  // Only an armed grant becomes stale / failed: one a person revoked meanwhile stays revoked (never re-armed).
+  if (!dryRun) await setGrant(deps, row, next, error.slice(0, 200), ['armed'])
   return result(order.id, next, error.slice(0, 200), true)
 }
 

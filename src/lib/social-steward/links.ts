@@ -7,6 +7,9 @@ import { APP_BASE } from '@/lib/pm-todo/binding-request-items'
 /** 审核页，只看这个客户的片。 */
 export const reviewHref = (clientId: string) => `${APP_BASE}/dashboard/factory?client=${encodeURIComponent(clientId)}`
 
+/** 图文帖子页（每日计划），自动发布那一块和「停止自动发布」都在这里。 */
+export const imagePostsHref = (clientId: string) => `${APP_BASE}/dashboard/clients/${encodeURIComponent(clientId)}/daily-plan`
+
 /** 本周总览拉到「批下一周」那张周卡。 */
 export const weekCardHref = (clientId: string) =>
   `${APP_BASE}/dashboard/clients/${encodeURIComponent(clientId)}/daily-plan?tab=overview#approve-week`

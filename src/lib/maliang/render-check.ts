@@ -50,6 +50,8 @@ export interface NineGridInput {
   expectedCaptions: string[]
   visualNotes: string[]
   logoExpected: boolean
+  /** This client's own visual red lines (factory_config.review_visual_redlines). Optional. */
+  visualRedlines?: string[]
 }
 
 export type VideoAnalyzer = (filePath: string, prompt: string, apiKey: string) => Promise<string>
@@ -57,7 +59,7 @@ export type VideoAnalyzer = (filePath: string, prompt: string, apiKey: string) =
 // ─── Prompt ───────────────────────────────────────────────────────────────────
 
 export function buildNineGridPrompt(input: NineGridInput): string {
-  const { title, brandName, expectedCaptions, visualNotes, logoExpected } = input
+  const { title, brandName, expectedCaptions, visualNotes, logoExpected, visualRedlines } = input
   const pcts = NINE_GRID_PCTS.map((p) => `${p}%`).join(', ')
   const captions = expectedCaptions.length
     ? expectedCaptions.map((c, i) => `  ${i + 1}. ${c}`).join('\n')
@@ -68,6 +70,13 @@ export function buildNineGridPrompt(input: NineGridInput): string {
   const logoLine = logoExpected
     ? 'A brand logo or watermark IS expected to appear in this video.'
     : 'No brand logo or watermark is expected in this video — but still report what you actually see.'
+  const redlines = visualRedlines ?? []
+  const redlineBlock = redlines.length
+    ? `   CLIENT VISUAL RED LINES — this client forbids the following. If a frame breaks ANY of them,
+   image_ok MUST be false and image_note MUST start with "REDLINE:" and name the rule broken:
+${redlines.map((r, i) => `     ${i + 1}. ${r}`).join('\n')}
+`
+    : ''
 
   return `This is a vertical marketing video for "${brandName}", titled "${title}".
 
@@ -78,7 +87,7 @@ For EACH moment, answer three questions:
 1. IMAGE — image_ok: does the picture show a plausible, real-looking scene consistent with the expected shot list below? Mark false for melted faces, garbled architecture, wrong landmark, or obvious AI artefacts.
    Expected shot list:
 ${visuals}
-
+${redlineBlock}
 2. TEXT — text_seen: transcribe ALL on-screen text exactly as it appears (empty string if none).
    text_ok: is the text legible, correctly spelled, not cut off by the frame edge, and matching the expected captions below (when one shows)?
    Expected captions:

@@ -1,12 +1,14 @@
 ---
 id: 2026-10-10-daily-plan-auto-publish-design
 title: 审过的图文 Post 要能每天自动发到 Facebook（先出方案送审，PM 说「做」才写代码）
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-10
 source: session:fd836f50
 verify_by: 2026-10-17
 verify_how: 7 天内应有结果：方案被两位审查看完并改完，PM 回「做」或「不做」；没动静就是卡住了，要提醒 PM
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 设计稿：docs/specs/2026-10-10-daily-plan-auto-publish-design.md（风险级别 A）。
 范围只含 Facebook 图文 Post；Instagram 图文与 Story 本轮不做。

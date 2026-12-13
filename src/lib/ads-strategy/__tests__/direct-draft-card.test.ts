@@ -62,10 +62,19 @@ describe('direct paused draft asks, then the existing card builds', () => {
   })
 
   it('one ad set only issues the card', async () => {
-    const issue = vi.fn(async (): Promise<ConfirmationCardView> => ({ runId: 'run-1' } as ConfirmationCardView))
+    const issue = vi.fn(async () => ({ card: { runId: 'run-1' } as ConfirmationCardView, built: null }))
     const result = await askDirectPausedDraft({ draft: {}, issue })
     expect(result).toMatchObject({ status: 202, body: { wroteMeta: false, status: 'awaiting_confirmation' } })
     expect(issue).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports a paused build when the client frame confirmed the card', async () => {
+    const issue = vi.fn(async () => ({
+      card: { runId: 'run-1' } as ConfirmationCardView,
+      built: { wroteMeta: true, queued: true, resultLine: '暂停草稿已建好并进审批队列' },
+    }))
+    const result = await askDirectPausedDraft({ draft: {}, issue })
+    expect(result).toMatchObject({ status: 201, body: { wroteMeta: true, status: 'built_paused' } })
   })
 
   it('a paid client may ask, and cannot press the card', () => {

@@ -22,6 +22,7 @@ import {
   type EnquiryEntry,
 } from './enquiry-daily-digest'
 import type { CallbackToday } from './enquiry-daily-callbacks'
+import type { FollowupRow, FollowupsToday } from './enquiry-daily-followups'
 
 /** 「Tue 24 Nov」—— 按客户所在地的日历日显示。 */
 export function dayLabel(dayStartMs: number, timeZone: string): string {
@@ -93,6 +94,46 @@ function renderCallbacks(callbacks: readonly CallbackToday[] | null, clientId: s
   return box(`${title} — ${callbacks.length}</p>${rows}`)
 }
 
+/** Longest list shown per group; the rest is counted, never silently dropped. */
+const FOLLOWUP_SHOWN = 15
+
+function daysAgo(ms: number, nowMs: number): string {
+  const d = Math.max(0, Math.floor((nowMs - ms) / 86_400_000))
+  return d === 0 ? 'today' : d === 1 ? '1 day ago' : `${d} days ago`
+}
+
+function followupList(rows: readonly FollowupRow[], clientId: string, nowMs: number, what: (r: FollowupRow) => string): string {
+  const shown = rows.slice(0, FOLLOWUP_SHOWN).map((r) => `
+    <div style="padding:5px 0;border-top:1px solid #e2e8f0;font-size:14px"><b>${esc(r.name)}</b> · ${esc(what(r))} ${esc(daysAgo(r.sinceMs, nowMs))} · <a href="${esc(contactUrl(clientId, r.contactId))}" style="color:#2563eb">open in CRM</a></div>`).join('')
+  const more = rows.length > FOLLOWUP_SHOWN ? `<p style="font-size:13px;color:#64748b;margin:4px 0 0">…and ${rows.length - FOLLOWUP_SHOWN} more on today's list in the CRM.</p>` : ''
+  return shown + more
+}
+
+/** `null` = could not be read: say so, never an empty box that reads as "nothing to do". */
+function renderFollowups(f: FollowupsToday | null, clientId: string, nowMs: number): string {
+  const box = (inner: string) => `<div style="background:#f0f9ff;border:1px solid #bae6fd;border-radius:8px;padding:12px 14px;margin:0 0 18px">${inner}</div>`
+  const title = '<p style="font-size:15px;font-weight:600;margin:0 0 4px">Follow up today</p>'
+  if (f === null) return box(`${title}<p style="font-size:14px;margin:0">This list could not be loaded this morning. Please check today's list in the CRM.</p>`)
+  if (f.secondCall.length === 0 && f.emailNoReply.length === 0 && f.aiChanges.length === 0) {
+    return box(`${title}<p style="font-size:14px;margin:0">Nobody is waiting for a second call or a reply to our email.</p>`)
+  }
+  const parts: string[] = []
+  if (f.secondCall.length > 0) {
+    parts.push(`<p style="font-size:14px;font-weight:600;margin:10px 0 2px">Second call due — ${f.secondCall.length}</p><p style="font-size:12px;color:#64748b;margin:0 0 2px">Rang, no answer. Try again at a different time of day.</p>`
+      + followupList(f.secondCall, clientId, nowMs, (r) => `${plural(r.calls, 'unanswered call', 'unanswered calls')}, last tried`))
+  }
+  if (f.emailNoReply.length > 0) {
+    parts.push(`<p style="font-size:14px;font-weight:600;margin:12px 0 2px">Our email, no reply — ${f.emailNoReply.length}</p><p style="font-size:12px;color:#64748b;margin:0 0 2px">A quote or itinerary went out and the guest has not answered. A quick call to ask if they have any questions.</p>`
+      + followupList(f.emailNoReply, clientId, nowMs, () => 'we emailed'))
+  }
+  if (f.aiChanges.length > 0) {
+    const rows = f.aiChanges.map((a) => `
+    <div style="padding:5px 0;border-top:1px solid #e2e8f0;font-size:14px"><b>${esc(a.name)}</b> · ${a.toAi ? 'handed to the automatic follow-up (catalogue sent)' : 'back with you — the guest replied or you spoke with them'} · <a href="${esc(contactUrl(clientId, a.contactId))}" style="color:#2563eb">open in CRM</a></div>`).join('')
+    parts.push(`<p style="font-size:14px;font-weight:600;margin:12px 0 2px">Automatic follow-up changes yesterday — ${f.aiChanges.length}</p>${rows}`)
+  }
+  return box(title + parts.join(''))
+}
+
 function renderOverview(digest: EnquiryDigest): string {
   if (digest.enquiries.length === 0) {
     return '<p style="font-size:15px;margin:0 0 12px">No new enquiries came in through Facebook forms or the website yesterday.</p>'
@@ -130,8 +171,12 @@ export function buildEnquiryBody(params: {
   digest: EnquiryDigest
   today: string
   callbacks: readonly CallbackToday[] | null
+  /** Omitted = the section is not shown (callers that do not load it). */
+  followups?: FollowupsToday | null
+  nowMs?: number
 }): string {
   const { clientId, clientName, day, timeZone, digest, today, callbacks } = params
+  const followups = params.followups === undefined ? '' : renderFollowups(params.followups, clientId, params.nowMs ?? Date.now())
   const rows = [...digest.enquiries]
     .sort((a, b) => a.firstAtMs - b.firstAtMs)
     .map((e) => renderEntry(e, clientId, timeZone))
@@ -139,6 +184,7 @@ export function buildEnquiryBody(params: {
   return `
     <div style="font-family:sans-serif;max-width:620px;margin:0 auto;padding:24px;color:#0f172a">
       ${renderCallbacks(callbacks, clientId, today, timeZone)}
+      ${followups}
       <p style="font-size:17px;font-weight:600;margin:0 0 10px">${esc(clientName)} — enquiries on ${esc(day)}</p>
       ${renderOverview(digest)}
       ${rows}
@@ -160,6 +206,8 @@ export async function sendEnquiryDailyDigest(params: {
   digest: EnquiryDigest
   today: string
   callbacks: readonly CallbackToday[] | null
+  followups?: FollowupsToday | null
+  nowMs?: number
   recipients: string[]
   apiKey?: string
   mailerFactory?: (apiKey: string) => DigestMailer
