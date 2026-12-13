@@ -15,11 +15,18 @@
  * Switches: per client `publishing_calendar_config.reel_auto_authorize = { enabled: true, basis: "<who said so>" }`
  * (default off; no basis = off), plus one global kill switch (`REEL_AUTO_AUTHORIZE_OFF`) that sends every client back
  * to the week card. Turning either off also stops grants already armed by the system (checked again when claiming).
+ *
+ * The face rule can be switched off per client (2026-12-13), inside the same section:
+ * `reel_auto_authorize.face_check = { enforce: false, basis: "<who said so>" }`. Absent, malformed or without a basis =
+ * the rule is enforced. Off only lets through a Reel with people and no consent record, or one whose faces were never
+ * checked. For those Reels, a consent record that is malformed or leaves the Facebook Page out still holds (somebody
+ * wrote that limit down), and so does a visual check that failed: only the face question was waived. Every Reel let
+ * through records what was seen and the basis (FaceWaiver).
  * Nothing here names a client or an industry.
  */
 import { isAutoAuthorizeKilled } from '@/lib/social/story-lite/auto-authorize-rules'
-import { identifiableFaceCount, readTalentConsent } from '@/lib/factory/talent-consent'
-import type { ScheduledGrant } from './scheduled-grant'
+import { identifiableFaceCount, readTalentConsent, type TalentConsent } from '@/lib/factory/talent-consent'
+import type { FaceWaiver, ScheduledGrant } from './scheduled-grant'
 
 /** Global kill switch. Unset, empty or 'false' = standing authorisation allowed; ANY other value = off. */
 export const REEL_AUTO_AUTHORIZE_KILL_ENV = 'REEL_AUTO_AUTHORIZE_OFF'
@@ -44,14 +51,29 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function readBasis(value: unknown): string | null {
+  const basis = typeof value === 'string' ? value.trim() : ''
+  return basis.length === 0 || basis.length > MAX_BASIS_LENGTH ? null : basis
+}
+
 /** On only when `enabled === true` AND a non-empty basis (≤ 300 characters) says why. Anything else is off. */
 export function readReelAutoAuthorize(calendarConfig: unknown): ReelAutoAuthorizeSettings {
   if (!isRecord(calendarConfig)) return OFF
   const section = calendarConfig.reel_auto_authorize
   if (!isRecord(section) || section.enabled !== true) return OFF
-  const basis = typeof section.basis === 'string' ? section.basis.trim() : ''
-  if (basis.length === 0 || basis.length > MAX_BASIS_LENGTH) return OFF
-  return { enabled: true, basis }
+  const basis = readBasis(section.basis)
+  return basis === null ? OFF : { enabled: true, basis }
+}
+
+/**
+ * The basis on which this client's face rule is switched off; null = enforced. Only `enforce === false` (the boolean)
+ * with a non-empty basis, inside a standing authorisation that is itself on, switches it off.
+ */
+export function readFaceCheckWaiver(calendarConfig: unknown): string | null {
+  if (!readReelAutoAuthorize(calendarConfig).enabled || !isRecord(calendarConfig)) return null
+  const section = calendarConfig.reel_auto_authorize
+  const faceCheck = isRecord(section) ? section.face_check : null
+  return isRecord(faceCheck) && faceCheck.enforce === false ? readBasis(faceCheck.basis) : null
 }
 
 /** True when this client's Reels may be armed (and, once armed, claimed) by the system right now. */
@@ -74,7 +96,12 @@ export function addDays(date: string, days: number): string {
 }
 
 /** Why a system grant must not stand behind this Reel; null = the face rule is met. */
-export type FaceHold = 'consent_invalid' | 'faces_unchecked' | 'faces_need_consent'
+export type FaceHold = 'consent_invalid' | 'faces_unchecked' | 'faces_need_consent' | 'visual_check_failed'
+
+/** The consent record allows the Facebook Page. */
+function coversFacebookPage(consent: TalentConsent): boolean {
+  return consent.status === 'granted' && consent.scope.includes('facebook_organic')
+}
 
 /**
  * The face rule for system grants (see the file header). Fail-closed: an unreadable consent record or a Reel the face
@@ -86,11 +113,45 @@ export function standingFaceHold(order: { brief: unknown; output: unknown }): Fa
   const faces = identifiableFaceCount(order.output)
   if (faces === null) return 'faces_unchecked'
   if (faces === 0) return null
-  return consent !== null && consent.status === 'granted' && consent.scope.includes('facebook_organic') ? null : 'faces_need_consent'
+  return consent !== null && coversFacebookPage(consent) ? null : 'faces_need_consent'
+}
+
+/** The visual check looked at this film and refused it (unreadable or never run is not a refusal). */
+function visualCheckFailed(output: unknown): boolean {
+  const check = isRecord(output) ? output.maliang_check : null
+  return isRecord(check) && check.status === 'fail'
+}
+
+export interface FaceCheckResult {
+  /** Why the Reel is held; null = it may go. */
+  hold: FaceHold | null
+  /** Set when it may go only because the client switched the face rule off. */
+  waiver: FaceWaiver | null
+}
+
+/**
+ * The face rule plus the client's switch; `waiverBasis` comes from readFaceCheckWaiver (null = enforced). Used both
+ * when arming and right before going public, so switching the rule back on stops grants already armed.
+ */
+export function standingFaceCheck(order: { brief: unknown; output: unknown }, waiverBasis: string | null): FaceCheckResult {
+  const hold = standingFaceHold(order)
+  if (hold === null || waiverBasis === null) return { hold, waiver: null }
+  const consent = readTalentConsent(order.brief)
+  // Malformed, or a record that leaves the Facebook Page out: a limit somebody wrote down, not a missing record.
+  if (consent === 'invalid' || (consent !== null && !coversFacebookPage(consent))) return { hold, waiver: null }
+  if (visualCheckFailed(order.output)) return { hold: 'visual_check_failed', waiver: null }
+  return {
+    hold: null,
+    waiver: {
+      faces_seen: identifiableFaceCount(order.output) ?? 'not_checked',
+      consent_record: consent === null ? 'none' : 'granted',
+      basis: waiverBasis,
+    },
+  }
 }
 
 export function isFaceHold(reason: string): reason is FaceHold {
-  return reason === 'consent_invalid' || reason === 'faces_unchecked' || reason === 'faces_need_consent'
+  return reason === 'consent_invalid' || reason === 'faces_unchecked' || reason === 'faces_need_consent' || reason === 'visual_check_failed'
 }
 
 export type ArmSkip =
@@ -144,11 +205,14 @@ export function standingGrant(input: {
   publishOn: string
   fingerprint: string
   catalogVersion: number | null
+  /** Recorded when the Reel was let through with the face rule switched off. */
+  faceWaiver?: FaceWaiver | null
   now: Date
 }): ScheduledGrant {
   return {
     status: 'armed', work_order_id: input.orderId, publish_on: input.publishOn, fingerprint: input.fingerprint,
     card_run_id: REEL_STANDING_SOURCE, authorized_by: REEL_STANDING_AUTHORIZER, authorized_at: input.now.toISOString(),
     catalog_version_at_approval: input.catalogVersion,
+    ...(input.faceWaiver ? { face_waiver: input.faceWaiver } : {}),
   }
 }

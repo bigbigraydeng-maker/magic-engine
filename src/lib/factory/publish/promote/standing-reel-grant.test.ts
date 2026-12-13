@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  REEL_STANDING_AUTHORIZER, addDays, grantApprover, readReelAutoAuthorize, standingArmDecision, standingFaceHold, standingReelAllowed,
+  REEL_STANDING_AUTHORIZER, addDays, grantApprover, readFaceCheckWaiver, readReelAutoAuthorize, standingArmDecision,
+  standingFaceCheck, standingFaceHold, standingReelAllowed,
 } from './standing-reel-grant'
 
 const ON = { reel_auto_authorize: { enabled: true, basis: 'PM 2026-12-11 approved bot release for template posts' } }
@@ -44,6 +45,34 @@ describe('Reel 常设授权开关（客户设置）', () => {
   })
 })
 
+describe('正脸检查的客户开关（face_check）：没写 / 写错 / 没依据 = 照拦', () => {
+  const withFace = (face_check: unknown, over: Record<string, unknown> = {}) => ({
+    reel_auto_authorize: { enabled: true, basis: 'owner approved auto release', face_check, ...over },
+  })
+
+  it('只有 enforce === false 且写了依据才算关，读回的就是那句依据', () => {
+    expect(readFaceCheckWaiver(withFace({ enforce: false, basis: ' owner 2026-12-13 said so ' }))).toBe('owner 2026-12-13 said so')
+  })
+
+  it.each([
+    ['整段没写', undefined], ['null', null], ['写成字符串', 'off'], ['写成 false', false], ['写成数组', [{ enforce: false, basis: 'b' }]],
+    ['enforce 是 true', { enforce: true, basis: 'b' }], ['enforce 写成字符串', { enforce: 'false', basis: 'b' }],
+    ['enforce 写成 0', { enforce: 0, basis: 'b' }], ['没写 enforce', { basis: 'b' }],
+    ['没写依据', { enforce: false }], ['依据是空白', { enforce: false, basis: '  ' }], ['依据不是文字', { enforce: false, basis: 1 }],
+    ['依据太长', { enforce: false, basis: 'b'.repeat(301) }],
+  ])('%s → 照拦', (_name, faceCheck) => {
+    expect(readFaceCheckWaiver(withFace(faceCheck))).toBeNull()
+  })
+
+  it('常设授权本身没开、或整份设置读不到 → 照拦', () => {
+    const off = { enforce: false, basis: 'b' }
+    expect(readFaceCheckWaiver(withFace(off, { enabled: false }))).toBeNull()
+    expect(readFaceCheckWaiver(withFace(off, { basis: '' }))).toBeNull()
+    expect(readFaceCheckWaiver({ face_check: off })).toBeNull()
+    expect(readFaceCheckWaiver(null)).toBeNull()
+  })
+})
+
 describe('正脸规则：系统授权只放「没拍到能认出的人」或「登记了主页可用的出镜同意」的 Reel', () => {
   const checked = (counts: number[]) => ({
     maliang_check: { check_version: 'v2', status: 'pass', identifiable_faces: counts.map((count) => ({ count, t_start: 0, t_end: 5 })) },
@@ -74,6 +103,53 @@ describe('正脸规则：系统授权只放「没拍到能认出的人」或「�
     expect(standingFaceHold({ brief: {}, output: {} })).toBe('faces_unchecked')
     expect(standingFaceHold({ brief: {}, output: { maliang_check: { check_version: 'v1', status: 'pass', identifiable_faces: [] } } })).toBe('faces_unchecked')
     expect(standingFaceHold({ brief: { talent_consent: { status: 'granted' } }, output: checked([]) })).toBe('consent_invalid')
+  })
+
+  describe('客户关掉这道检查以后（依据 = owner）', () => {
+    const BASIS = 'owner 2026-12-13'
+
+    it('开关没关 → 跟原来一模一样，不留放行记录', () => {
+      expect(standingFaceCheck({ brief: {}, output: checked([1]) }, null)).toEqual({ hold: 'faces_need_consent', waiver: null })
+      expect(standingFaceCheck({ brief: {}, output: {} }, null)).toEqual({ hold: 'faces_unchecked', waiver: null })
+    })
+
+    it('有脸、没有同意记录 → 放，写下看到几个人、没有同意记录、依据', () => {
+      expect(standingFaceCheck({ brief: {}, output: checked([2, 1]) }, BASIS))
+        .toEqual({ hold: null, waiver: { faces_seen: 3, consent_record: 'none', basis: BASIS } })
+    })
+
+    it('没查过脸 → 放，写「没查」而不是 0；有主页可用的同意也如实写', () => {
+      expect(standingFaceCheck({ brief: {}, output: {} }, BASIS))
+        .toEqual({ hold: null, waiver: { faces_seen: 'not_checked', consent_record: 'none', basis: BASIS } })
+      expect(standingFaceCheck({ brief: consent(), output: {} }, BASIS))
+        .toEqual({ hold: null, waiver: { faces_seen: 'not_checked', consent_record: 'granted', basis: BASIS } })
+    })
+
+    it('本来就过的片不记放行', () => {
+      expect(standingFaceCheck({ brief: {}, output: checked([]) }, BASIS)).toEqual({ hold: null, waiver: null })
+      expect(standingFaceCheck({ brief: consent(), output: checked([2]) }, BASIS)).toEqual({ hold: null, waiver: null })
+    })
+
+    it.each([
+      ['只同意投广告', { scope: ['meta_ads'] }], ['登记成「不需要」但拍到了人', { status: 'not_needed', scope: [] }],
+    ])('有同意记录、但没写可以发脸书主页（%s）→ 照拦；没查过脸也照拦', (_name, over) => {
+      expect(standingFaceCheck({ brief: consent(over), output: checked([1]) }, BASIS)).toEqual({ hold: 'faces_need_consent', waiver: null })
+      expect(standingFaceCheck({ brief: consent(over), output: {} }, BASIS)).toEqual({ hold: 'faces_unchecked', waiver: null })
+    })
+
+    it('画面检查没通过 → 照拦（关掉的只是人脸这一项）；没查完的算没查过', () => {
+      const withStatus = (status: string, check_version = 'v2') => ({ maliang_check: { ...checked([1]).maliang_check, status, check_version } })
+      expect(standingFaceCheck({ brief: {}, output: withStatus('fail') }, BASIS)).toEqual({ hold: 'visual_check_failed', waiver: null })
+      expect(standingFaceCheck({ brief: {}, output: withStatus('fail', 'v1') }, BASIS)).toEqual({ hold: 'visual_check_failed', waiver: null })
+      expect(standingFaceCheck({ brief: {}, output: withStatus('fail') }, null)).toEqual({ hold: 'faces_need_consent', waiver: null })
+      expect(standingFaceCheck({ brief: {}, output: withStatus('unverifiable') }, BASIS).waiver?.faces_seen).toBe('not_checked')
+    })
+
+    it('同意记录格式坏了 → 照拦', () => {
+      for (const output of [checked([1]), checked([]), {}]) {
+        expect(standingFaceCheck({ brief: { talent_consent: { status: 'granted' } }, output }, BASIS)).toEqual({ hold: 'consent_invalid', waiver: null })
+      }
+    })
   })
 
   it('被拦的 Reel 到了日子也不授权；日子还没到的照旧按日子跳过', () => {

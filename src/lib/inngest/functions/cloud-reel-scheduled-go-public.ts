@@ -4,6 +4,7 @@
  * 每条一个步骤、不重试；手动事件可带 dry_run 演练（只核不发）；新增函数部署后必须去 Inngest 后台 Sync 一次。
  * 2026-12-11：客户开了 Reel 常设授权（publishing_calendar_config.reel_auto_authorize）时，每次醒来先替当天和
  * 明天的 Reel 过一遍原有的闸、写上跟周卡一样的「到点公开」授权（standing-reel-grant.ts），再照旧处理当天的。
+ * 2026-12-13：客户可在同一处把「有脸没同意记录就拦」关掉（face_check）；授权时读一次、公开前再读一次，读不到当成照拦。
  */
 import type { GetStepTools } from 'inngest'
 import { inngest, CLOUD_FN_PREFIX } from '../client'
@@ -17,7 +18,7 @@ import { isGlobalAdminEmail } from '@/lib/auth/whitelist'
 import { nzToday } from '@/lib/factory/publish/promote/scheduled-grant'
 import { armStandingReel, type StandingArmResult } from '@/lib/factory/publish/promote/scheduled-standing-authorize'
 import {
-  REEL_AUTO_AUTHORIZE_KILL_ENV, STANDING_ARM_DAYS_AHEAD, addDays, grantApprover, standingReelAllowed,
+  REEL_AUTO_AUTHORIZE_KILL_ENV, STANDING_ARM_DAYS_AHEAD, addDays, grantApprover, readFaceCheckWaiver, standingReelAllowed,
 } from '@/lib/factory/publish/promote/standing-reel-grant'
 import { ON_PLATFORM_ORDER_STATUSES } from '@/lib/factory/platform-draft-status'
 
@@ -64,12 +65,17 @@ export interface ReelScheduledDeps {
   /** Work order ids whose traffic row holds a grant with status armed or claimed and publish_on <= today. */
   loadDueOrderIds: (clientId: string, today: string) => Promise<string[]>
   /** standing = this client's standing authorisation is on right now (a system-armed grant may be claimed). */
-  runOne: (orderId: string, opts: { dryRun: boolean; executedBy: string; asOf?: string; standing: boolean }) => Promise<ScheduledResult>
+  runOne: (
+    orderId: string,
+    opts: { dryRun: boolean; executedBy: string; asOf?: string; standing: boolean; faceWaiver: string | null },
+  ) => Promise<ScheduledResult>
   /** Work order ids of this client's uploaded Reels dated today or tomorrow (NZ): the only ones that may be armed. */
   listArmCandidates: (clientId: string, today: string) => Promise<string[]>
   /** Read again right before a Reel is claimed, so switching standing authorisation off stops it within the run. */
   standingNow: (clientId: string) => Promise<boolean>
-  armOne: (orderId: string, opts: { today: string; dryRun: boolean }) => Promise<StandingArmResult>
+  /** The basis on which this client's face rule is switched off right now; null = enforced. */
+  faceWaiverNow: (clientId: string) => Promise<string | null>
+  armOne: (orderId: string, opts: { today: string; dryRun: boolean; faceWaiver: string | null }) => Promise<StandingArmResult>
   startRun: () => Promise<string>
   finishRun: (input: {
     runId: string
@@ -92,6 +98,8 @@ export interface ClientReceipt {
 /** What the standing authorisation did for one client on this wake-up. */
 export interface StandingReceipt {
   client_id: string
+  /** The face rule as the program read it on this wake-up. */
+  face_check: { enforced: boolean; basis: string | null }
   results: StandingArmResult[]
   error: string | null
 }
@@ -126,7 +134,9 @@ async function runOrders(
       try {
         // Can only switch off here, never on: a failed read counts as off.
         const standing = run.standing && (await deps.standingNow(clientId).catch(() => false))
-        return await deps.runOne(orderId, { ...run, standing })
+        // A failed read counts as enforced.
+        const faceWaiver = standing ? await deps.faceWaiverNow(clientId).catch(() => null) : null
+        return await deps.runOne(orderId, { ...run, standing, faceWaiver })
       } catch (e) {
         return failedResult(orderId, e)
       }
@@ -283,24 +293,30 @@ async function armClient(
   clientId: string,
   opts: { today: string; dryRun: boolean },
 ): Promise<StandingReceipt> {
-  const found = await step.run(`arm-list-${clientId}`, async (): Promise<{ ids: string[]; error: string | null }> => {
+  const found = await step.run(`arm-list-${clientId}`, async (): Promise<{ ids: string[]; faceWaiver: string | null; error: string | null }> => {
+    const faceWaiver = await deps.faceWaiverNow(clientId).catch(() => null)
     try {
-      return { ids: await deps.listArmCandidates(clientId, opts.today), error: null }
+      return { ids: await deps.listArmCandidates(clientId, opts.today), faceWaiver, error: null }
     } catch (e) {
-      return { ids: [], error: errorMessage(e, 200) }
+      return { ids: [], faceWaiver, error: errorMessage(e, 200) }
     }
   })
   const results: StandingArmResult[] = []
   for (const orderId of found.ids) {
     results.push(await step.run(`arm-${orderId}`, async (): Promise<StandingArmResult> => {
       try {
-        return await deps.armOne(orderId, opts)
+        return await deps.armOne(orderId, { ...opts, faceWaiver: found.faceWaiver })
       } catch (e) {
         return { order_id: orderId, outcome: 'failed', reason: errorMessage(e, 200), publish_on: null, needs_person: true }
       }
     }))
   }
-  return { client_id: clientId, results, error: found.error }
+  return {
+    client_id: clientId,
+    face_check: { enforced: found.faceWaiver === null, basis: found.faceWaiver },
+    results,
+    error: found.error,
+  }
 }
 
 interface DueEventData {
@@ -413,14 +429,14 @@ async function loadArmCandidateIdsFromDb(clientId: string, today: string): Promi
   return (Array.isArray(data) ? data : []).flatMap((row) => (isRecord(row) && typeof row.id === 'string' ? [row.id] : []))
 }
 
-async function loadStandingNowFromDb(clientId: string): Promise<boolean> {
+/** Null when it cannot be read: every switch in it then counts as off (the face rule as enforced). */
+async function loadCalendarConfigFromDb(clientId: string): Promise<unknown> {
   const { data, error } = await supabaseAdmin
     .from('clients')
     .select('publishing_calendar_config')
     .eq('id', clientId)
     .maybeSingle()
-  if (error || !isRecord(data)) return false
-  return standingReelAllowed(data.publishing_calendar_config, process.env[REEL_AUTO_AUTHORIZE_KILL_ENV])
+  return error || !isRecord(data) ? null : data.publishing_calendar_config
 }
 
 /** 生产实例。 */
@@ -436,10 +452,13 @@ export const reelScheduledGoPublic = createReelScheduledFunction({
       isApprover: grantApprover(isGlobalAdminEmail, opts.standing),
       dryRun: opts.dryRun,
       asOf: opts.asOf,
+      faceWaiver: opts.faceWaiver,
     }),
   listArmCandidates: (clientId, today) => loadArmCandidateIdsFromDb(clientId, today),
-  standingNow: (clientId) => loadStandingNowFromDb(clientId),
-  armOne: (orderId, opts) => armStandingReel(createProductionPromoteDeps(), { orderId, today: opts.today, dryRun: opts.dryRun }),
+  standingNow: async (clientId) =>
+    standingReelAllowed(await loadCalendarConfigFromDb(clientId), process.env[REEL_AUTO_AUTHORIZE_KILL_ENV]),
+  faceWaiverNow: async (clientId) => readFaceCheckWaiver(await loadCalendarConfigFromDb(clientId)),
+  armOne: (orderId, opts) => armStandingReel(createProductionPromoteDeps(), { orderId, ...opts }),
   startRun: () => startCronRunId(REEL_SCHEDULED_JOB),
   finishRun: async ({ runId, startedAt, ...rest }) => {
     await cronRunHandle(REEL_SCHEDULED_JOB, runId, startedAt).finish(rest)
