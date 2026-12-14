@@ -6,3 +6,12 @@ export function priceFontSizeFor(currencyPrefix: string, amount: number, fit: bo
   const full = (fit ? 7.5 : 9) / priceChars
   return Math.floor((amount >= 10000 ? 146 : 170) * Math.min(1, full))
 }
+
+/**
+ * Departure-date line: shrink just enough to stay on one row. Widths are per-character estimates (bold capitals);
+ * short lines keep the base size, so existing films are unchanged.
+ */
+export function dateLineFontSizeFor(dateLine: string, base: number, width: number): number {
+  const widthAtOnePx = Array.from(dateLine).reduce((sum, ch) => sum + (ch === ' ' ? 0.3 : 0.7), 0)
+  return Math.min(base, Math.floor(width / widthAtOnePx))
+}
