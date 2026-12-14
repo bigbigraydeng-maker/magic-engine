@@ -6,7 +6,7 @@ owner: agent
 decided_on: 2026-12-14
 done_on: 2026-12-14
 done_ref: doc:docs/agents/raybot.md
-source: session:local_05cdc140
+source: session:05cdc140
 verify_by: 2026-12-16
 verify_how: 只读查生产 cron_run_logs 12-15、12-16 两天。①cron-run-logs-cleanup 两天都是 completed。②market-intel-daily 为 completed（不再带 VentureBeat）。③cms-connection-retest 为 completed，summary.misconfigured=1。④site-audit-cron 为 completed，除非当天真有新失败。⑤查日志库 postgres_logs 里 12-14 17:00 UTC 之后没有新的 fx_stale。⑥PM 12-15、12-16 收到的播报里不再出现 raybot.md「不用报」那几类。前五样对且第六样对才 verified；第六样不对就把那段话再发一次 Grok。
 ---
