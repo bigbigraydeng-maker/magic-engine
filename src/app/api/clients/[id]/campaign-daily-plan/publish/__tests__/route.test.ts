@@ -28,6 +28,8 @@ vi.mock('@/lib/social/weekly-plan/publish-gate', async importOriginal => ({
 }))
 
 import { POST } from '../route'
+import type { CampaignDailyPostDraft } from '@/lib/campaign/daily-plan'
+import { postFingerprint } from '@/lib/campaign/daily-plan-ai-review'
 import { runDailyPlanPublish } from '@/lib/campaign/daily-plan-publish-runner'
 import { requirePaidClientAccess } from '@/lib/auth/client-access'
 import { supabaseAdmin } from '@/lib/supabase'
@@ -410,6 +412,40 @@ describe('publish bridge — review chain is mandatory', () => {
     expect((await response.json()).error).toBe('REVIEW_CHECKLIST_REQUIRED')
     expect(mockPublish).not.toHaveBeenCalled()
     expect(mockGetMetaToken).not.toHaveBeenCalled()
+  })
+
+  describe('a Post an agent reviewed', () => {
+    const AI_REVIEW = { reviewer_agent: 'review-window', producer_agent: 'copy-window', reviewed_at: '2026-09-02T00:00:00.000Z', summary: 'checked', submitted_by: 'staff@example.test', post_fingerprint: postFingerprint(planData().bundles[0].post as CampaignDailyPostDraft) }
+    const aiPlan = (over: Record<string, unknown> = {}) => {
+      const plan = planData()
+      const posts = (plan as unknown as { review_meta: { posts: Record<string, Record<string, unknown>> } }).review_meta.posts
+      Object.assign(posts[DATES[0]], {
+        reviewer_role: 'ai-agent', ai_review: AI_REVIEW,
+        checklist: PASS_POST_CHECKLIST.map(item => item.judge === 'HUMAN' ? { ...item, judge: 'AI' } : item), ...over,
+      })
+      return plan
+    }
+
+    it('passes the last check before publishing (dry run, nothing sent)', async () => {
+      stubTables({ plan: aiPlan() })
+      const json = await (await POST(request(), params)).json()
+      expect(json.would_publish.map((p: { date: string }) => p.date)).toEqual(DATES)
+      expect(mockPublish).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['without its receipt', { ai_review: undefined }],
+      ['reviewed by its own producer', { ai_review: { ...AI_REVIEW, producer_agent: 'review-window' } }],
+      ['filed as a person', { reviewer_role: 'admin' }],
+      ['of a Post edited after the review', { ai_review: { ...AI_REVIEW, post_fingerprint: 'a'.repeat(64) } }],
+    ])('🔴 is refused %s, even when publishing was authorised', async (_why, over) => {
+      stubTables({ plan: aiPlan(over) })
+      const response = await POST(request({ no_publish: false }), params)
+      expect(response.status).toBe(409)
+      expect((await response.json()).error).toBe('REVIEW_CHECKLIST_REQUIRED')
+      expect(mockPublish).not.toHaveBeenCalled()
+      expect(mockGetMetaToken).not.toHaveBeenCalled()
+    })
   })
 
   it('refuses to publish a plan that never got a no-publish queue receipt', async () => {

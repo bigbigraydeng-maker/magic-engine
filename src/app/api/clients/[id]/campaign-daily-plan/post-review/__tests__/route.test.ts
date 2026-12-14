@@ -1,11 +1,14 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
 vi.mock('@/lib/auth/client-access', () => ({ requirePaidClientAccess: vi.fn() }))
+vi.mock('@/lib/auth/require-admin', () => ({ requireGlobalAdmin: vi.fn() }))
 vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { from: vi.fn() } }))
 
 import { PATCH } from '../route'
+import { postFingerprint } from '@/lib/campaign/daily-plan-ai-review'
 import { requirePaidClientAccess } from '@/lib/auth/client-access'
+import { requireGlobalAdmin } from '@/lib/auth/require-admin'
 import { supabaseAdmin } from '@/lib/supabase'
 
 const mockAccess = vi.mocked(requirePaidClientAccess)
@@ -494,5 +497,161 @@ describe('campaign daily Post review — concurrent state', () => {
 
     expect(response.status).toBe(409)
     expect((await response.json()).error).toBe('REVIEW_STATE_INVALID')
+  })
+})
+
+describe('campaign daily Post review — an agent\'s approval', () => {
+  const AI_CHECKLIST = PASS_CHECKLIST.map(item => ({ ...item, judge: 'AI' }))
+  const ASSET = { id: ASSET_ID, storage_url: 'https://assets.test/post.png', mime_type: 'image/png', status: 'analyzed', archived_at: null }
+
+  function aiRequest(overrides: Record<string, unknown> = {}) {
+    return new NextRequest(`http://localhost/api/clients/${CLIENT_ID}/campaign-daily-plan/post-review`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'approve_ai',
+        campaign_id: CAMPAIGN_ID,
+        plan_id: PLAN_ID,
+        expected_plan_revision: PLAN_REVISION,
+        expected_review_revision: null,
+        date: DATE,
+        expected_post_fingerprint: postFingerprint(planData().bundles[0].post),
+        reviewer_agent: 'review-window',
+        producer_agent: 'copy-window',
+        reviewed_at: '2026-09-02T00:00:00.000Z',
+        summary: 'Checked against the tour page.',
+        checklist_ai: AI_CHECKLIST,
+        ...overrides,
+      }),
+    })
+  }
+
+  function staff(ok = true) {
+    allow()
+    vi.mocked(requireGlobalAdmin).mockResolvedValue((ok ? { ok: true, user: { id: USER_ID } } : { ok: false, status: 403, error: 'Forbidden' }) as never)
+  }
+
+  /** Switch read, plan read, then (when reached) picture read and the guarded write. */
+  function stub(opts: { enabled?: unknown; plan?: ReturnType<typeof planData>; saved?: unknown } = {}) {
+    const enabled = 'enabled' in opts ? opts.enabled : true
+    mockFrom.mockReturnValueOnce(chain('maybeSingle', { data: { factory_config: { ai_review: { enabled } } }, error: null }) as never)
+    stubLatestPlan(opts.plan)
+    const write = chain('maybeSingle', { data: 'saved' in opts ? opts.saved : { id: PLAN_ID }, error: null })
+    mockFrom.mockReturnValueOnce(chain('maybeSingle', { data: ASSET, error: null }) as never).mockReturnValueOnce(write as never)
+    return write
+  }
+
+  beforeEach(() => {
+    mockFrom.mockReset()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-09-02T03:00:00.000Z'))
+  })
+  afterEach(() => vi.useRealTimers())
+
+  const answer = async (req: NextRequest) => {
+    const response = await PATCH(req, params())
+    return { status: response.status, error: (await response.json()).error }
+  }
+
+  it('stores it as an agent\'s review, with the server\'s own checks, bound to this plan version', async () => {
+    staff()
+    const write = stub()
+
+    expect((await PATCH(aiRequest(), params())).status).toBe(200)
+
+    const stored = write.update.mock.calls[0][0].plan_data.review_meta
+    expect(stored.plan_revision).toBe(PLAN_REVISION)
+    expect(stored.posts[DATE]).toMatchObject({
+      verdict: 'PASS', reason: null, reviewer_role: 'ai-agent', reviewed_by_user_id: USER_ID,
+      ai_review: { reviewer_agent: 'review-window', producer_agent: 'copy-window', reviewed_at: '2026-09-02T00:00:00.000Z', submitted_by: 'reviewer@example.test', post_fingerprint: postFingerprint(planData().bundles[0].post) },
+    })
+    expect(stored.posts[DATE].checklist.map((i: { judge: string }) => i.judge)).toEqual(['AI', 'AI', 'AI', 'AI', 'AI', 'AUTO', 'AUTO'])
+    expect(write.is).toHaveBeenCalledWith('plan_data->review_meta', null)
+  })
+
+  it('🔴 needs an internal staff account: a client-scoped admin is refused before anything is read', async () => {
+    staff(false)
+    expect(await answer(aiRequest())).toEqual({ status: 403, error: 'ADMIN_REVIEW_REQUIRED' })
+    expect(mockFrom).not.toHaveBeenCalled()
+  })
+
+  it.each([[false], [undefined], ['true']])('🔴 refuses when the client switch is %s', async (enabled) => {
+    staff()
+    const write = stub({ enabled })
+    expect(await answer(aiRequest())).toEqual({ status: 403, error: 'AI_REVIEW_NOT_ENABLED' })
+    expect(write.update).not.toHaveBeenCalled()
+  })
+
+  it('🔴 refuses the producer reviewing its own Post', async () => {
+    staff()
+    expect(await answer(aiRequest({ producer_agent: 'REVIEW-WINDOW' }))).toEqual({ status: 400, error: 'INVALID_AI_REVIEW' })
+    expect(mockFrom).not.toHaveBeenCalled()
+  })
+
+  it('🔴 refuses a missing check', async () => {
+    staff()
+    expect(await answer(aiRequest({ checklist_ai: AI_CHECKLIST.slice(1) }))).toEqual({ status: 400, error: 'INVALID_CHECKLIST' })
+    expect(mockFrom).not.toHaveBeenCalled()
+  })
+
+  it('🔴 a person sent it back: the agent cannot pass it over them', async () => {
+    staff()
+    const rejected = {
+      verdict: 'NEEDS_REVISION', reason: 'Wrong city', reviewed_at: '2026-09-01T16:00:00.000Z', reviewed_by_user_id: USER_ID,
+      reviewer_role: 'admin', checklist: REVISION_CHECKLIST,
+    }
+    const write = stub({ plan: planData(reviewMeta({ posts: { [DATE]: rejected } })) })
+    expect(await answer(aiRequest({ expected_review_revision: REVIEW_REVISION }))).toEqual({ status: 409, error: 'HUMAN_REVIEW_EXISTS' })
+    expect(write.update).not.toHaveBeenCalled()
+  })
+
+  it('🔴 refuses another version of the plan, and a review made before this version', async () => {
+    staff()
+    stub()
+    expect(await answer(aiRequest({ expected_plan_revision: '2026-08-01T00:00:00.000Z' }))).toEqual({ status: 409, error: 'PLAN_REVISION_MISMATCH' })
+    mockFrom.mockReset()
+    const write = stub()
+    expect(await answer(aiRequest({ reviewed_at: '2026-09-01T15:00:00.000Z' }))).toEqual({ status: 422, error: 'AI_REVIEW_OUTDATED' })
+    expect(write.update).not.toHaveBeenCalled()
+  })
+
+  it('🔴 refuses when the Post was edited in place after the agent read it (same plan version)', async () => {
+    staff()
+    const plan = planData()
+    plan.bundles[0].post.body = 'Another body'
+    const write = stub({ plan })
+    expect(await answer(aiRequest())).toEqual({ status: 409, error: 'POST_CHANGED' })
+    expect(write.update).not.toHaveBeenCalled()
+  })
+
+  it('🔴 the server\'s own checks still decide: a CTA link in the text blocks it', async () => {
+    staff()
+    const plan = planData()
+    plan.bundles[0].post.body = 'Book at https://example.test/tour'
+    const write = stub({ plan })
+    expect(await answer(aiRequest({ expected_post_fingerprint: postFingerprint(plan.bundles[0].post) }))).toEqual({ status: 422, error: 'AUTO_CHECKS_FAILED' })
+    expect(write.update).not.toHaveBeenCalled()
+  })
+
+  it('loses to a person who decided in between', async () => {
+    staff()
+    stub({ saved: null })
+    expect(await answer(aiRequest())).toEqual({ status: 409, error: 'REVIEW_CONFLICT' })
+  })
+
+  it('a person can still overrule it afterwards', async () => {
+    allow()
+    const ai = {
+      verdict: 'PASS', reason: null, reviewed_at: '2026-09-02T00:00:00.000Z', reviewed_by_user_id: USER_ID, reviewer_role: 'ai-agent',
+      checklist: AI_CHECKLIST, ai_review: { reviewer_agent: 'a-1', producer_agent: 'b-1', reviewed_at: '2026-09-02T00:00:00.000Z', summary: 's', submitted_by: 'x', post_fingerprint: 'f' },
+    }
+    stubLatestPlan(planData(reviewMeta({ posts: { [DATE]: ai } })))
+    const write = chain('maybeSingle', { data: { id: PLAN_ID }, error: null })
+    mockFrom.mockReturnValueOnce(write as never)
+    const response = await PATCH(request({ expected_review_revision: REVIEW_REVISION, verdict: 'NEEDS_REVISION', reason: 'Wrong city', checklist_human: REVISION_CHECKLIST }), params())
+    expect(response.status).toBe(200)
+    const stored = write.update.mock.calls[0][0].plan_data.review_meta.posts[DATE]
+    expect(stored).toMatchObject({ verdict: 'NEEDS_REVISION', reviewer_role: 'admin' })
+    expect(stored.ai_review).toBeUndefined()
   })
 })

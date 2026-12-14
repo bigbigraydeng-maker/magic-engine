@@ -66,7 +66,7 @@ export function parseAiReviewBody(body: Record<string, unknown>): { ok: true; in
   if (!AGENT_ID.test(input.reviewerAgent)) return { ok: false, error: 'reviewer_agent is required (an agent id)' }
   if (!AGENT_ID.test(input.producerAgent)) return { ok: false, error: 'producer_agent is required (an agent id)' }
   if (input.reviewerAgent.toLowerCase() === input.producerAgent.toLowerCase()) {
-    return { ok: false, error: 'the producer cannot review its own film' }
+    return { ok: false, error: 'the producer cannot review its own work' }
   }
   if (!Number.isFinite(Date.parse(input.reviewedAt))) return { ok: false, error: 'reviewed_at must be an ISO time' }
   if (!DAY.test(input.scheduledFor)) return { ok: false, error: 'scheduled_for must be YYYY-MM-DD' }
@@ -74,13 +74,21 @@ export function parseAiReviewBody(body: Record<string, unknown>): { ok: true; in
   return { ok: true, input }
 }
 
-/** The review must be recent and of the film as it stands now; the publish day must not be past. */
-function timingError(input: AiReviewInput, wo: Record<string, unknown>, now: Date): string | null {
-  const reviewed = Date.parse(input.reviewedAt)
+/** A review must be recent and of the content as it stands now. `changedAt` unreadable counts as changed. */
+export function aiReviewAgeError(reviewedAt: string, changedAt: string, now: Date, what: 'film' | 'post'): string | null {
+  const reviewed = Date.parse(reviewedAt)
+  if (!Number.isFinite(reviewed)) return 'reviewed_at must be an ISO time'
   if (reviewed > now.getTime() + CLOCK_SKEW_MS) return 'reviewed_at is in the future'
   if (now.getTime() - reviewed > MAX_REVIEW_AGE_MS) return 'the review is older than 7 days'
-  const changed = Date.parse(text(wo.updated_at))
-  if (!Number.isFinite(changed) || reviewed < changed) return 'the film changed after it was reviewed; review it again'
+  const changed = Date.parse(changedAt)
+  if (!Number.isFinite(changed) || reviewed < changed) return `the ${what} changed after it was reviewed; review it again`
+  return null
+}
+
+/** The review must be recent and of the film as it stands now; the publish day must not be past. */
+function timingError(input: AiReviewInput, wo: Record<string, unknown>, now: Date): string | null {
+  const age = aiReviewAgeError(input.reviewedAt, text(wo.updated_at), now, 'film')
+  if (age) return age
   if (input.scheduledFor < nzDay(now)) return 'scheduled_for is already past'
   const weekly = text(rec(rec(wo.brief).weekly_pack).publish_on)
   if (weekly && weekly !== input.scheduledFor) return `scheduled_for does not match the order's publish day ${weekly}`

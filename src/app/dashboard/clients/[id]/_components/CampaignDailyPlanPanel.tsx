@@ -45,6 +45,8 @@ interface PostReview {
   reason: string | null
   reviewed_at: string
   is_current: boolean
+  /** 'ai' = an agent reviewed it, no person did. */
+  reviewed_by?: 'ai' | 'person'
 }
 
 interface DailyBundle {
@@ -464,7 +466,7 @@ export function CampaignDailyPlanPanel({ clientId, campaignId }: Props) {
                     {selectedPostPassed && (
                       <div className="mb-2 rounded-lg border border-[#5C8A4A]/20 bg-[#5C8A4A]/8 px-3 py-2">
                         <p className="text-xs font-semibold text-[#5C8A4A]">✓ 这一天的 Facebook Post 已通过</p>
-                        <p className="mt-0.5 text-[11px] text-me-charcoal/45">仍未排期、未发布；这里只代表 Post 人工审核通过。</p>
+                        <p className="mt-0.5 text-[11px] text-me-charcoal/45">仍未排期、未发布；这里只代表 Post 审核通过（人审或 AI 审）。</p>
                       </div>
                     )}
                     {selectedBundle.post_image ? (
@@ -607,7 +609,7 @@ export function CampaignDailyPlanPanel({ clientId, campaignId }: Props) {
                           </button>
                         )}
                         {selectedPostPassed && (
-                          <span className="rounded-md bg-[#5C8A4A]/12 px-3 py-1.5 text-xs font-semibold text-[#5C8A4A]">✓ Post 已通过</span>
+                          <span className="rounded-md bg-[#5C8A4A]/12 px-3 py-1.5 text-xs font-semibold text-[#5C8A4A]">{selectedBundle.post_review?.reviewed_by === 'ai' ? '✓ AI 审过，Post 已通过' : '✓ Post 已通过'}</span>
                         )}
                         <button
                           type="button"
@@ -623,7 +625,7 @@ export function CampaignDailyPlanPanel({ clientId, campaignId }: Props) {
                       </p>
                       {reviewError && <p className="text-[11px] text-[#C2453A]">{reviewError}</p>}
                       <p className="text-[11px] leading-relaxed text-me-charcoal/40">
-                        这里只记录该 Facebook Post 的人工审阅；不代表事实核验、Story/Reel 通过、生成、排期、Provider 或发布授权。
+                        这里只记录该 Facebook Post 的审阅（AI 审的会标「AI 审过」）；不代表事实核验、Story/Reel 通过、生成、排期、Provider 或发布授权。
                       </p>
                     </div>
                   </>
@@ -854,7 +856,7 @@ function EmptySlot() {
 
 function PostReviewBadge({ review }: { review: PostReview | null | undefined }) {
   if (review?.verdict === 'PASS' && review.is_current) {
-    return <span className="rounded-full bg-[#5C8A4A]/12 px-2 py-0.5 text-[11px] font-medium text-[#5C8A4A]">已批</span>
+    return <span className="rounded-full bg-[#5C8A4A]/12 px-2 py-0.5 text-[11px] font-medium text-[#5C8A4A]">{review.reviewed_by === 'ai' ? 'AI 审过' : '已批'}</span>
   }
   if (review?.verdict === 'PASS') {
     return <span className="rounded-full bg-[#C2453A]/10 px-2 py-0.5 text-[11px] font-medium text-[#C2453A]">已失效，需重审</span>

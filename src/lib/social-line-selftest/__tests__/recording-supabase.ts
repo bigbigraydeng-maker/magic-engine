@@ -10,7 +10,7 @@ export type Row = Record<string, unknown>
 export type FakeDb = Record<string, Row[]>
 
 export interface Filter {
-  op: 'eq' | 'neq' | 'in' | 'is' | 'gte' | 'lte' | 'lt' | 'gt'
+  op: 'eq' | 'neq' | 'in' | 'is' | 'gte' | 'lte' | 'lt' | 'gt' | 'or'
   col: string
   val: unknown
 }
@@ -34,7 +34,23 @@ function valueAt(row: Row, col: string): unknown {
   return v
 }
 
+/** `a.is.null,b->>c.neq.x`：照 Postgres，空值跟什么比都不成立（所以 neq 拿不到空值的行）。认不得的写法直接报错。 */
+function matchesOr(row: Row, expr: string): boolean {
+  return expr.split(',').some((part) => {
+    const m = /^(.+)\.(is|eq|neq)\.([^.]+)$/.exec(part)
+    if (!m) throw new Error(`recording supabase: .or() 里有没实现的写法 ${part}`)
+    const v = valueAt(row, m[1])
+    const isNull = v === null || v === undefined
+    if (m[2] === 'is') {
+      if (m[3] !== 'null') throw new Error(`recording supabase: .or() 里有没实现的写法 ${part}`)
+      return isNull
+    }
+    return !isNull && (m[2] === 'eq' ? v === m[3] : v !== m[3])
+  })
+}
+
 function matches(row: Row, f: Filter): boolean {
+  if (f.op === 'or') return matchesOr(row, f.col)
   const v = valueAt(row, f.col)
   switch (f.op) {
     case 'eq': return v === f.val
@@ -123,6 +139,7 @@ export function makeRecordingSupabase(db: FakeDb = {}): RecordingSupabase {
       neq(col: string, val: unknown) { filters.push({ op: 'neq', col, val }); return b },
       in(col: string, val: unknown) { filters.push({ op: 'in', col, val }); return b },
       is(col: string, val: unknown) { filters.push({ op: 'is', col, val }); return b },
+      or(expr: string) { filters.push({ op: 'or', col: expr, val: null }); return b },
       gte(col: string, val: unknown) { filters.push({ op: 'gte', col, val }); return b },
       lte(col: string, val: unknown) { filters.push({ op: 'lte', col, val }); return b },
       lt(col: string, val: unknown) { filters.push({ op: 'lt', col, val }); return b },
