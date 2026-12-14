@@ -24,7 +24,7 @@ const WHAT: Record<string, string> = {
   excluded: '这条 Reel 加了排除标记，到了发布日系统没有公开它，原来的自动授权已作废。',
   missed: '周卡上批过的这条 Reel 错过了发布日，没有补发。',
   failed: '这条 Reel 到日转公开失败了，仍是 Facebook 草稿。',
-  unknown: '这条 Reel 到日转公开时程序中断或记账失败，不确定 Facebook 上是否已公开。',
+  unknown: '这条 Reel 到日转公开时出错或中断，没能确认 Facebook 上是否已公开。',
   overdue: '周卡上批过的这条 Reel 过了发布日还没发出去，定时任务没处理到它。',
   comment: '这条 Reel 已经按日公开了，但第一条评论（订团链接）没发上，客人看不到报名入口。',
 }

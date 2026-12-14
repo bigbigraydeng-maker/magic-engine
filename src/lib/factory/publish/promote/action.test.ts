@@ -40,6 +40,8 @@ interface World {
   seq: number
   afterPromoteDescription: string | null
   onPromote: (() => void) | null
+  /** What Facebook looks like once the go-public call has answered with an error. */
+  onPromoteError: (() => void) | null
   onComment: (() => Promise<void>) | null
   failCas: number
   promoteEstimated: boolean
@@ -63,7 +65,7 @@ function makeWorld(): World {
     target: { platform: 'facebook', page_id: PAGE, expect_brand: 'Acme', client_id: CLIENT_ID },
     log: [], alerts: [], orderWriteFails: 0, promoteError: null, commentError: null, readError: null,
     redlineWord: 'badword', seq: 0, afterPromoteDescription: null,
-    onPromote: null, onComment: null, failCas: 0, promoteEstimated: false,
+    onPromote: null, onPromoteError: null, onComment: null, failCas: 0, promoteEstimated: false,
     items: [], workLogs: [], itemError: null, logError: null,
   }
 }
@@ -111,7 +113,7 @@ function makeDeps(w: World): PromoteDeps {
       },
       async promote() {
         w.log.push('meta.promote')
-        if (w.promoteError) throw w.promoteError
+        if (w.promoteError) { w.onPromoteError?.(); throw w.promoteError }
         w.meta.published = true
         if (w.afterPromoteDescription !== null) w.meta.description = w.afterPromoteDescription
         w.onPromote?.()
@@ -329,6 +331,75 @@ describe('转公开主链路', () => {
     expect(w.order.published_ref['video_state']).toBe('DRAFT')
     w.promoteError = null
     expect((await confirm(await tokenOf())).ok).toBe(true)
+  })
+
+  it('Meta 报错但其实已公开:回读到公开 → 按本次公开收尾(两处记账、发首评),不说「仍是草稿」', async () => {
+    const token = await tokenOf()
+    w.promoteError = new Error('FB 500 access_token=EAABSECRETSECRETSECRET123')
+    w.onPromoteError = () => { w.meta.published = true; w.now += 17_000 }
+    const r = await confirm(token)
+    expect(r.ok && r.kind).toBe('promoted')
+    expect(w.order.published_ref['video_state']).toBe('PUBLISHED')
+    expect(w.row?.payload['video_state']).toBe('PUBLISHED')
+    // the moment Facebook was called, marked as an estimate: never a later "now"
+    expect(w.order.published_ref['published_at']).toBe(new Date(T0).toISOString())
+    expect(w.order.published_ref['published_at_estimated']).toBe(true)
+    expect(w.log.filter((x) => x === 'comment')).toHaveLength(1)
+    expect(auth().status).toBe('consumed')
+    expect(String(auth().recovered_from_error)).toContain('FB 500')
+    expect(JSON.stringify(w.row?.payload)).not.toContain('EAABSECRET')
+    expect(w.alerts.join('|')).toContain('回读已公开')
+    expect(w.log.filter((x) => x === 'meta.promote')).toHaveLength(1)
+  })
+
+  it('Meta 报错且真没公开:回读确认后才说仍是草稿', async () => {
+    w.promoteError = new Error('FB 500')
+    const r = await confirm(await tokenOf())
+    expect(!r.ok && r.status).toBe(502)
+    expect(err(r)).toContain('已回读确认仍是草稿')
+    expect(w.log).not.toContain('comment')
+    expect(auth().recovered_from_error).toBeUndefined()
+  })
+
+  it('Meta 报错、回读也失败:说不确定,留住调用时间;之后读到已公开只同步,时间用那次调用的', async () => {
+    const token = await tokenOf()
+    w.promoteError = new Error('FB 500')
+    w.onPromoteError = () => { w.readError = new Error('graph down') }
+    const r = await confirm(token)
+    expect(!r.ok && r.status).toBe(502)
+    expect(err(r)).toContain('不确定有没有公开')
+    expect(err(r)).not.toContain('草稿')
+    expect(String(auth().fail_reason)).toContain('结果不明')
+    expect(auth().promote_called_at).toBe(new Date(T0).toISOString())
+    expect(w.order.published_ref['video_state']).toBe('DRAFT')
+    expect(w.log).not.toContain('comment')
+
+    w.readError = null
+    w.meta.published = true
+    w.now += 3_600_000
+    const second = await confirm(await tokenOf())
+    expect(second.ok && second.kind).toBe('synced')
+    expect(w.order.published_ref['published_at']).toBe(new Date(T0).toISOString())
+    expect(w.log.filter((x) => x === 'meta.promote')).toHaveLength(1)
+  })
+
+  it('回读没拿到公开状态这一项 → 也算不确定,不当成草稿', async () => {
+    const token = await tokenOf()
+    w.promoteError = new Error('FB 500')
+    w.onPromoteError = () => { w.meta = { ...w.meta, published: false, publishedUnconfirmed: true } }
+    const r = await confirm(token)
+    expect(err(r)).toContain('不确定有没有公开')
+    expect(auth().promote_called_at).toBe(new Date(T0).toISOString())
+  })
+
+  it('调用时间没写进回执 → 不调 Facebook(否则报错后没有时间可留)', async () => {
+    const token = await tokenOf()
+    const base = deps.store.casPayload.bind(deps.store)
+    deps = { ...deps, store: { ...deps.store, casPayload: async (id, c, rev, next) =>
+      (next['promote_authorization'] as Record<string, unknown> | undefined)?.['promote_called_at'] ? false : base(id, c, rev, next) } }
+    const r = await confirm(token)
+    expect(!r.ok && r.status).toBe(409)
+    expect(w.log).not.toContain('meta.promote')
   })
 
   it('首评失败不回滚公开:回执标 failed + needs_attention + 告警', async () => {
@@ -1025,6 +1096,30 @@ describe('按日公开:批卡授权 → 到日执行', async () => {
     const r = await run()
     expect(r.outcome).toBe('failed')
     expect(r.needs_person).toBe(true)
+  })
+
+  it('到点公开时 Facebook 报错但其实已公开 → 记成已公开、授权用完,不叫人', async () => {
+    withPublishOn(DAY)
+    await approve()
+    w.promoteError = new Error('FB 500')
+    w.onPromoteError = () => { w.meta.published = true }
+    const r = await run()
+    expect(r).toMatchObject({ outcome: 'published', needs_person: false })
+    expect(grant()).toMatchObject({ status: 'consumed', reason: 'promoted' })
+    expect(w.order.published_ref['video_state']).toBe('PUBLISHED')
+    expect(w.log.filter((l) => l === 'meta.promote')).toHaveLength(1)
+  })
+
+  it('到点公开时 Facebook 报错、回读也失败 → 记「结果不明」,不记失败、不说草稿', async () => {
+    withPublishOn(DAY)
+    await approve()
+    w.promoteError = new Error('FB 500')
+    w.onPromoteError = () => { w.readError = new Error('graph down') }
+    const r = await run()
+    expect(r).toMatchObject({ outcome: 'unknown', needs_person: true })
+    expect(r.reason).not.toContain('草稿')
+    expect(grant()?.status).toBe('unknown')
+    expect(String(grant()?.reason)).not.toContain('草稿')
   })
 
   it('公开了但首评没发上 → 记下原因,要人补链接', async () => {

@@ -49,6 +49,8 @@ export interface PromoteAuthorization {
   first_comment_status?: 'ok' | 'failed'
   post_publish_redline_hit?: string
   fail_reason?: string
+  /** Facebook answered the go-public call with this error, but a read-back showed the reel public. */
+  recovered_from_error?: string
   needs_attention?: boolean
   /** 「Reel 已公开」两笔回执(工作日志 + 执行事项)的去重标记:已为该工单写过。 */
   books_work_order_id?: string
@@ -80,6 +82,8 @@ export interface PromoteStore {
 
 export interface MetaReelView {
   published: boolean
+  /** Set when Meta answered without a readable `published` field: `published: false` then proves nothing. */
+  publishedUnconfirmed?: true
   /** 视频所属主页 id;Meta 不返回 = null(动作会拒绝)。 */
   fromId: string | null
   description: string

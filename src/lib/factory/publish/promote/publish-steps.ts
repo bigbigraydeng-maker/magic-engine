@@ -7,6 +7,7 @@
 
 import { isOnPlatformOrderStatus } from '@/lib/factory/platform-draft-status'
 import { sanitizeFailReason } from '../publish-display'
+import { readStateAfterError } from './error-readback'
 import { asRecord, redlineSurface } from './guards'
 import { fenced, mutatePayload, readAuth, withAuth } from './payload-lock'
 import type { PromoteContext } from './context'
@@ -23,12 +24,17 @@ export interface PublishedFacts {
   permalink: string | null
   /** true = 本次没有调用 Meta 转公开(早已公开或上次已完成)。 */
   synced: boolean
+  /** Facebook 报了这个错,但回读确认这一次已经公开。 */
+  recoveredFrom?: string
 }
 
-/** 显式释放租约(失败时立即可重试),并可顺带保留已知的真实发布时间。尽力而为,栅栏不符则不写。 */
+/**
+ * 显式释放租约(失败时立即可重试),并可顺带保留已知的真实发布时间。尽力而为,栅栏不符则不写。
+ * promote_called_at 默认清掉(= 确认没公开);结果不明时由调用方传回来留住,定时那边据此记「不明」。
+ */
 export async function releaseLease(
   deps: PromoteDeps, ref: { id: string; client_id: string }, attemptId: string,
-  status: AuthorizationStatus, reason: string, keep: Partial<{ published_at: string; published_at_estimated: boolean }> = {},
+  status: AuthorizationStatus, reason: string, keep: Partial<{ published_at: string; published_at_estimated: boolean; promote_called_at: string }> = {},
 ): Promise<void> {
   await mutatePayload(deps, ref, fenced(attemptId, (cur) => withAuth(cur, {
     status, fail_reason: sanitizeFailReason(reason), promote_called_at: undefined, ...keep,
@@ -47,16 +53,34 @@ export async function decidePublished(deps: PromoteDeps, ctx: PromoteContext, cl
     }
   }
   if (ctx.view.published) return decideAlreadyPublic(deps, ctx, ref, attemptId, auth)
-  const stamped = await mutatePayload(deps, ref, fenced(attemptId, (cur) => withAuth(cur, { promote_called_at: iso(deps) })), 3)
+  const calledAt = iso(deps)
+  const stamped = await mutatePayload(deps, ref, fenced(attemptId, (cur) => withAuth(cur, { promote_called_at: calledAt })), 3)
   if (!stamped.ok) return fail(409, '写调用时间失败或已被另一请求接管,未调用 Facebook')
   try {
     const out = await deps.meta.promote(ctx.target, ctx.videoId)
     return { publishedAt: out.published_at, estimated: out.published_at_estimated === true, permalink: out.permalink ?? ctx.view.permalink, synced: false }
   } catch (e) {
-    const reason = msgOf(e)
-    await releaseLease(deps, ref, attemptId, 'failed', reason)
-    return fail(502, `转公开失败,工单仍是草稿,可以重新预览再试: ${reason}`)
+    return settlePromoteError(deps, ctx, ref, attemptId, calledAt, msgOf(e))
   }
+}
+
+/** Facebook 报错不等于没公开:先回读,已公开按本次公开收尾,确认是草稿才说草稿,读不到就说不知道。 */
+async function settlePromoteError(
+  deps: PromoteDeps, ctx: PromoteContext, ref: { id: string; client_id: string }, attemptId: string,
+  calledAt: string, reason: string,
+): Promise<PublishedFacts | Fail> {
+  const after = await readStateAfterError(deps, ctx.target, ctx.videoId)
+  if (after.state === 'public') {
+    deps.alert(`Facebook 转公开时报错,但回读已公开,按已公开收尾 order=${ctx.order.id}: ${reason}`)
+    // 抢占前刚读到还是草稿,现在公开了 = 这一次调用生效;准确到秒的时间 Facebook 没给,用调用时间并标估算
+    return { publishedAt: calledAt, estimated: true, permalink: after.permalink ?? ctx.view.permalink, synced: false, recoveredFrom: reason }
+  }
+  if (after.state === 'draft') {
+    await releaseLease(deps, ref, attemptId, 'failed', reason)
+    return fail(502, `转公开失败,已回读确认仍是草稿,可以重新预览再试: ${reason}`)
+  }
+  await releaseLease(deps, ref, attemptId, 'failed', `结果不明(报错后没读到公开状态): ${reason}`, { promote_called_at: calledAt })
+  return fail(502, `Facebook 报错,之后也没读到这条的状态,不确定有没有公开。先到 Facebook 主页看:已公开就重新预览(只会同步记录),没公开再试: ${reason}`)
 }
 
 /** 视频在 Facebook 上已经公开(人手转过,或上次调用成功但没记上):取已知的真实时间,否则估算,再不行就拒绝。 */
@@ -78,7 +102,10 @@ async function decideAlreadyPublic(
 export async function writeTraffic(deps: PromoteDeps, ctx: PromoteContext, facts: PublishedFacts, attemptId: string): Promise<Fail | null> {
   const ref = { id: ctx.row.id, client_id: ctx.row.client_id }
   const done = await mutatePayload(deps, ref, fenced(attemptId, (cur) => ({
-    ...withAuth(cur, { published_at: facts.publishedAt, published_at_estimated: facts.estimated, late_backfill: facts.estimated }),
+    ...withAuth(cur, {
+      published_at: facts.publishedAt, published_at_estimated: facts.estimated, late_backfill: facts.estimated,
+      ...(facts.recoveredFrom ? { recovered_from_error: facts.recoveredFrom } : {}),
+    }),
     video_state: 'PUBLISHED', published_at: facts.publishedAt, published_at_estimated: facts.estimated,
     ...(facts.permalink ? { permalink: facts.permalink } : {}),
   })), 3)

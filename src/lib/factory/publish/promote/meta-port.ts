@@ -27,6 +27,7 @@ async function readReel(target: PublishTarget, videoId: string): Promise<MetaRee
   }
   return {
     published: json['published'] === true,
+    ...(typeof json['published'] === 'boolean' ? {} : { publishedUnconfirmed: true as const }),
     fromId: str(asRecord(json['from'])['id']),
     description: typeof json['description'] === 'string' ? json['description'] : '',
     updatedTime: str(json['updated_time']),

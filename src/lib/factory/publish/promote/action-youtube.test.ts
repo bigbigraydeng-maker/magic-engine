@@ -41,6 +41,8 @@ interface World {
   log: string[]
   alerts: string[]
   promoteError: Error | null
+  /** Facebook answered with promoteError, yet the film did go public. */
+  publicDespiteError: boolean
   orderWriteThrows: Error | null
 }
 
@@ -49,7 +51,7 @@ function makeWorld(): World {
     now: T0, seq: 0, published: false,
     orderRef: { platform: 'facebook', page_id: PAGE, video_id: VIDEO, video_state: 'DRAFT', published_at: '2026-10-19T00:00:00.000Z' },
     row: { id: ROW_ID, client_id: CLIENT_ID, payload: { work_order_id: ORDER_ID, platform: 'facebook', page_id: PAGE, video_id: VIDEO, video_state: 'DRAFT', published_at: '2026-10-19T00:00:00.000Z' } },
-    log: [], alerts: [], promoteError: null, orderWriteThrows: null,
+    log: [], alerts: [], promoteError: null, publicDespiteError: false, orderWriteThrows: null,
   }
 }
 
@@ -92,7 +94,7 @@ function makeDeps(w: World, youtube?: PromoteYouTube): PromoteDeps {
       async readReel() { return { published: w.published, fromId: PAGE, description: CAPTION, updatedTime: '2026-10-19T12:00:00.000Z', permalink: '/reel/2222222222/' } },
       async promote() {
         w.log.push('meta.promote')
-        if (w.promoteError) throw w.promoteError
+        if (w.promoteError) { w.published = w.publicDespiteError; throw w.promoteError }
         w.published = true
         return { platform: 'facebook', page_id: PAGE, post_id: VIDEO, video_id: VIDEO, published_at: new Date(w.now).toISOString(), permalink: '/reel/2222222222/', video_state: 'PUBLISHED' }
       },
@@ -419,6 +421,19 @@ describe('week card 「同意这一周」 also nods YouTube (PM 2026-12-07 「�
     w.promoteError = new Error('meta said no')
     expect((await atTheHour(deps)).outcome).not.toBe('published')
     expect(yt.calls.scheduled).toHaveLength(0)
+  })
+
+  it('Facebook answers with an error but the film did go public at the hour: the nod still counts, YouTube is told once and the record backs it', async () => {
+    const yt = recorder()
+    const deps = makeDeps(w, yt)
+    await armFromList(deps, { weekCardRunId: 'card-run-1' })
+    w.promoteError = new Error('FB 500')
+    w.publicDespiteError = true
+    expect((await atTheHour(deps)).outcome).toBe('published')
+    expect(yt.calls.scheduled).toHaveLength(1)
+    const run = yt.calls.scheduled[0]
+    expect(run.weekCard?.weekCardRunId).toBe('card-run-1')
+    expect(isRecordedClick([clickRecordFromPayload(w.row.payload)], goPublicEventFromWeekCardRun({ ...run, weekCard: run.weekCard! }))).toBe(true)
   })
 
   it('the run cannot be replayed: a second wake-up after publishing does nothing more on either side', async () => {
