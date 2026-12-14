@@ -97,6 +97,11 @@ export interface CampaignDailyPlanData {
    */
   review_meta?: CampaignDailyPostReviewMeta
   /**
+   * Fingerprints of Posts a person sent back in an earlier save of this plan. A new snapshot clears `review_meta`;
+   * without these an agent could then approve the very Post the person refused. People are not bound by the list.
+   */
+  human_rejected_posts?: string[]
+  /**
    * Publish-queue handoff receipt. This is still `no_publish`: it records
    * that the seven reviewed Facebook Posts are ready for the next workflow
    * step and that an Inngest event was emitted. It is not a schedule or
@@ -144,9 +149,25 @@ export interface CampaignDailyPostReviewDecision {
   verdict: CampaignDailyPostReviewVerdict
   reason: string | null
   reviewed_at: string
+  /** The signed-in account that sent the decision. For an AI review that account is not the reviewer. */
   reviewed_by_user_id: string
-  reviewer_role: 'admin' | 'client-viewer'
+  /** 'ai-agent' = an agent reviewed the Post (see `ai_review`), no person did. */
+  reviewer_role: 'admin' | 'client-viewer' | 'ai-agent'
   checklist: ContentCheckItemResult[]
+  /** Present only on an AI review. */
+  ai_review?: CampaignDailyPostAiReview
+}
+
+/** Who reviewed, who made it and when. The agent names are declarations: the server cannot tell which agent called. */
+export interface CampaignDailyPostAiReview {
+  reviewer_agent: string
+  producer_agent: string
+  /** When the agent looked at the Post (`reviewed_at` on the decision is when the server saved it). */
+  reviewed_at: string
+  summary: string
+  submitted_by: string
+  /** sha256 of the Post's words, link and picture id as reviewed. Edit any of them and the approval stops counting. */
+  post_fingerprint: string
 }
 
 export interface CampaignDailyPostReviewMeta {
@@ -225,14 +246,22 @@ const postReviewDecisionSchema = z
     reviewed_by_user_id: uuidLike,
     // Legacy decisions are treated as client-viewer so old PASS records can
     // never pass the new internal-admin publication gate.
-    reviewer_role: z.enum(['admin', 'client-viewer']).default('client-viewer'),
+    reviewer_role: z.enum(['admin', 'client-viewer', 'ai-agent']).default('client-viewer'),
     checklist: z.array(z.object({
       key: z.enum(CONTENT_CHECK_KEYS),
-      judge: z.enum(['AUTO', 'HUMAN']),
+      judge: z.enum(['AUTO', 'HUMAN', 'AI']),
       outcome: z.enum(['PASS', 'FAIL', 'NOT_MEASURED']),
       detail: z.string().nullable(),
       source_ref: z.string().nullable(),
     }).strict()).default([]),
+    ai_review: z.object({
+      reviewer_agent: z.string(),
+      producer_agent: z.string(),
+      reviewed_at: z.string().datetime(),
+      summary: z.string(),
+      submitted_by: z.string(),
+      post_fingerprint: z.string(),
+    }).strict().optional(),
   })
   .strict()
   .superRefine((value, ctx) => {
@@ -291,6 +320,29 @@ export const CampaignDailyPostReviewCommandSchema = z
   })
 
 export type CampaignDailyPostReviewCommand = z.infer<typeof CampaignDailyPostReviewCommandSchema>
+
+/**
+ * An agent's approval of one Post. Approve only: a Post that fails an AI review stays unreviewed, which already
+ * blocks it. Strict, so a caller cannot add a human checklist, a role or a verdict of its own. The values of the
+ * agent fields are checked by `daily-plan-ai-review`.
+ */
+export const CampaignDailyPostAiReviewCommandSchema = z
+  .object({
+    action: z.literal('approve_ai'),
+    campaign_id: uuidLike,
+    plan_id: uuidLike,
+    expected_plan_revision: z.string().datetime(),
+    expected_review_revision: uuidLike.nullable(),
+    date: dateStringSchema,
+    /** `post_fingerprint` the plan GET returned with the text the agent read. */
+    expected_post_fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+    reviewer_agent: z.string(),
+    producer_agent: z.string(),
+    reviewed_at: z.string(),
+    summary: z.string(),
+    checklist_ai: z.array(z.unknown()),
+  })
+  .strict()
 
 export const CampaignDailyPublishQueueCommandSchema = z.object({
   campaign_id: uuidLike,

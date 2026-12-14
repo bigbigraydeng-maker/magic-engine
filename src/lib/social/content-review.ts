@@ -20,7 +20,8 @@ export const CONTENT_CHECK_KEYS = [
 ] as const
 
 export type ContentCheckItemKey = (typeof CONTENT_CHECK_KEYS)[number]
-// 'AI' = a reviewing agent, never a person. Stored under review_ref.checklist_ai, never checklist_human.
+// 'AI' = a reviewing agent, never a person. Films store it under review_ref.checklist_ai, never checklist_human;
+// daily-plan Posts store it only in a decision whose reviewer_role is 'ai-agent'.
 export type CheckItemJudge = 'AUTO' | 'HUMAN' | 'AI'
 export type CheckItemOutcome = 'PASS' | 'FAIL' | 'NOT_MEASURED'
 
@@ -212,6 +213,14 @@ export function splitPostChecklist(items: readonly ContentCheckItemResult[]): {
 export function postChecklistPasses(items: readonly ContentCheckItemResult[]): boolean {
   const split = splitPostChecklist(items)
   return split.valid && checklistPasses(split.human) && checklistPasses(split.auto)
+}
+
+/** The same post checklist answered by a reviewing agent (judge 'AI'). One item signed by a person fails it. */
+export function aiPostChecklistPasses(items: readonly ContentCheckItemResult[]): boolean {
+  const ai = validateContentChecklist(items.filter(item => item.judge === 'AI'), POST_HUMAN_CHECK_KEYS, 'AI')
+  const auto = validateContentChecklist(items.filter(item => item.judge === 'AUTO'), POST_AUTO_CHECK_KEYS, 'AUTO')
+  return ai.ok && auto.ok && items.length === ai.items.length + auto.items.length &&
+    checklistPasses(ai.items) && checklistPasses(auto.items)
 }
 
 export function isValidContentSourceRef(value: string): boolean {

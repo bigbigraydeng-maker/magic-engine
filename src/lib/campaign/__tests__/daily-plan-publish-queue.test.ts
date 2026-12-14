@@ -9,6 +9,7 @@ vi.mock('@/lib/workflows/inngest-event', () => ({ sendInngestEvent: vi.fn() }))
 
 import { supabaseAdmin } from '@/lib/supabase'
 import { sendInngestEvent } from '@/lib/workflows/inngest-event'
+import { postFingerprint } from '../daily-plan-ai-review'
 import { writePublishQueueReceipt } from '../daily-plan-publish-queue'
 
 const mockFrom = vi.mocked(supabaseAdmin.from)
@@ -113,5 +114,34 @@ describe('writePublishQueueReceipt — the system replacing its own stale receip
     stub(planData({ publish_queue_meta: staleReceipt(SYSTEM) }))
     expect(await writePublishQueueReceipt({ clientId: CLIENT, command, createdByUserId: SYSTEM }))
       .toEqual({ ok: false, status: 409, error: 'PUBLISH_QUEUE_CONFLICT' })
+  })
+})
+
+describe('writePublishQueueReceipt — a Post an agent reviewed', () => {
+  const AI_REVIEW = { reviewer_agent: 'review-window', producer_agent: 'copy-window', reviewed_at: '2026-09-02T00:00:00.000Z', summary: 'checked', submitted_by: 'staff@example.test', post_fingerprint: postFingerprint(planData({}).bundles[0].post) }
+  const withDecision = (over: Record<string, unknown>) => {
+    const data = planData({})
+    Object.assign(data.review_meta.posts[DATE], {
+      reviewer_role: 'ai-agent', ai_review: AI_REVIEW, checklist: CHECKLIST.map(item => item.judge === 'HUMAN' ? { ...item, judge: 'AI' } : item), ...over,
+    })
+    return data
+  }
+  const write = () => writePublishQueueReceipt({ clientId: CLIENT, command, createdByUserId: SYSTEM })
+
+  it('is ready, like one a person passed', async () => {
+    stub(withDecision({}))
+    expect(await write()).toMatchObject({ ok: true, changed: true })
+  })
+
+  it.each([
+    ['its receipt is missing', { ai_review: undefined }],
+    ['the producer reviewed itself', { ai_review: { ...AI_REVIEW, producer_agent: 'review-window' } }],
+    ['it is filed as a person\'s', { reviewer_role: 'admin' }],
+    ['the Post was edited after the review', { ai_review: { ...AI_REVIEW, post_fingerprint: postFingerprint({ ...planData({}).bundles[0].post, body: 'before' }) } }],
+    ['a check is missing', { checklist: CHECKLIST.slice(1).map(item => item.judge === 'HUMAN' ? { ...item, judge: 'AI' } : item) }],
+  ])('🔴 is not ready when %s', async (_why, over) => {
+    stub(withDecision(over))
+    expect(await write()).toMatchObject({ ok: false, status: 422, error: 'POSTS_NOT_READY_FOR_PUBLISH_QUEUE' })
+    expect(mockSend).not.toHaveBeenCalled()
   })
 })

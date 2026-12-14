@@ -11,4 +11,5 @@ verify_how: ①老版 ME 库 cron_run_logs 里 reel-scheduled-go-public 合并�
 改动只有 src/lib/social/weekly-loop/fact-claims-en.ts 的停用词：you、we、they、who、ll、to、and、then。I、will、may、can、or 也可能是船名的一部分，没加，这些写法（还有「you'd cruise」）仍会被拦。
 真实文案改前改后对比（12-15，库里全部带 cruise 的 47 段：短视频文案、画面字幕、图文、留言回复）：识别有变化的 2 段；判定从拦变过的只有 ac236b77 这 1 段，图文 240460fe 前后都是过。
 不会再被碰巧拦下的写法：「Board the Victoria, then cruise…」，船名没有紧挨着 cruise，这条规则本来就认不出，以前是错报「then」才拦下。
+①已核（12-15 11:02 那轮）：ac236b77 从 blocked 变 armed，原因 all_gates_pass；同一轮别的片没有从拦变放。②等 12-16 18:30 后看。
 这次没改、以后还会碰到：「Three Gorges cruise」会认成船名「Gorges」，「Huangpu River cruise」会认成「Huangpu」，现有测试写明前一种是现状。还没排期的 6149a614、812221fd 用到了前一种。 谁定的：169 号窗口按 PM 12-10 的代码常设授权定。按 §11：频率 中 / IMPACT 高 / 收入 中 → P2，限时 12-16 12:00 前。

@@ -22,7 +22,7 @@ import {
   isReviewablePostDate,
   type CampaignDailyPlanData,
 } from '@/lib/campaign/daily-plan'
-import { postChecklistPasses } from '@/lib/social/content-review'
+import { postReviewPasses } from '@/lib/campaign/daily-plan-ai-review'
 import {
   findPriceGateBlocks,
   findStalePosterBlocks,
@@ -158,10 +158,7 @@ async function loadReviewedPlan(
   }
   const checklistReady = planData.bundles
     .filter(bundle => !!bundle.post)
-    .every(bundle => {
-      const decision = review.data.posts[bundle.date]
-      return decision?.verdict === 'PASS' && decision.reviewer_role === 'admin' && postChecklistPasses(decision.checklist)
-    })
+    .every(bundle => postReviewPasses(review.data.posts[bundle.date], bundle.post))
   if (!checklistReady) return conflict('REVIEW_CHECKLIST_REQUIRED')
   if (review.data.revision !== command.review_revision) return conflict('REVIEW_REVISION_MISMATCH')
 

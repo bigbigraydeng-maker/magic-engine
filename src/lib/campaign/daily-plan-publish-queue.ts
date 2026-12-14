@@ -24,7 +24,7 @@ import {
   type CampaignDailyPublishQueueMeta,
 } from '@/lib/campaign/daily-plan'
 import { CampaignDailyPublishMetaSchema } from '@/lib/campaign/daily-plan-publish'
-import { postChecklistPasses } from '@/lib/social/content-review'
+import { postReviewPasses } from '@/lib/campaign/daily-plan-ai-review'
 
 export const DAILY_PLAN_PUBLISH_QUEUE_READY_EVENT = 'daily_plan.publish_queue.ready' as const
 
@@ -103,14 +103,11 @@ async function loadPlan(clientId: string, command: CampaignDailyPublishQueueComm
   return { rowId: row.id, planData, planRevision, review: parsed.data }
 }
 
-/** Every Post must be PASS by an admin with a complete checklist. */
+/** Every Post must be PASS with a complete checklist, by internal staff or by a reviewing agent (recorded as one). */
 function uncheckedPosts(plan: LoadedPlan): Refusal | null {
   const dates = plan.planData.bundles
     .filter(bundle => !!bundle.post)
-    .filter(bundle => {
-      const review = plan.review.posts[bundle.date]
-      return !review || review.verdict !== 'PASS' || review.reviewer_role !== 'admin' || !postChecklistPasses(review.checklist)
-    })
+    .filter(bundle => !postReviewPasses(plan.review.posts[bundle.date], bundle.post))
     .map(bundle => bundle.date)
   if (dates.length === 0) return null
   return {

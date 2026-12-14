@@ -1,6 +1,7 @@
 /**
- * Per-client opt-in: may an agent review this client's films (clients.factory_config.ai_review.enabled)?
- * One reader, so the approval endpoint and the morning message agree on whose job a film in review is. Pure.
+ * Per-client opt-in: may an agent review this client's films and daily-plan image Posts
+ * (clients.factory_config.ai_review.enabled)? One reader, so both approval endpoints and the morning message agree on
+ * whose job a review is. Pure.
  * Anything but an explicit `true` means a person reviews.
  */
 export function aiReviewEnabled(factoryConfig: unknown): boolean {

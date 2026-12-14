@@ -11,7 +11,7 @@ vi.mock('@/lib/supabase', () => ({
 }))
 
 import { supabaseAdmin } from '@/lib/supabase'
-import { loadStewardFacts } from '../load'
+import { loadStewardFacts, REVIEW_COUNT_CAP } from '../load'
 import type { StewardInput } from '../types'
 
 const A = 'client-a'
@@ -73,6 +73,25 @@ describe('loadStewardFacts', () => {
       ['wo-1', 'Shanghai in 30 seconds', 'needs_link', '2026-12-15'],
       ['wo-2', 'Beijing walls', 'not_uploaded', '2026-12-16'],
     ])
+  })
+
+  it('🔴 广告素材不发布也批不了，不算进「等审」；没写交付类型的照样算成片，也不会被素材挤掉', async () => {
+    const data = db()
+    const asset = (n: number) => ({ id: `m${n}`, client_id: A, status: 'in_review', brief: { remotion: { deliverable: 'asset_only' } } })
+    data.content_work_orders = [
+      ...Array.from({ length: REVIEW_COUNT_CAP + 5 }, (_, i) => asset(i)),
+      { id: 'f1', client_id: A, status: 'in_review', brief: { remotion: { deliverable: 'reel' } } },
+      { id: 'f2', client_id: A, status: 'in_review', brief: { remotion: {} } },
+      { id: 'f3', client_id: A, status: 'in_review', brief: {} },
+    ]
+    setup(data)
+    expect((await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)).review).toMatchObject({ pending: 3, capped: false })
+  })
+
+  it('工单读不到 → 等审条数是「读不到」，不是 0', async () => {
+    const fake = setup()
+    fake.failTables.add('content_work_orders')
+    expect((await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)).review).toBe('unread')
   })
 
   it('🔴 只读、点名列、每条读都按这个客户过滤', async () => {

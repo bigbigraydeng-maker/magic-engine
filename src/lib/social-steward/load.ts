@@ -3,7 +3,8 @@
  *
  * 每一块单独读、单独兜底：哪块读不到就记 'unread'，消息里如实说「没读到」，不当成 0 条或「没事」，
  * 也不连累别的块。
- *   - 几条片等审：content_work_orders 里状态是 in_review 的条数（跟审核页同一个口径）；谁审看客户开没开 AI 审片
+ *   - 几条片等审：content_work_orders 里状态是 in_review 的成片条数；素材（asset_only）不发布、也批不了，不算（跟审核页同一个口径）。
+ *     谁审看客户开没开 AI 审片
  *   - 下一张周卡：复用今日待办的读法（loadHandledWeekPacks），点过同意 / 选了先不发 / 还开着
  *   - 周卡上的片：复用周卡自己的片单（loadTargetWeekReels），再读这些片的 YouTube 回执
  *   - 昨天到点的片：过去 24 小时「到点自动公开」那类 YouTube 回执，YouTube 跟没跟、为什么
@@ -60,6 +61,8 @@ async function readReview(db: SupabaseClient, clientId: string, aiReview: boolea
     .select('id')
     .eq('client_id', clientId)
     .eq('status', 'in_review')
+    // 在查询里就去掉素材，免得素材先把条数上限占满。没写交付类型的是成片。
+    .or('brief->remotion->>deliverable.is.null,brief->remotion->>deliverable.neq.asset_only')
     .limit(REVIEW_COUNT_CAP + 1)
   if (error) throw new Error(`review_read_failed: ${error.message}`)
   const n = Array.isArray(data) ? data.length : 0
