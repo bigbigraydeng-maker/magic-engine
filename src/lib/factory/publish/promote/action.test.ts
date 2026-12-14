@@ -372,7 +372,8 @@ describe('转公开主链路', () => {
     expect(!r.ok && r.status).toBe(502)
     expect(err(r)).toContain('不确定有没有公开')
     expect(err(r)).not.toContain('草稿')
-    expect(String(auth().fail_reason)).toContain('结果不明(没读到状态: graph down')
+    expect(String(auth().fail_reason)).toContain('没读到状态: graph down')
+    expect(String(auth().fail_reason)).toContain('原报错: FB 500')
     expect(JSON.stringify([r, w.row?.payload])).not.toContain('EAABSECRET')
     expect(auth().outcome_unknown).toBe(true)
     expect(w.order.published_ref['video_state']).toBe('DRAFT')
@@ -405,6 +406,15 @@ describe('转公开主链路', () => {
     expect(err(r)).toContain('不确定有没有公开')
     expect(String(auth().fail_reason)).toContain('Facebook 收下了但还读不到公开')
     expect(auth().outcome_unknown).toBe(true)
+  })
+
+  it('原报错和回读报错都很长 → 回执里两个都留得下', async () => {
+    const token = await tokenOf()
+    w.promoteError = new Error(`FB 500 ${'first words '.repeat(40)}`)
+    w.onPromoteError = () => { w.readError = new Error(`read refused ${'second words '.repeat(40)}`) }
+    await confirm(token)
+    expect(String(auth().fail_reason)).toContain('FB 500')
+    expect(String(auth().fail_reason)).toContain('read refused')
   })
 
   it('上次结果不明、这次确认仍是草稿 → 「不明」的记号清掉', async () => {

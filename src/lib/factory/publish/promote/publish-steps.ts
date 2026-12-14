@@ -84,8 +84,9 @@ async function settlePromoteError(
     return fail(502, `转公开失败,报错后回读仍是草稿,可以重新预览再试: ${reason}`)
   }
   const why = after.state === 'draft' ? 'Facebook 收下了但还读不到公开' : `没读到状态: ${after.why}`
-  await releaseLease(deps, ref, attemptId, 'failed', `结果不明(${why}): ${reason}`, { outcome_unknown: true })
-  return fail(502, `不确定有没有公开。先到 Facebook 主页看:已公开就在视频工厂点「转为公开发布」(只会同步记录),没公开再试。${why}。原报错: ${reason}`)
+  // 回执只留 200 字:原报错和原因各截一段,谁也不把谁挤掉
+  await releaseLease(deps, ref, attemptId, 'failed', `结果不明。原报错: ${reason.slice(0, 100)}。${why.slice(0, 70)}`, { outcome_unknown: true })
+  return fail(502, `不确定有没有公开。先到 Facebook 主页看,再在视频工厂点「转为公开发布」(已公开的只会同步记录)。原报错: ${reason.slice(0, 100)}。${why}`)
 }
 
 /** 视频在 Facebook 上已经公开(人手转过,或上次调用成功但没记上):取已知的真实时间,否则估算,再不行就拒绝。 */

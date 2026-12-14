@@ -17,7 +17,7 @@ const STATUS_ZH: Record<string, string> = {
   claimed: '正在发',
   stale: '批后内容或日子变了，没发',
   missed: '错过了发布日，没发',
-  failed: '发失败，仍是草稿',
+  failed: '发失败，当时读到还是草稿',
   unknown: '结果不明（可能已公开），请到 Facebook 核对',
 }
 const REAUTH = new Set(['stale', 'missed', 'failed', 'unknown'])

@@ -36,7 +36,7 @@ const HOW: Record<string, string> = {
   overdue: '先到 Facebook 主页看这条有没有公开；没公开就在客户社媒页的周卡区把它撤回（显示「正在发」的等 10 分钟后定时任务会自己接手），等下一张周卡重排。',
   comment: '打开视频工厂找到这条 Reel，点「补发首评」（只补评论，不会再发一次）；补发成功后这条待办自己消失。',
   failed: '先到 Facebook 主页确认这条没有公开，再打开客户社媒页的周卡区看失败原因；改好后重新预览再授权。',
-  unknown: '先到 Facebook 主页看这条有没有公开：公开了就打开视频工厂点「转为公开发布」（只会同步记录），再到客户社媒页的周卡区把这条撤回；没公开就在周卡区撤回再授权。',
+  unknown: '先到 Facebook 主页看这条有没有公开，再打开视频工厂点「转为公开发布」：已公开的只会同步记录，没公开的会当场公开。做完到客户社媒页的周卡区把这条撤回，这条待办就会消失。',
 }
 
 /** Which to-do (if any) a grant needs. Waiting past its day means no run reached it. */
