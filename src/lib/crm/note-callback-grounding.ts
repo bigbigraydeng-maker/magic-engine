@@ -171,9 +171,28 @@ export interface CallbackGroundingContext {
   timeZone: string
 }
 
+// 只认「打电话这件事」紧挨着说在圣诞 / 新年后；「圣诞后出发」说的是出行，不算。
+const CALL_AFTER_HOLIDAY =
+  /\b(?:call(?:\s+(?:her|him|them|me))?(?:\s+back)?|ring(?:\s+(?:her|him|them|me))?(?:\s+back)?|contact(?:\s+(?:her|him|them|me))?|follow(?:\s*up)?)\s+after\s+(?:christmas|xmas|(?:the\s+)?new\s*year)|圣诞节?(?:之)?后(?:再)?(?:联系|回电|打)/i
+
+/**
+ * 原话说「圣诞 / 新年后再打」，排出来的回电却在这之前：这个时间不可信
+ * （CTS 2026-11-23 Wayne：「明天住院，圣诞后再打」被排成第二天）。
+ */
+export function callbackBeforeStatedHoliday(note: string, callbackIso: string, notedAt: Date, timeZone: string): boolean {
+  if (!CALL_AFTER_HOLIDAY.test(note)) return false
+  const at = new Date(callbackIso)
+  if (Number.isNaN(at.getTime()) || Number.isNaN(notedAt.getTime())) return false
+  const noted = localCalendarDate(notedAt, timeZone)
+  // 只在圣诞前那几个月记的笔记才有得比；一月说的「新年后」不能拿当年 12 月当界线。
+  if (noted.m < 10) return false
+  const cb = localCalendarDate(at, timeZone)
+  return dayNumber(cb) <= dayNumber({ y: noted.y, m: 12, d: 25 })
+}
+
 /** AI 读出的回电时刻是否站得住；站不住就置空，只有一个说法对不上时改成原话那一天。 */
 export function groundCallbackAt(note: string, aiCallback: string | null, ctx: CallbackGroundingContext): string | null {
-  if (!aiCallback) return null
+  if (!aiCallback || callbackBeforeStatedHoliday(note, aiCallback, ctx.now, ctx.timeZone)) return null
   const ai = new Date(aiCallback)
   if (Number.isNaN(ai.getTime())) return null
   const today = localCalendarDate(ctx.now, ctx.timeZone)

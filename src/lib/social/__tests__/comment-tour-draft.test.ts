@@ -12,6 +12,7 @@ import {
   parseModelPick,
   buildPickPrompt,
   resolvePostTour,
+  talksMoney,
   tourFactLines,
   validateTourDraft,
   type DraftModel,
@@ -127,8 +128,125 @@ describe('tourFactLines', () => {
     })
     expect(lines).toContain('Included: English-speaking tour guide')
     expect(lines).toContain('Not included: Travel insurance')
+    // Place names with "Grand" / "Hundred" and the plain fact "Entrance fees"
+    // are itinerary facts, not money talk: only an amount is.
     expect(lines).toContain('Highlight: Grand Canal cruise and the Hundred Flower Garden')
+    expect(lines).toContain('Highlight: Entrance fees and meals as specified in the itinerary')
     expect(lines.join('\n')).not.toMatch(/2,699|800/)
+  })
+
+  it.each([
+    'Included: Entrance fees',
+    'Included: Admission fees per itinerary',
+    'Not included: China visa fee (if required)',
+    'Not included: Tips for the driver',
+    'Highlight: Zhangjiajie Grand Canyon glass bridge',
+    'Highlight: Bezeklik Thousand Buddha Caves',
+    'Highlight: Tea in a thousand-year-old water town',
+    'Highlight: A thousand-year-old temple',
+  ])('keeps %j: an inclusion fact or a place name, not an amount', (line) => {
+    const [label, value] = line.split(': ')
+    const over = label === 'Included' ? { inclusions: [value] } : label === 'Not included' ? { exclusions: [value] } : { highlights: [value] }
+    const lines = tourFactLines({ ...LOOP, inclusions: [], exclusions: [], highlights: [], ...over })
+    expect(lines).toContain(line)
+  })
+
+  it.each([
+    'Not included: Gratuities approx 15 a day',
+    'Not included: Single room 950 extra',
+  ])('%j stays a fact here; its number keeps it out of public replies (privateOnlyLine)', (line) => {
+    const lines = tourFactLines({ ...LOOP, inclusions: [], exclusions: [line.split(': ')[1]], highlights: [] })
+    expect(lines).toContain(line)
+  })
+
+  it.each([
+    'Included: 20 euros of vouchers',
+    'Not included: About fifty pounds of spending',
+    'Highlight: Two thousand steps to the summit',
+    'Not included: About three grand all up',
+    'Not included: A hundred each for the show',
+    'Not included: 15 hundred for the upgrade',
+    'Not included: 900 NZ airport levy',
+    'Not included: 900NZD levy',
+    'Not included: 120 AU visa',
+    'Included: 门票费',
+    'Not included: 自费项目 200元',
+    'Included: 团价含早餐',
+    'Not included: 300 yuan',
+  ])('treats %j as money talk and leaves it out of the facts', (line) => {
+    const [label, value] = line.split(': ')
+    const over = label === 'Included' ? { inclusions: [value] } : label === 'Not included' ? { exclusions: [value] } : { highlights: [value] }
+    const lines = tourFactLines({ ...LOOP, inclusions: [], exclusions: [], highlights: [], ...over })
+    expect(lines).not.toContain(line)
+  })
+
+  it('keeps ordinary lines that only look a little like the new money words', () => {
+    const lines = tourFactLines({
+      ...LOOP,
+      inclusions: ['Extraordinary views from the hotel', 'Auckland airport transfers', 'Tipping point lookout walk'],
+      exclusions: [],
+      highlights: ['Safe and comfortable coaches'],
+    })
+    expect(lines).toContain('Included: Extraordinary views from the hotel')
+    expect(lines).toContain('Included: Auckland airport transfers')
+    expect(lines).toContain('Included: Tipping point lookout walk')
+    expect(lines).toContain('Highlight: Safe and comfortable coaches')
+  })
+})
+
+describe('talksMoney: full-width signs and offer words', () => {
+  it.each([
+    // Full-width signs and digits are folded to their plain form before matching.
+    ['￥2999', 'a full-width yen sign'],
+    ['＄2999', 'a full-width dollar sign'],
+    ['ＮＺＤ ２９９９', 'a full-width currency code and digits'],
+    ['８５％', 'a full-width percent sign'],
+    // The words added after review, one each.
+    ['About two grand all up', 'grand'],
+    ['Only 2,999 twin share this spring', 'twin share'],
+    ['Twin  Share room', 'twin share, any spacing or case'],
+    ['全团8折', '折'],
+    ['春季特惠', '特惠'],
+    ['早鸟名额', '早鸟'],
+    ['现在打折', '打折'],
+    // The reviewer's two catalog highlights.
+    ['早鸟特惠￥2999', 'the early-bird highlight'],
+  ])('%j is money talk (%s)', (text) => {
+    expect(talksMoney(text)).toBe(true)
+  })
+
+  it.each([
+    'Twin room with a lake view',
+    'A share of the harvest lunch',
+    'Grandmother-friendly pace',
+    'The grandest hall in the old town',
+    '早上出发，鸟瞰全城',
+    'Old town walk and a lake boat ride',
+    '10 Days',
+    '25 March 2027',
+  ])('%j is not', (text) => {
+    expect(talksMoney(text)).toBe(false)
+  })
+
+  it.each(['Grand Canal cruise', 'Thousand Island Lake', 'Hundred Flower Garden', 'Entrance fees', 'Tips for the driver'])(
+    '%j is an itinerary fact, not money talk',
+    (text) => {
+      expect(talksMoney(text)).toBe(false)
+    },
+  )
+
+  it.each(['two grand', 'Three thousand all up', 'a hundred each', '2 grand', 'a couple of hundred'])('%j is a spelled-out amount', (text) => {
+    expect(talksMoney(text)).toBe(true)
+  })
+
+  it('the two price highlights are not offered to the model as facts, and a draft that says them is thrown away', () => {
+    const priced = { ...LOOP, highlights: ['Only 2,999 twin share this spring', '早鸟特惠￥2999', 'Old town walk'] }
+    const lines = tourFactLines(priced)
+    expect(lines).toContain('Highlight: Old town walk')
+    expect(lines.join('\n')).not.toMatch(/2,999|2999|twin share|早鸟|特惠/)
+    for (const reply of ['Highlights include: Only 2,999 twin share this spring.', 'Highlights include: 早鸟特惠￥2999.']) {
+      expect(validateTourDraft(reply, ['Highlight: x'], priced, TODAY)).toEqual({ ok: false, reason: 'mentions_money' })
+    }
   })
 })
 

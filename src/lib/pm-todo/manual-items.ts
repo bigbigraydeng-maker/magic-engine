@@ -41,11 +41,15 @@ import { pushWeekPlanApprovalItems } from './week-plan-items'
 import { pushEmailReplyItems } from './email-reply-items'
 import { pushLeadFollowupItems } from './lead-followup-items'
 import { pushCatalogueFollowupItems } from './catalogue-followup-items'
+import { pushCatalogueAskItems } from './catalogue-ask-items'
+import { pushAiPickupWaitingItems } from './ai-pickup-waiting-items'
+import { pushTriggeredSendItems } from './triggered-send-items'
 import { pushBindingRequestItems } from './binding-request-items'
 import { pushPageBindingItems } from './page-binding-items'
 import { pushFacebookSyncFailingItems } from './facebook-sync-items'
 import { pushBrokenPageHoldItems } from './broken-page-hold-items'
 import { pushLeadSheetItems } from './lead-sheet-items'
+import { pushAdSignalWindowItems } from './ad-signal-window-items'
 import { foldRootCauseDuplicates } from './dedupe-root-cause'
 import { pushCalendarClosureItems } from './calendar-closure-items'
 import { pushToolLeadItems } from './tool-lead-items'
@@ -323,6 +327,11 @@ function infraPushers(supabase: SupabaseClient, clients: Map<string, ClientRow>,
     (b) => pushLeadSheetItems(supabase, b, now).catch((e) =>
       console.warn('[manual-items] 线索表格同步待办检查失败（不阻塞其他待办）:', e),
     ),
+    // 往 Meta 回报线索进展的每日任务停了 —— Meta 只收 7 天内的事件，过了截止日永远补不回
+    // （2026-11-15 Inngest 额度用完停了 8 天，两天的表单线索就这样丢了）
+    (b) => pushAdSignalWindowItems(supabase, b, now).catch((e) =>
+      console.warn('[manual-items] 回传时限检查失败（不阻塞其他待办）:', e),
+    ),
     // 日历上带日期的验证事项每天核对一遍 —— 读不到日历 / 巡检没跑成 / 没法自动核对都要摆到人眼前
     (b) => pushCalendarClosureItems(supabase, b, now).catch((e) =>
       console.warn('[manual-items] 日历到期事项巡检待办检查失败（不阻塞其他待办）:', e),
@@ -566,6 +575,18 @@ function clientPushers(supabase: SupabaseClient, clients: Map<string, ClientRow>
     // 发出目录之后挂着「AI 跟进中」却没人跟的客人 —— AI 的后续动作还没做成程序（跟进流程整套重排的第 0 刀）
     (b) => pushCatalogueFollowupItems(supabase, b, ids, now, nameOf).catch((e) =>
       console.warn('[manual-items] 发目录之后没人跟待办生成失败（不阻塞其他待办）:', e),
+    ),
+    // 员工留言写了要发目录、目录还没发出去 —— 留言本身不发信，要有人去「交给 AI 跟进」页点一次
+    (b) => pushCatalogueAskItems(supabase, b, ids, now, nameOf).catch((e) =>
+      console.warn('[manual-items] 留言要目录待办生成失败（不阻塞其他待办）:', e),
+    ),
+    // 有客人符合「交给 AI」的规则在等放行、最近几天没人点 —— 放行要有人点，没人点时得有东西喊
+    (b) => pushAiPickupWaitingItems(supabase, b, ids, now, nameOf).catch((e) =>
+      console.warn('[manual-items] 等放行待办生成失败（不阻塞其他待办）:', e),
+    ),
+    // ME 自己发出的信：结果不明 / 退信 / 投诉 / 回执没回来 / 钥匙出错 / 系统自动停了授权。读失败自己出一条待办。
+    (b) => pushTriggeredSendItems(supabase, b, ids, now, nameOf).catch((e) =>
+      console.warn('[manual-items] 自动发信待办生成失败（不阻塞其他待办）:', e),
     ),
     // 客户交了广告账户号等核实 —— 客户以为交上去了，不下发就没人知道（AD-SEC-3）
     (b) => pushBindingRequestItems(supabase, b, ids, now, nameOf).catch((e) =>

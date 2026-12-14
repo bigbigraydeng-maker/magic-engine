@@ -7,6 +7,9 @@
  * An idle account cannot cancel cards for the client's other accounts.
  * A delivering account that is stale blocks only cards that use its numbers.
  * A missing cap, target, or primary-result count is "cannot judge", not zero.
+ * Cost per primary result only judges a campaign whose own result type is the
+ * client's primary result. A video-views or reach campaign is never judged on
+ * leads or chats; an unknown result type is "cannot judge", never a lead.
  */
 
 import { DEFAULT_STALE_HOURS } from './settings'
@@ -17,6 +20,14 @@ const MIN_FORECAST_HOURS = 1
 
 export type PrimaryResultKind = 'lead' | 'messaging_started'
 
+/**
+ * The campaign's own result type against the client's primary result.
+ * primary = same kind, judge it; other = a different kind (video views, reach,
+ * engagement, traffic...), never judge it on the client's primary;
+ * unknown = cannot tell (no ad set settings, mixed ad sets, no client primary).
+ */
+export type CampaignResultFit = 'primary' | 'other' | 'unknown'
+
 export interface SpendRow {
   readonly accountId: string
   readonly campaignId: string
@@ -25,6 +36,8 @@ export interface SpendRow {
   readonly spendCents: number
   /** Count of the client's primary result. null = cannot judge, never zero. */
   readonly primaryCount: number | null
+  /** Only 'primary' rows are judged on cost per primary result. */
+  readonly resultFit: CampaignResultFit
   readonly currency: string | null
   readonly campaignLive: boolean
 }
@@ -181,7 +194,7 @@ function cplPauses(facts: BreakerFacts): PauseProposal[] {
   const window = cplWindow(facts)
   if (!window) return []
   return window.rows
-    .filter((row) => row.campaignLive && overPrimaryCost(row, window.line))
+    .filter((row) => row.campaignLive && row.resultFit === 'primary' && overPrimaryCost(row, window.line))
     .map((hit) => pauseOf(hit.primaryCount === 0 ? 'cpl_zero_leads' : 'cpl_over_target', hit, costSummary(facts, hit)))
 }
 
@@ -200,9 +213,14 @@ function costSummary(facts: BreakerFacts, row: SpendRow): string {
 function cplAlert(facts: BreakerFacts): AlertFinding | null {
   const window = cplWindow(facts)
   if (!window) return null
-  const blind = window.rows.some((row) => row.primaryCount === null && row.spendCents > window.line && row.campaignLive)
+  const blind = window.rows.some((row) => row.campaignLive && row.spendCents > window.line && cannotJudge(row))
   if (!blind) return null
-  return alert('primary_unreadable', '', '主结果数读不出来，没有出暂停卡。')
+  return alert('primary_unreadable', '', '有在投系列的主结果数或结果种类读不出来，没有出暂停卡。')
+}
+
+function cannotJudge(row: SpendRow): boolean {
+  if (row.resultFit === 'other') return false
+  return row.resultFit === 'unknown' || row.primaryCount === null
 }
 
 function policyPauses(facts: BreakerFacts): PauseProposal[] {
@@ -317,7 +335,8 @@ function groupCampaigns(rows: readonly SpendRow[]): SpendRow[] {
       continue
     }
     const primaryCount = prior.primaryCount === null || row.primaryCount === null ? null : prior.primaryCount + row.primaryCount
-    map.set(row.campaignId, { ...prior, spendCents: prior.spendCents + row.spendCents, primaryCount, campaignLive: prior.campaignLive || row.campaignLive })
+    const resultFit = prior.resultFit === row.resultFit ? prior.resultFit : 'unknown'
+    map.set(row.campaignId, { ...prior, spendCents: prior.spendCents + row.spendCents, primaryCount, resultFit, campaignLive: prior.campaignLive || row.campaignLive })
   }
   return [...map.values()]
 }

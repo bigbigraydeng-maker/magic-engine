@@ -178,7 +178,7 @@ async function insertPause(sb: SupabaseClient, clientId: string, plan: CardPlan,
   const before = { status: 'ACTIVE', name, daily_budget: null }
   const { error } = await sb.from('flywheel_actions').insert({
     client_id: clientId, execution_item_id: null, flywheel: 'ads', action_type: ADS_ACTION_TYPE.PAUSE_CAMPAIGN, execution_mode: 'third_party', vendor: 'meta', expected_metric: null,
-    payload: { status: 'holding', kind: 'pause', cardRunId: runId, fingerprint, expectedDecisionId: decisionId, campaign_id: plan.campaignId, ad_account_id: plan.accountId, objective: null, before, after: before, wrote: false, requestedBy: 'intraday-cap@internal', executionItemId: null },
+    payload: { status: 'holding', kind: 'pause', cardRunId: runId, fingerprint, expectedDecisionId: decisionId, campaign_id: plan.campaignId, ad_account_id: plan.accountId, objective: null, before, after: before, wrote: false, requestedBy: 'intraday-cap@internal', executionItemId: null, cardLifetime: 'nz_day', issuedAt: new Date().toISOString() },
   })
   if (error) throw new Error(error.message)
 }

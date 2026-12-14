@@ -140,3 +140,45 @@ describe('external clearance uses the measured length', () => {
     expect(remotionMusicClearance(external({ track_id: 'jade-river-journey' }), 15).verdict).toBe('pass')
   })
 })
+
+describe('Remotion clearance for tracks a human cleared for their whole length', () => {
+  // A list brief on a track whose registry entry is `none` with no cleanUntilSec.
+  const listBrief = (musicFile: string, musicStartSec: number) => ({
+    template: 'list',
+    props: {
+      brandColor: '#123456',
+      itemOverlayOpacity: 0.1,
+      logoFile: 'logo.png',
+      musicFile,
+      musicStartSec,
+      beats: Array.from({ length: 19 }, (_, i) => Number((i * 1.2).toFixed(3))),
+      hook: { clip: 'hook.mp4', lines: [{ badge: null, text: 'FROM' }, { badge: null, text: 'A$999' }, { badge: '9', text: 'DAYS' }] },
+      items: [
+        { text: 'FIRST STOP', clip: 'one.mp4', blurBackdrop: false },
+        { text: 'SECOND STOP', clip: 'two.mp4', blurBackdrop: false },
+        { text: 'THIRD STOP', clip: 'three.mp4', blurBackdrop: false },
+      ],
+      itemLabel: 'HIGHLIGHTS',
+      revealTitle: 'EXAMPLE TOUR.',
+      price: { backdropClip: 'price.mp4', fromLabel: 'FROM', currencyPrefix: 'A$', amount: 999, qualifier: 'PER PERSON', footnote: 'EXAMPLE' },
+    },
+  })
+
+  it('passes both shared river-pandas tracks at any start point', () => {
+    for (const [file, id] of [['river-pandas-peaks.mp3', 'river-pandas-peaks'], ['river-pandas-peaks-b2-2.mp3', 'river-pandas-peaks-b2-2']]) {
+      for (const start of [0, 36.785]) {
+        expect(remotionMusicClearance(listBrief(file, start))).toEqual({
+          verdict: 'pass', reason: '配乐已核无人声（全曲）', track_id: id, clean_until_sec: null,
+        })
+      }
+    }
+  })
+
+  it('keeps per-second limits for tracks cleared only up to a point', () => {
+    expect(remotionMusicClearance(listBrief('founders-at-dawn.mp3', 0))).toMatchObject({ verdict: 'pass', clean_until_sec: 27 })
+    expect(remotionMusicClearance(listBrief('founders-at-dawn.mp3', 5))).toMatchObject({
+      verdict: 'fail', reason: '配乐的无人声时长盖不住这条片子', clean_until_sec: 27,
+    })
+    expect(remotionMusicClearance(listBrief('jade-river-journey.mp3', 0))).toMatchObject({ verdict: 'fail', clean_until_sec: 20 })
+  })
+})

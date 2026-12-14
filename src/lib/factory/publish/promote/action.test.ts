@@ -1316,5 +1316,24 @@ describe('每日清单:服务端重建清单 → 逐条绑指纹放行 / 剔除'
     expect(r.items[0].outcome).toBe('armed')
     expect((await buildDailyList(ports(), { clientId: CLIENT_ID, now: new Date(w.now), switchOn: true, agentOn: true })).items).toHaveLength(0)
   })
+
+  it('周卡点同意带上 YouTube 的点头(PM 2026-12-07「跟」):授权上记着是哪张周卡;每日清单放行不带', async () => {
+    wire(DAY)
+    const item = await listed()
+    await decideDailyList(ports(), { clientId: CLIENT_ID, adminEmail: ADMIN, switchOn: true, agentOn: true, approve: [item], exclude: [], dryRun: false, now: new Date(w.now), requestId: 'r', youtubeFollows: { weekCardRunId: 'card-run-9' } })
+    expect(grant()?.youtube_follows).toEqual({ week_card_run_id: 'card-run-9' })
+    expect(grant()?.authorized_by).toBe(ADMIN)
+    w = makeWorld(); deps = makeDeps(w)
+    wire(DAY)
+    await decide({ approve: [await listed()] })
+    expect(grant()?.youtube_follows).toBeUndefined()
+  })
+
+  it('演练带着点头也不写任何东西', async () => {
+    wire(DAY)
+    const r = await decideDailyList(ports(), { clientId: CLIENT_ID, adminEmail: ADMIN, switchOn: true, agentOn: true, approve: [await listed()], exclude: [], dryRun: true, now: new Date(w.now), requestId: 'r', youtubeFollows: { weekCardRunId: 'card-run-9' } })
+    expect(r.items[0].outcome).toBe('would_arm')
+    expect(grant()).toBeNull()
+  })
 })
 

@@ -58,6 +58,7 @@ const STAGE_TEXT: Record<string, string> = {
   deposit_paid: '已付定金',
   paid_full: '已付全款',
   traveling_soon: '即将出行',
+  trip_completed: '已出行归来',
 }
 
 export function stageText(stage: string): string {

@@ -299,6 +299,9 @@ export function classifyNote(raw: string): NoteVerdict {
   return { outcome: 'spoke', do_not_contact: false }
 }
 
+/** 整句以「（他）不想去（某地）」结尾才算；后面还跟着条件（「三月不想去」「想晚点」）不算。 */
+const DOES_NOT_WANT_TO_GO = /^(?:(?:she|he|they|client|customer)\s+)?(?:does|do|did)(?:\s+not|n['’]t)\s+want\s+to\s+go(?:\s+to\s+[a-z]+)?\s*[.!]?$/i
+
 /**
  * 存量触点的结果值 —— **读的时候顺手重判一次**。
  *
@@ -321,6 +324,8 @@ export function reclassifyStoredOutcome(
   outcome: string | null | undefined,
   raw: string | null | undefined,
 ): string | null | undefined {
+  // 存量笔记落在兜底值 spoke、原话其实是「她不想去」：按「这次不去」读（软判决，邮件照常）。
+  if (outcome === 'spoke' && raw && DOES_NOT_WANT_TO_GO.test(raw.trim())) return 'not_interested_now'
   if (outcome !== 'not_interested' || !raw) return outcome
   return classifyNote(raw).outcome === 'not_interested_now' ? 'not_interested_now' : outcome
 }

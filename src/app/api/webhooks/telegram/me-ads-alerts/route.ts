@@ -25,11 +25,10 @@ function replyText(chatId: string, text: string): Promise<void> {
 
 export async function POST(req: NextRequest) {
   const secret = process.env.TELEGRAM_WEBHOOK_SECRET_ME?.trim()
-  if (secret) {
-    const header = req.headers.get('x-telegram-bot-api-secret-token')
-    if (header !== secret) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
+  // No secret configured = closed. Otherwise anyone could post fake updates, guess the bind code
+  // and receive a client's ad alerts as soon as the bot token is set.
+  if (!secret || req.headers.get('x-telegram-bot-api-secret-token') !== secret) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
   let update: TelegramUpdate
   try {

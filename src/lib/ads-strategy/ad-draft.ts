@@ -20,9 +20,13 @@
 import type { PlayKey } from './play-vocabulary'
 import { dominantScript } from './launch-readback'
 import { reelsLeadCreativeProblems, reelsLeadDraftProblems } from './reels-lead'
+import { pageLikesDraftProblems } from './page-likes'
 
-/** 目前 ME 会发的五种广告。短视频留资和伙伴主页都复用留资打法，不另开一套打法。 */
-export type DraftKind = 'lead_form' | 'video_thruplay' | 'messenger_conversation' | 'reels_lead' | 'partner_page'
+/**
+ * 目前 ME 会发的六种广告。短视频留资和伙伴主页都复用留资打法，不另开一套打法。
+ * 主页涨粉（page_likes）复用「触达 · 认知」打法：成效看涨了几个粉，不看留资。
+ */
+export type DraftKind = 'lead_form' | 'video_thruplay' | 'messenger_conversation' | 'reels_lead' | 'partner_page' | 'page_likes'
 
 /** 打法 → 这个草案要走哪套 Meta 参数。两边必须对得上，别各自加。 */
 export const DRAFT_PLAY: Readonly<Record<DraftKind, PlayKey>> = {
@@ -31,6 +35,7 @@ export const DRAFT_PLAY: Readonly<Record<DraftKind, PlayKey>> = {
   messenger_conversation: 'messenger_direct',
   reels_lead: 'lead_form_harvest',
   partner_page: 'lead_form_harvest',
+  page_likes: 'reach_awareness',
 }
 
 export function isKnownDraftKind(k: unknown): k is DraftKind {
@@ -51,6 +56,8 @@ export const APPROVABLE_KINDS: ReadonlySet<DraftKind> = new Set<DraftKind>([
   // 短视频留资和伙伴主页可以进开投卡。旧的开按钮在 approveDraft 里按入口拒绝。
   'reels_lead',
   'partner_page',
+  // 主页涨粉：同样只能经开投卡、由 PM 本人点名才开。
+  'page_likes',
 ])
 
 export function isApprovableKind(k: unknown): boolean {
@@ -410,6 +417,7 @@ function validateCommon(d: AdDraft, maxDailyBudget: number): DraftProblem[] {
     p.push({ field: 'leadFormId', message: '留资广告没挂表单 —— 那它收不到任何联系方式' })
   }
   p.push(...reelsLeadDraftProblems(d))
+  p.push(...pageLikesDraftProblems(d))
 
   p.push(...expandedDraftProblems(d, maxDailyBudget))
 
@@ -422,8 +430,11 @@ export function creativeProblems(kind: DraftKind, creatives: AdDraftCreative[], 
   creatives.forEach((c, i) => {
     if (!c.primaryText.trim()) p.push({ field: `${prefix}creatives[${i}].primaryText`, message: '正文是空的' })
     if (!c.headline.trim()) p.push({ field: `${prefix}creatives[${i}].headline`, message: '标题是空的' })
-    if ((kind === 'video_thruplay' || kind === 'messenger_conversation') && !c.videoId) {
+    if ((kind === 'video_thruplay' || kind === 'messenger_conversation' || kind === 'page_likes') && !c.videoId) {
       p.push({ field: `${prefix}creatives[${i}].videoId`, message: '视频广告没给视频' })
+    }
+    if (kind === 'page_likes' && c.videoId && !hasThumbnail(c)) {
+      p.push({ field: `${prefix}creatives[${i}].thumbnail`, message: THUMBNAIL_MISSING })
     }
     if ((kind === 'lead_form' || kind === 'partner_page') && !c.imageHash && !c.videoId) {
       p.push({ field: `${prefix}creatives[${i}].imageHash`, message: '表单广告没给图也没给视频' })
@@ -575,6 +586,14 @@ const META_TRIPLET: Readonly<Record<DraftKind, MetaObjectiveTriplet>> = {
     billingEvent: 'IMPRESSIONS',
     destinationType: 'ON_AD',
   },
+  // Meta 文档「Objective Mapping」表：PAGE_LIKES → OUTCOME_ENGAGEMENT / ON_PAGE / PAGE_LIKES / page_id；
+  // 计费表：PAGE_LIKES 用 IMPRESSIONS。本仓还没有接口建成的实测记录，第一次真建就是验证。
+  page_likes: {
+    objective: 'OUTCOME_ENGAGEMENT',
+    optimizationGoal: 'PAGE_LIKES',
+    billingEvent: 'IMPRESSIONS',
+    destinationType: 'ON_PAGE',
+  },
 }
 
 /**
@@ -668,6 +687,7 @@ const DRAFT_WHAT: Readonly<Record<DraftKind, string>> = {
   messenger_conversation: '私信开聊（让人点广告直接进 Messenger 和我们对话）',
   reels_lead: '短视频留资（用已上传的视频在 Reels 上收表单）',
   partner_page: '伙伴主页广告（身份主页按客户配置，先暂停）',
+  page_likes: '主页涨粉（只投 Facebook，成效看涨了几个粉）',
 }
 
 export function describeDraft(d: AdDraft): string {

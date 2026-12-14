@@ -23,7 +23,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { requireDashboardClientAccess } from '@/lib/auth/client-access'
 import { isGlobalAdminEmail } from '@/lib/auth/whitelist'
 import { judgeAuthorization, type AutoPublishAuthorization } from '@/lib/campaign/daily-plan-auto-publish'
-import { isLiveFor, readAutoPublishSwitches } from '@/lib/campaign/daily-plan-auto-publish-decide'
+import { isSystemGrant } from '@/lib/campaign/daily-plan-auto-authorize-rules'
+import { describeLiveSwitch, grantIsLive, readAutoPublishSwitches } from '@/lib/campaign/daily-plan-auto-publish-decide'
+import { readClientLivePublish, readStandingAuthorization } from '@/lib/campaign/daily-plan-auto-publish-deps'
 import { getActiveAuthorization } from '@/lib/campaign/daily-plan-auto-publish-store'
 import { listPlanAttempts } from '@/lib/campaign/daily-plan-auto-publish-status-store'
 
@@ -112,17 +114,22 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   const reviewRevisionParam = req.nextUrl.searchParams.get('review_revision')
 
   try {
-    const mode = isLiveFor(
-      readAutoPublishSwitches({
-        DAILY_PLAN_AUTO_PUBLISH_LIVE: process.env.DAILY_PLAN_AUTO_PUBLISH_LIVE,
-        DAILY_PLAN_AUTO_PUBLISH_CLIENTS: process.env.DAILY_PLAN_AUTO_PUBLISH_CLIENTS,
-      }),
-      clientId,
-    )
+    const auth = await getActiveAuthorization(planId, clientId)
+
+    // Same rule the hourly sweep uses: a system grant is live on the client's standing switch plus the global or the
+    // client's own live switch; a person's grant on the global switch plus the allow-list.
+    const systemGrant = auth !== null && isSystemGrant(auth)
+    const env = {
+      DAILY_PLAN_AUTO_PUBLISH_LIVE: process.env.DAILY_PLAN_AUTO_PUBLISH_LIVE,
+      DAILY_PLAN_AUTO_PUBLISH_CLIENTS: process.env.DAILY_PLAN_AUTO_PUBLISH_CLIENTS,
+    }
+    const standingOn = systemGrant ? await readStandingAuthorization(clientId) : false
+    const clientLive = await readClientLivePublish(clientId)
+    const mode = grantIsLive(readAutoPublishSwitches(env), clientId, { systemGrant, standingOn, clientLive })
       ? 'live'
       : 'practice'
-
-    const auth = await getActiveAuthorization(planId, clientId)
+    // Why the mode is what it is, without any value: the deploy's switches and this client's two switches.
+    const liveSwitch = { ...describeLiveSwitch(env), client_standing_on: standingOn, client_live_on: clientLive }
 
     const authorization =
       auth === null
@@ -149,6 +156,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
       can_manage: true,
       server_now: new Date().toISOString(),
       mode,
+      live_switch: liveSwitch,
       authorization,
       attempts,
     }, { headers: NO_STORE })

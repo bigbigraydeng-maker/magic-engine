@@ -346,7 +346,7 @@ const EIGHT = [
   {
     name: 'paused draft ask',
     file: 'src/app/api/clients/[id]/meta-ads/draft/route.ts',
-    present: ['askDirectPausedDraft', 'issuePausedDraftCard'],
+    present: ['askDirectPausedDraft', 'issuePausedDraftCardOrBuild'],
     absent: ['createDraftForApproval(', 'publishDraftPaused('],
   },
   {

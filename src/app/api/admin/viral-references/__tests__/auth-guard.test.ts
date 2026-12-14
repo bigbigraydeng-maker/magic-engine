@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
   email: null as string | null,
   rows: [] as Array<Record<string, unknown>>,
   inserts: [] as Array<Record<string, unknown>>,
+  updates: [] as unknown[],
   analyze: vi.fn(),
 }))
 
@@ -49,7 +50,7 @@ vi.mock('@/lib/supabase', () => {
         return {
           select: () => chain('select'),
           insert: (p: unknown) => chain('insert', p),
-          update: () => chain('update'),
+          update: (p: unknown) => { h.updates.push(p); return chain('update') },
         }
       },
     },
@@ -61,6 +62,8 @@ import { POST as discoverPOST } from '../discover/route'
 import { POST as pendingPOST } from '../analyze-pending/route'
 import { POST as retryPOST } from '../[id]/retry/route'
 import { POST as uploadPOST } from '../upload/route'
+import { PATCH as itemPATCH } from '../[id]/route'
+import { POST as detectIndustryPOST } from '../detect-industry-batch/route'
 
 const ENV = ['ADMIN_EMAILS', 'ADMIN_EMAIL_DOMAIN', 'DEMO_ADMINS', 'CLIENT_VIEWERS'] as const
 const saved: Record<string, string | undefined> = {}
@@ -77,13 +80,17 @@ const ROUTES: Array<[string, () => Promise<Response>]> = [
   ['POST /analyze-pending', () => pendingPOST()],
   ['POST /[id]/retry', () => retryPOST(json({}), { params: { id: 'x' } })],
   ['POST /upload', () => uploadPOST(new NextRequest('http://localhost/x', { method: 'POST', body: new FormData() }))],
+  ['PATCH /[id]', () => itemPATCH(new NextRequest('http://localhost/x', {
+    method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ industry: 'travel' }),
+  }), { params: { id: 'x' } })],
+  ['POST /detect-industry-batch', () => detectIndustryPOST()],
 ]
 
 beforeEach(() => {
   for (const k of ENV) { saved[k] = process.env[k]; delete process.env[k] }
   process.env.ADMIN_EMAILS = 'fde@magiclab.test'
   process.env.DEMO_ADMINS = 'demo@x.test:aaaaaaaa-0000-0000-0000-000000000001'
-  h.email = null; h.rows = []; h.inserts = []; h.analyze.mockReset().mockResolvedValue(undefined)
+  h.email = null; h.rows = []; h.inserts = []; h.updates = []; h.analyze.mockReset().mockResolvedValue(undefined)
 })
 afterEach(() => {
   for (const k of ENV) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k] }
@@ -94,18 +101,21 @@ describe.each(ROUTES)('%s', (_name, call) => {
     h.email = null
     expect((await call()).status).toBe(401)
     expect(h.inserts).toHaveLength(0)
+    expect(h.updates).toHaveLength(0)
     expect(h.analyze).not.toHaveBeenCalled()
   })
   it('signed-in non-admin → 403 and no side effects', async () => {
     h.email = 'stranger@customer.test'
     expect((await call()).status).toBe(403)
     expect(h.inserts).toHaveLength(0)
+    expect(h.updates).toHaveLength(0)
     expect(h.analyze).not.toHaveBeenCalled()
   })
   it('client-scoped demo admin → 403 (platform-wide library, global admins only)', async () => {
     h.email = 'demo@x.test'
     expect((await call()).status).toBe(403)
     expect(h.inserts).toHaveLength(0)
+    expect(h.updates).toHaveLength(0)
   })
   it('admin → handler runs (not 401/403)', async () => {
     h.email = 'fde@magiclab.test'
