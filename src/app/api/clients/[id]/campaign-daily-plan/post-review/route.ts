@@ -25,6 +25,7 @@ import {
   aiPostReviewDecision,
   aiPostReviewRefusal,
   isAiReviewRequest,
+  postReviewPasses,
   readAiPostReview,
   type AiPostReview,
   type Refusal,
@@ -200,7 +201,14 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     }
 
     if (ai) {
-      const refusal = aiPostReviewRefusal({ previous: currentReview?.posts[command.date], planRevision, post: bundle.post, review: ai, now: new Date() })
+      const refusal = aiPostReviewRefusal({
+        previous: currentReview?.posts[command.date],
+        rejectedPosts: planData.human_rejected_posts,
+        planRevision,
+        post: bundle.post,
+        review: ai,
+        now: new Date(),
+      })
       if (refusal) return refused(refusal)
     }
 
@@ -263,6 +271,12 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
           failed_checks: failedAutoChecks.map(item => ({ key: item.key, detail: item.detail })),
         }, { status: 422 })
       }
+    }
+
+    // An agent repeating an approval that still counts changes nothing: a new review revision would make the plan's
+    // existing queue receipt stale.
+    if (ai && postReviewPasses(previous, bundle.post)) {
+      return NextResponse.json({ success: true, changed: false, review_revision: currentReview?.revision ?? null })
     }
 
     const now = new Date().toISOString()

@@ -97,6 +97,11 @@ export interface CampaignDailyPlanData {
    */
   review_meta?: CampaignDailyPostReviewMeta
   /**
+   * Fingerprints of Posts a person sent back in an earlier save of this plan. A new snapshot clears `review_meta`;
+   * without these an agent could then approve the very Post the person refused. People are not bound by the list.
+   */
+  human_rejected_posts?: string[]
+  /**
    * Publish-queue handoff receipt. This is still `no_publish`: it records
    * that the seven reviewed Facebook Posts are ready for the next workflow
    * step and that an Inngest event was emitted. It is not a schedule or

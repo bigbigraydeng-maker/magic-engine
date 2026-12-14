@@ -36,7 +36,8 @@ function valueAt(row: Row, col: string): unknown {
 
 /** `a.is.null,b->>c.neq.x`：照 Postgres，空值跟什么比都不成立（所以 neq 拿不到空值的行）。认不得的写法直接报错。 */
 function matchesOr(row: Row, expr: string): boolean {
-  return expr.split(',').some((part) => {
+  // 每一段都算一遍再合，后面写了没实现的写法也会报错
+  return expr.split(',').map((part) => {
     const m = /^(.+)\.(is|eq|neq)\.([^.]+)$/.exec(part)
     if (!m) throw new Error(`recording supabase: .or() 里有没实现的写法 ${part}`)
     const v = valueAt(row, m[1])
@@ -46,7 +47,7 @@ function matchesOr(row: Row, expr: string): boolean {
       return isNull
     }
     return !isNull && (m[2] === 'eq' ? v === m[3] : v !== m[3])
-  })
+  }).some(Boolean)
 }
 
 function matches(row: Row, f: Filter): boolean {

@@ -605,6 +605,26 @@ describe('campaign daily Post review — an agent\'s approval', () => {
     expect(write.update).not.toHaveBeenCalled()
   })
 
+  it('🔴 a person sent this Post back before the plan was saved again: still refused', async () => {
+    staff()
+    const plan = { ...planData(), human_rejected_posts: [postFingerprint(planData().bundles[0].post)] }
+    const write = stub({ plan })
+    expect(await answer(aiRequest())).toEqual({ status: 409, error: 'HUMAN_REVIEW_EXISTS' })
+    expect(write.update).not.toHaveBeenCalled()
+  })
+
+  it('repeating an approval that still counts changes nothing (the queue receipt stays valid)', async () => {
+    staff()
+    const write = stub()
+    expect((await PATCH(aiRequest(), params())).status).toBe(200)
+    const saved = write.update.mock.calls[0][0].plan_data
+    mockFrom.mockReset()
+    const again = stub({ plan: saved })
+    const response = await PATCH(aiRequest({ expected_review_revision: saved.review_meta.revision }), params())
+    expect(await response.json()).toEqual({ success: true, changed: false, review_revision: saved.review_meta.revision })
+    expect(again.update).not.toHaveBeenCalled()
+  })
+
   it('🔴 refuses another version of the plan, and a review made before this version', async () => {
     staff()
     stub()

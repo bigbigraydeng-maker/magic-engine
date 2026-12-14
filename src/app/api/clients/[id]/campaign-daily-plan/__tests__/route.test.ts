@@ -1715,8 +1715,25 @@ describe('campaign-daily-plan POST — never erases a publish or publish-queue r
     expect(res.status).toBe(200)
     expect(plans.rows).toHaveLength(1)
     expect(plans.rows[0].plan_data.review_meta).toBeUndefined()
+    expect(plans.rows[0].plan_data).not.toHaveProperty('human_rejected_posts')
     expect((plans.rows[0].plan_data.command_meta as { received_at: string }).received_at)
       .not.toBe(STORED_PLAN_REVISION)
+  })
+
+  it('🔴 remembers the Posts a person sent back, through one save and the next', async () => {
+    allow()
+    mockGetCampaign.mockResolvedValue(CAMPAIGN)
+    const review = storedReviewMeta()
+    const [first] = fullSevenDays()
+    Object.assign(review.posts[first.date], { verdict: 'NEEDS_REVISION', reason: 'Wrong city', reviewer_role: 'admin' })
+    const plans = socialPlansTable([storedPlanRow({ review_meta: review })])
+    mockPostTables(plans)
+
+    for (const save of ['first', 'second']) {
+      expect((await POST(postRequest(validCommand()), params())).status, save).toBe(200)
+      expect(plans.rows[0].plan_data.review_meta).toBeUndefined()
+      expect(plans.rows[0].plan_data.human_rejected_posts, save).toEqual([postFingerprint(first.post)])
+    }
   })
 
   it('does not erase a publish receipt that lands between the read and the write (409 PLAN_CHANGED_DURING_SAVE)', async () => {

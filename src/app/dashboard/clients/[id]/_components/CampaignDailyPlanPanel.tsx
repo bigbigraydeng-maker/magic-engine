@@ -739,7 +739,7 @@ export function CampaignDailyPlanPanel({ clientId, campaignId }: Props) {
             ) : (
               <div className="flex items-center justify-between gap-3 flex-wrap">
                 <p className="text-[11px] leading-relaxed text-me-charcoal/45">
-                        全部 Post 管理员审核通过后，才能生成发布准备回执。
+                        全部 Post 审核通过后（人审或 AI 审），才能生成发布准备回执。
                 </p>
                 <button
                   type="button"

@@ -37,7 +37,7 @@ import {
   type CampaignDailyPostReviewMeta,
 } from '@/lib/campaign/daily-plan'
 import { CampaignDailyPublishMetaSchema } from '@/lib/campaign/daily-plan-publish'
-import { postFingerprint, postReviewPasses } from '@/lib/campaign/daily-plan-ai-review'
+import { humanRejectedPosts, postFingerprint, postReviewPasses } from '@/lib/campaign/daily-plan-ai-review'
 
 interface ActiveMasterBriefRef {
   id: string
@@ -531,6 +531,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     // window leak into the render (stale window). Rejecting partial writes
     // and replacing wholesale removes both without adding per-bundle
     // grounding, migrations, or a merge/version framework.
+    const rejectedPosts = humanRejectedPosts(existingPlanData)
     const planData: CampaignDailyPlanData = {
       plan_kind: CAMPAIGN_DAILY_PLAN_KIND,
       campaign_id: cmd.campaign_id,
@@ -542,6 +543,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
         received_at: new Date().toISOString(),
         raw_summary: cmd.raw_summary ?? null,
       },
+      ...(rejectedPosts ? { human_rejected_posts: rejectedPosts } : {}),
     }
 
     let planId: string

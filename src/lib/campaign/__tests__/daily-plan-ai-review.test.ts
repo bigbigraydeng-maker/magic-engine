@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { CampaignDailyPostReviewMetaSchema, type CampaignDailyPostDraft, type CampaignDailyPostReviewDecision } from '../daily-plan'
-import { aiPostReviewDecision, aiPostReviewRefusal, postFingerprint, postReviewPasses as passes, readAiPostReview, type AiPostReview } from '../daily-plan-ai-review'
+import { aiPostReviewDecision, aiPostReviewRefusal, humanRejectedPosts, postFingerprint, postReviewPasses as passes, readAiPostReview, type AiPostReview } from '../daily-plan-ai-review'
 import { POST_AUTO_CHECK_KEYS, POST_HUMAN_CHECK_KEYS, type ContentCheckItemResult } from '@/lib/social/content-review'
 
 const PLAN_REV = '2026-12-08T12:26:39.177Z'
@@ -99,10 +99,11 @@ describe('readAiPostReview — the request', () => {
 })
 
 describe('aiPostReviewRefusal — against the stored plan', () => {
-  const refusal = async (over: { previous?: CampaignDailyPostReviewDecision; reviewedAt?: string; scheduledFor?: string; planRevision?: string; post?: CampaignDailyPostDraft } = {}) => {
+  const refusal = async (over: { previous?: CampaignDailyPostReviewDecision; reviewedAt?: string; scheduledFor?: string; planRevision?: string; post?: CampaignDailyPostDraft; rejectedPosts?: string[] } = {}) => {
     const { input, postFingerprint: read } = await accepted()
     return aiPostReviewRefusal({
       previous: over.previous,
+      rejectedPosts: over.rejectedPosts,
       planRevision: over.planRevision ?? PLAN_REV,
       post: over.post ?? POST,
       review: { input: { ...input, reviewedAt: over.reviewedAt ?? input.reviewedAt, scheduledFor: over.scheduledFor ?? input.scheduledFor }, postFingerprint: read },
@@ -123,6 +124,12 @@ describe('aiPostReviewRefusal — against the stored plan', () => {
     expect(await refusal({ previous })).toMatchObject({ status: 409, error: 'HUMAN_REVIEW_EXISTS' })
   })
 
+  it('a Post a person sent back stays closed after the plan is saved again, until its content changes', async () => {
+    const rejectedPosts = [postFingerprint({ ...POST, body: 'another' }), postFingerprint(POST)]
+    expect(await refusal({ rejectedPosts })).toMatchObject({ status: 409, error: 'HUMAN_REVIEW_EXISTS' })
+    expect(await refusal({ rejectedPosts: rejectedPosts.slice(0, 1) })).toBeNull()
+  })
+
   it.each([
     ['of an older version of the plan', { reviewedAt: '2026-12-08T12:26:39.176Z' }],
     ['older than 7 days', { reviewedAt: '2026-12-08T02:59:00.000Z', planRevision: '2026-12-01T00:00:00.000Z' }],
@@ -139,6 +146,29 @@ describe('aiPostReviewRefusal — against the stored plan', () => {
   it('refuses a Post whose New Zealand day has passed; today still counts', async () => {
     expect(await refusal({ scheduledFor: '2026-12-14' })).toMatchObject({ status: 422, error: 'POST_DATE_PASSED' })
     expect(await refusal({ scheduledFor: '2026-12-15' })).toBeNull()
+  })
+})
+
+describe('humanRejectedPosts — what a re-saved plan must remember', () => {
+  const plan = (decision: CampaignDailyPostReviewDecision | null, carried?: string[]) => ({
+    bundles: [{ date: '2026-12-26', post: POST, story: null, reel: null }],
+    ...(decision ? { review_meta: { schema_version: 1 as const, plan_revision: PLAN_REV, revision: 'r', updated_at: PLAN_REV, posts: { '2026-12-26': decision } } } : {}),
+    ...(carried ? { human_rejected_posts: carried } : {}),
+  })
+
+  it('keeps what a person sent back (staff or client) and what was already carried over, once each', () => {
+    const back = humanDecision({ verdict: 'NEEDS_REVISION', reason: 'x' })
+    expect(humanRejectedPosts(plan(back))).toEqual([postFingerprint(POST)])
+    expect(humanRejectedPosts(plan({ ...back, reviewer_role: 'client-viewer' }))).toEqual([postFingerprint(POST)])
+    expect(humanRejectedPosts(plan(back, ['older', postFingerprint(POST)]))).toEqual(['older', postFingerprint(POST)])
+    expect(humanRejectedPosts(plan(null, ['older']))).toEqual(['older'])
+  })
+
+  it('remembers nothing when nobody sent anything back', async () => {
+    expect(humanRejectedPosts(null)).toBeUndefined()
+    expect(humanRejectedPosts(plan(null))).toBeUndefined()
+    expect(humanRejectedPosts(plan(humanDecision()))).toBeUndefined()
+    expect(humanRejectedPosts(plan(await aiDecision()))).toBeUndefined()
   })
 })
 
