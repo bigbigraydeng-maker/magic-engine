@@ -75,6 +75,8 @@ interface Setup {
   active?: AutoPublishAuthorization | null | 'same'
   clientIds?: string[]
   weekPack?: AutoPublishWorkerDeps['readWeekPackApproval']
+  standing?: AutoPublishWorkerDeps['readStandingAuthorization']
+  clientLive?: AutoPublishWorkerDeps['readClientLivePublish']
 }
 
 function publishedBody(date: string) {
@@ -126,6 +128,8 @@ function build(setup: Setup = {}) {
     finishAttempt,
     runPublish,
     readWeekPackApproval: setup.weekPack ?? (async () => 'approved'),
+    readStandingAuthorization: setup.standing ?? (async () => false),
+    ...(setup.clientLive ? { readClientLivePublish: setup.clientLive } : {}),
     emit,
   }
   return { deps, runPublish, claimAttempt, finishAttempt, emit }
@@ -141,8 +145,12 @@ describe('runAutoPublishSweep — practice mode never sends or writes', () => {
     expect(resultsOf(summary)).toEqual([`${TODAY}:would_publish`, `${TOMORROW}:would_publish`])
     expect(claimAttempt).not.toHaveBeenCalled()
     expect(finishAttempt).not.toHaveBeenCalled()
-    expect(runPublish).toHaveBeenCalledTimes(1)
-    expect(runPublish.mock.calls[0][0].command.no_publish).toBe(true)
+    // one dry run per due date, nothing else
+    expect(runPublish).toHaveBeenCalledTimes(2)
+    expect(runPublish.mock.calls.map(c => [c[0].command.no_publish, c[0].command.dates])).toEqual([
+      [true, [TODAY]],
+      [true, [TOMORROW]],
+    ])
   })
 
   it('🔴 a client that is not on the allow-list stays in practice mode even when the live switch is on', async () => {
@@ -160,8 +168,8 @@ describe('runAutoPublishSweep — live publishing', () => {
     const summary = await runAutoPublishSweep(deps)
 
     expect(resultsOf(summary)).toEqual([`${TODAY}:published`, `${TOMORROW}:published`])
-    // 1 whole-plan dry run + one live call per date
-    expect(runPublish).toHaveBeenCalledTimes(3)
+    // one dry run per date + one live call per date
+    expect(runPublish).toHaveBeenCalledTimes(4)
     const live = runPublish.mock.calls.filter(c => c[0].command.no_publish === false).map(c => c[0])
     expect(live.map(i => i.command.dates)).toEqual([[TODAY], [TOMORROW]])
     for (const input of live) {
@@ -469,32 +477,124 @@ describe('runAutoPublishSweep — recalled dates', () => {
 
 describe('runAutoPublishSweep — the publish window', () => {
   const AFTER_SLOT = new Date('2026-10-11T21:00:00Z') // 10:00 NZ on 10-12: today's 08:00 slot has passed
+  const TOO_LATE = new Date('2026-10-12T07:45:00Z') // 20:45 NZ on 10-12: 20 minutes on is past 21:00, no late slot left
 
-  it('🔴 a passed slot is MISSED_WINDOW: claimed and closed, never sent, never published late', async () => {
-    const { deps, runPublish, finishAttempt } = build({ now: AFTER_SLOT })
+  it('🔴 a Post with its own later time is still on time when the 08:00 slot has passed', async () => {
+    const { deps, runPublish } = build({ now: AFTER_SLOT, grants: [grant({ dates: [TODAY] })], plan: { publishTimes: { [TODAY]: '18:00' } } })
+    const summary = await runAutoPublishSweep(deps)
+    expect(resultsOf(summary)).toEqual([`${TODAY}:published`])
+    expect(runPublish.mock.calls.filter(c => c[0].command.no_publish === false).map(c => c[0].command.dates)).toEqual([[TODAY]])
+  })
+
+  it('🔴 today\'s Post whose own time has passed moves to the first 5-minute mark 20+ minutes ahead, dry run and send both at that time', async () => {
+    // 05:00 NZ on 10-12; this Post was set for 04:30
+    const early = new Date('2026-10-11T16:00:00Z')
+    const { deps, runPublish } = build({ now: early, grants: [grant({ dates: [TODAY] })], plan: { publishTimes: { [TODAY]: '04:30' } } })
+    const summary = await runAutoPublishSweep(deps)
+    expect(resultsOf(summary)).toEqual([`${TODAY}:published`])
+    expect(summary.records[0].moved_to).toBe('05:20')
+    expect(runPublish.mock.calls.map(c => [c[0].command.no_publish, c[0].publishTimeOverrides])).toEqual([
+      [true, { [TODAY]: '05:20' }],
+      [false, { [TODAY]: '05:20' }],
+    ])
+  })
+
+  it('🔴 a Post under 15 minutes away is moved too, not dropped', async () => {
+    // 07:50 NZ on 10-12; the Post keeps the default 08:00
+    const close = new Date('2026-10-11T18:50:00Z')
+    const { deps, runPublish } = build({ now: close, grants: [grant({ dates: [TODAY] })] })
+    const summary = await runAutoPublishSweep(deps)
+    expect(resultsOf(summary)).toEqual([`${TODAY}:published`])
+    expect(summary.records[0].moved_to).toBe('08:10')
+    expect(runPublish.mock.calls.filter(c => c[0].command.no_publish === false).map(c => c[0].publishTimeOverrides)).toEqual([{ [TODAY]: '08:10' }])
+  })
+
+  it('a Post still on time is sent at its own time, with no override', async () => {
+    const { deps, runPublish } = build()
+    const summary = await runAutoPublishSweep(deps)
+    expect(summary.records.every(r => r.moved_to === undefined)).toBe(true)
+    expect(runPublish.mock.calls.every(c => c[0].publishTimeOverrides === undefined)).toBe(true)
+  })
+
+  it('🔴 a moved Post the gates refuse at its new time (too close to another image post) is blocked for that date, never sent', async () => {
+    const { deps, runPublish, finishAttempt } = build({
+      now: AFTER_SLOT,
+      runPublish: async input =>
+        input.command.dates?.[0] === TODAY
+          ? { status: 409, body: { success: false, error: 'POST_TIME_TOO_CLOSE' } }
+          : input.command.no_publish ? { status: 200, body: { success: true, mode: 'DRY_RUN' } } : publishedBody(input.command.dates?.[0] ?? ''),
+    })
+    const summary = await runAutoPublishSweep(deps)
+    expect(resultsOf(summary)).toContain(`${TODAY}:blocked(POST_TIME_TOO_CLOSE)`)
+    expect(summary.records.find(r => r.date === TODAY)?.moved_to).toBe('10:20')
+    expect(finishAttempt.mock.calls.map(c => c[0].patch)).toContainEqual(expect.objectContaining({ status: 'blocked', reason_code: 'POST_TIME_TOO_CLOSE' }))
+    expect(runPublish.mock.calls.filter(c => c[0].command.no_publish === false).map(c => c[0].command.dates)).toEqual([[TOMORROW]])
+  })
+
+  it('🔴 with no late slot left today it is MISSED_WINDOW: claimed and closed, never sent, never published late', async () => {
+    const { deps, runPublish, finishAttempt } = build({ now: TOO_LATE })
     const summary = await runAutoPublishSweep(deps)
     expect(resultsOf(summary)).toContain(`${TODAY}:missed_window(MISSED_WINDOW)`)
     expect(finishAttempt.mock.calls[0][0].patch).toMatchObject({ status: 'missed_window' })
     expect(runPublish.mock.calls.filter(c => c[0].command.no_publish === false).map(c => c[0].command.dates)).toEqual([[TOMORROW]])
   })
 
+  it('🔴 a malformed send time stops only that date (blocked, never guessed as 08:00 or sent late)', async () => {
+    const { deps, runPublish, finishAttempt } = build({ grants: [grant({ dates: [TODAY, TOMORROW] })], plan: { publishTimes: { [TODAY]: '8am' } } })
+    const summary = await runAutoPublishSweep(deps)
+    expect(resultsOf(summary)).toContain(`${TODAY}:blocked(PUBLISH_TIME_INVALID)`)
+    expect(finishAttempt.mock.calls.map(c => c[0].patch)).toContainEqual(expect.objectContaining({ status: 'blocked', reason_code: 'PUBLISH_TIME_INVALID' }))
+    expect(runPublish.mock.calls.filter(c => c[0].command.no_publish === false).map(c => c[0].command.dates)).toEqual([[TOMORROW]])
+  })
+
   it('practice mode reports the missed window but writes nothing', async () => {
-    const { deps, claimAttempt } = build({ now: AFTER_SLOT, live: false })
+    const { deps, claimAttempt } = build({ now: TOO_LATE, live: false })
     const summary = await runAutoPublishSweep(deps)
     expect(resultsOf(summary)).toContain(`${TODAY}:missed_window(MISSED_WINDOW)`)
     expect(claimAttempt).not.toHaveBeenCalled()
   })
+
+  it('practice mode shows the moved time as would_publish and writes nothing', async () => {
+    const { deps, claimAttempt } = build({ now: AFTER_SLOT, live: false })
+    const summary = await runAutoPublishSweep(deps)
+    expect(summary.records.find(r => r.date === TODAY)).toMatchObject({ result: 'would_publish', moved_to: '10:20' })
+    expect(claimAttempt).not.toHaveBeenCalled()
+  })
 })
 
-describe('runAutoPublishSweep — gates pause the whole plan', () => {
-  it('🔴 one refusal blocks every due date with the refusal code and sends nothing', async () => {
+describe('runAutoPublishSweep — a refusal stops only its own date', () => {
+  it('🔴 every date refused: each is blocked with the refusal code and nothing is sent', async () => {
     const { deps, runPublish, finishAttempt } = build({
       runPublish: async () => ({ status: 409, body: { success: false, error: 'PRICE_FACT_UNVERIFIED' } }),
     })
     const summary = await runAutoPublishSweep(deps)
     expect(resultsOf(summary)).toEqual([`${TODAY}:blocked(PRICE_FACT_UNVERIFIED)`, `${TOMORROW}:blocked(PRICE_FACT_UNVERIFIED)`])
-    expect(runPublish).toHaveBeenCalledTimes(1)
+    expect(runPublish.mock.calls.every(c => c[0].command.no_publish === true)).toBe(true)
     expect(finishAttempt.mock.calls.map(c => c[0].patch.status)).toEqual(['blocked', 'blocked'])
+  })
+
+  it('🔴 one date refused, the other date still goes out', async () => {
+    const { deps, runPublish } = build({
+      runPublish: async (input: RunPublishInput) => {
+        const date = input.command.dates?.[0] ?? ''
+        if (date === TODAY) return { status: 409, body: { success: false, error: 'ASSET_BLOCKED' } }
+        return input.command.no_publish ? { status: 200, body: { success: true } } : publishedBody(date)
+      },
+    })
+    const summary = await runAutoPublishSweep(deps)
+    expect(resultsOf(summary)).toEqual([`${TODAY}:blocked(ASSET_BLOCKED)`, `${TOMORROW}:published`])
+    expect(runPublish.mock.calls.filter(c => c[0].command.no_publish === false).map(c => c[0].command.dates)).toEqual([[TOMORROW]])
+  })
+
+  it('the same refusal on a later sweep writes no second row', async () => {
+    const { deps, claimAttempt } = build({
+      grants: [grant({ dates: [TODAY] })],
+      attempts: [attempt({ date: TODAY, status: 'blocked', reason_code: 'PRICE_FACT_UNVERIFIED' })],
+      runPublish: async () => ({ status: 409, body: { success: false, error: 'PRICE_FACT_UNVERIFIED' } }),
+    })
+    const summary = await runAutoPublishSweep(deps)
+    expect(resultsOf(summary)).toEqual([`${TODAY}:blocked(PRICE_FACT_UNVERIFIED)`])
+    expect(claimAttempt).not.toHaveBeenCalled()
   })
 
   it('practice mode: a refusal is reported and nothing is written', async () => {
@@ -763,3 +863,124 @@ function waiverDb(approval: 'declined' | null) {
     },
   } as unknown as import('@supabase/supabase-js').SupabaseClient
 }
+
+describe('runAutoPublishSweep — the client standing authorisation', () => {
+  const systemGrant = (overrides: Partial<AutoPublishAuthorization> = {}) =>
+    grant({ authorized_by_email: 'system:image-post-auto-authorize', authorized_by_user_id: '00000000-0000-4000-8000-00000000a0b0', ...overrides })
+
+  it('🔴 a system grant with the switch off acts on nothing', async () => {
+    const { deps, runPublish } = build({ grants: [systemGrant()], standing: async () => false })
+    const summary = await runAutoPublishSweep(deps)
+    expect(resultsOf(summary)).toEqual(['*:skipped(STANDING_AUTHORIZATION_OFF)'])
+    expect(runPublish).not.toHaveBeenCalled()
+  })
+
+  it('🔴 a system grant is never accepted on the administrator list alone', async () => {
+    const { deps, runPublish } = build({ grants: [systemGrant()], standing: async () => false })
+    deps.isGlobalAdmin = () => true
+    await runAutoPublishSweep(deps)
+    expect(runPublish).not.toHaveBeenCalled()
+  })
+
+  it('a system grant with the switch on publishes live even when the client is not on the env allow-list', async () => {
+    const { deps } = build({ grants: [systemGrant()], standing: async () => true, live: true, clientIds: [] })
+    const summary = await runAutoPublishSweep(deps)
+    expect(resultsOf(summary)).toEqual([`${TODAY}:published`, `${TOMORROW}:published`])
+    expect(summary.records.every(r => r.mode === 'live')).toBe(true)
+  })
+
+  it('🔴 the global live switch off keeps a system grant in practice, standing switch or not', async () => {
+    const { deps, claimAttempt } = build({ grants: [systemGrant()], standing: async () => true, live: false, clientIds: [] })
+    const summary = await runAutoPublishSweep(deps)
+    expect(summary.records.every(r => r.mode === 'practice')).toBe(true)
+    expect(claimAttempt).not.toHaveBeenCalled()
+  })
+
+  it('🔴 the standing switch never makes a person grant live for a client off the allow-list', async () => {
+    const { deps, claimAttempt } = build({ standing: async () => true, live: true, clientIds: [] })
+    const summary = await runAutoPublishSweep(deps)
+    expect(summary.records.every(r => r.mode === 'practice')).toBe(true)
+    expect(claimAttempt).not.toHaveBeenCalled()
+  })
+
+  it('🔴 the switch turned off mid-sweep stops the sends that have not gone yet', async () => {
+    let reads = 0
+    // on for the opening checks and the first date's re-check, then off
+    const { deps, runPublish } = build({ grants: [systemGrant()], standing: async () => ++reads <= 2 })
+    const summary = await runAutoPublishSweep(deps)
+    expect(runPublish.mock.calls.filter(c => c[0].command.no_publish === false).map(c => c[0].command.dates)).toEqual([[TODAY]])
+    expect(resultsOf(summary)[0]).toBe(`${TODAY}:published`)
+    expect(resultsOf(summary)).not.toContain(`${TOMORROW}:published`)
+  })
+
+  it('🔴 an error reading the switch counts as off', async () => {
+    const { deps, runPublish } = build({
+      grants: [systemGrant()],
+      standing: async () => {
+        throw new Error('db down')
+      },
+    })
+    const summary = await runAutoPublishSweep(deps)
+    expect(resultsOf(summary)).toEqual(['*:skipped(STANDING_AUTHORIZATION_OFF)'])
+    expect(runPublish).not.toHaveBeenCalled()
+  })
+
+  it('a person grant is unaffected by the switch being off', async () => {
+    const { deps } = build({ standing: async () => false })
+    expect(resultsOf(await runAutoPublishSweep(deps))).toEqual([`${TODAY}:published`, `${TOMORROW}:published`])
+  })
+})
+
+describe('runAutoPublishSweep — the client live switch (system grants only)', () => {
+  const systemGrant = (overrides: Partial<AutoPublishAuthorization> = {}) =>
+    grant({ authorized_by_email: 'system:image-post-auto-authorize', authorized_by_user_id: '00000000-0000-4000-8000-00000000a0b0', ...overrides })
+
+  it('🔴 global switch off + standing on + client live on: publishes for real, marked live via the client switch', async () => {
+    const { deps, claimAttempt } = build({ grants: [systemGrant()], standing: async () => true, clientLive: async () => true, live: false, clientIds: [] })
+    const summary = await runAutoPublishSweep(deps)
+    expect(resultsOf(summary)).toEqual([`${TODAY}:published`, `${TOMORROW}:published`])
+    expect(summary.records.every(r => r.mode === 'live' && r.live_via === 'client_switch')).toBe(true)
+    expect(claimAttempt).toHaveBeenCalledTimes(2)
+  })
+
+  it('🔴 global switch off + client live off (or never wired, or unreadable): practice, nothing claimed', async () => {
+    for (const clientLive of [async () => false, undefined, async () => { throw new Error('db down') }]) {
+      const { deps, claimAttempt } = build({ grants: [systemGrant()], standing: async () => true, clientLive, live: false, clientIds: [] })
+      const summary = await runAutoPublishSweep(deps)
+      expect(summary.records.every(r => r.mode === 'practice' && r.live_via === undefined)).toBe(true)
+      expect(claimAttempt).not.toHaveBeenCalled()
+    }
+  })
+
+  it('🔴 the client live switch never acts without the standing switch', async () => {
+    const { deps, runPublish } = build({ grants: [systemGrant()], standing: async () => false, clientLive: async () => true, live: false })
+    expect(resultsOf(await runAutoPublishSweep(deps))).toEqual(['*:skipped(STANDING_AUTHORIZATION_OFF)'])
+    expect(runPublish).not.toHaveBeenCalled()
+  })
+
+  it('🔴 the client live switch never makes a person grant live', async () => {
+    const { deps, claimAttempt } = build({ standing: async () => true, clientLive: async () => true, live: false })
+    const summary = await runAutoPublishSweep(deps)
+    expect(summary.records.every(r => r.mode === 'practice')).toBe(true)
+    expect(claimAttempt).not.toHaveBeenCalled()
+  })
+
+  it('🔴 the client live switch turned off mid-sweep stops the sends that have not gone yet', async () => {
+    let reads = 0
+    // on for the opening check and the first date's re-check, then off
+    const { deps, runPublish } = build({
+      grants: [systemGrant()], standing: async () => true, clientLive: async () => ++reads <= 2, live: false, clientIds: [],
+    })
+    const summary = await runAutoPublishSweep(deps)
+    expect(runPublish.mock.calls.filter(c => c[0].command.no_publish === false).map(c => c[0].command.dates)).toEqual([[TODAY]])
+    expect(resultsOf(summary)).toEqual([`${TODAY}:published`, `${TOMORROW}:blocked(ABORTED_BEFORE_SEND)`])
+  })
+
+  it('with the global switch on, the client live switch is not consulted and records say live via env', async () => {
+    const clientLive = vi.fn(async () => false)
+    const { deps } = build({ grants: [systemGrant()], standing: async () => true, clientLive, live: true, clientIds: [] })
+    const summary = await runAutoPublishSweep(deps)
+    expect(summary.records.every(r => r.mode === 'live' && r.live_via === 'env')).toBe(true)
+    expect(clientLive).not.toHaveBeenCalled()
+  })
+})

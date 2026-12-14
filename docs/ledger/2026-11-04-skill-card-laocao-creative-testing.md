@@ -1,7 +1,7 @@
 ---
 id: 2026-11-04-skill-card-laocao-creative-testing
 title: "学习库：老曹「复制几个近似广告组、预算差一点」测素材打法已写成技能卡，实验方案等 PM 批"
-status: done
+status: expired
 owner: agent
 decided_on: 2026-11-04
 source: session:90a50c3b
@@ -10,6 +10,8 @@ verify_by: 2026-11-11
 verify_how: "PM 批准/否决实验方案；若执行则按判定线回写技能卡效果"
 done_on: 2026-11-04
 done_ref: pr:3598
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 
 技能卡 `docs/skill-cards/2026-11-04-ads-meta-creative-testing-laocao.md`。

@@ -1,12 +1,14 @@
 ---
 id: 2026-10-26-prescription-to-act-full-auto-design
 title: 处方到执行全自动：设计稿 v0.1（只设计）[P22.ADS]
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-26
 source: issue:3204
 verify_by: 2026-11-09
 verify_how: "刀 1 上线后，CTS 处方卡上 9 个点和本稿第一节的实际进度对得上=成"
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 设计稿：doc:docs/specs/2026-10-26-prescription-to-act-full-auto-design-v0.1.md
 只设计，不含代码。标了 P0 的刀要 Codex 审、Ray 亲手合。

@@ -69,8 +69,20 @@ export const PAGE_LIKES_WINDOW_DAYS = 7
 /** 收表单的组：带来的客人身上有组的记号，能数进合格客人。 */
 const FORM_RESULT: CoreMetric = 'lead'
 
-/** ME 读得到花费的那几样：老版 ME 的广告日报只有脸书在写，谷歌、YouTube 还没接进来。 */
-export const READABLE_SPEND_CHANNELS: ReadonlySet<FrameChannel> = new Set<FrameChannel>(['meta'])
+/**
+ * 谷歌账户这个月到数据截止日、按系列类型分开的花费（早报读数那一步当场问谷歌接口）。
+ * byChannel 的键是谷歌的系列类型原样（SEARCH / VIDEO / ...）。
+ */
+export interface GoogleChannelSpendFacts {
+  from: string
+  to: string
+  /** 谷歌账户币种；这段日子一行都没有时是 null */
+  currency: string | null
+  byChannel: Record<string, number>
+}
+
+/** 谷歌的系列类型 → 框里的哪一样。不在表里的类型算「谷歌其他类型」，照样算进已花。 */
+const GOOGLE_TYPE_TO_FRAME: Readonly<Record<string, FrameChannel>> = { SEARCH: 'google_search', VIDEO: 'youtube' }
 
 export interface ProgressInput {
   today: string
@@ -89,6 +101,8 @@ export interface ProgressInput {
   frame: Measured<ClientAdsFrame | null>
   /** 涨粉组的花费和新增粉丝；没有涨粉组 = null 或不写（早报不出这一行） */
   pageLikes?: Measured<PageLikesFacts> | null
+  /** 谷歌这个月的花费；框里没有谷歌那两样 = null 或不写 */
+  googleSpend?: Measured<GoogleChannelSpendFacts> | null
 }
 
 const fail = <T>(reason: string): Measured<T> => ({ ok: false, reason })
@@ -242,6 +256,25 @@ function daysInMonth(monthStart: string): number {
   return new Date(Date.UTC(y, m, 0)).getUTCDate()
 }
 
+type GoogleSplit = { ok: true; byFrame: Partial<Record<FrameChannel, number>>; other: number } | { ok: false; reason: string }
+
+/** 谷歌那两样这个月各花了多少。日子、币种对不上一律当没读到，不拿 0 顶。纯函数。 */
+export function googleMonthSplit(g: Measured<GoogleChannelSpendFacts> | null | undefined, monthStart: string, through: string, currency: string): GoogleSplit {
+  if (!g) return { ok: false, reason: '谷歌的花费这次没读' }
+  if (!g.ok) return { ok: false, reason: g.reason }
+  const v = g.value
+  if (v.from !== monthStart || v.to !== through) return { ok: false, reason: `谷歌读到的是 ${mmdd(v.from)}~${mmdd(v.to)}，跟脸书的日子对不上` }
+  if (v.currency !== null && v.currency.toUpperCase() !== currency) return { ok: false, reason: `谷歌账户是 ${v.currency}，框写的是 ${currency}，不比` }
+  const byFrame: Partial<Record<FrameChannel, number>> = {}
+  let other = 0
+  for (const [type, spent] of Object.entries(v.byChannel)) {
+    const ch = GOOGLE_TYPE_TO_FRAME[type]
+    if (ch) byFrame[ch] = round2((byFrame[ch] ?? 0) + spent)
+    else other = round2(other + spent)
+  }
+  return { ok: true, byFrame, other }
+}
+
 /** 本月框里那几样花了多少。框没定每月上限 = null（消息里不写这一行）。 */
 export function monthSpend(input: ProgressInput): Measured<MonthSpend> | null {
   if (!input.frame.ok) return fail(input.frame.reason)
@@ -255,8 +288,16 @@ export function monthSpend(input: ProgressInput): Measured<MonthSpend> | null {
   if (input.spend.value.from > monthStart) return fail('这个月的花费没读全')
   const metaSpent = sumSpend(input.spend.value, monthStart, input.dataThrough).total
   const channels = frame.monthlyCap.channels
-  const readable = channels.filter(c => READABLE_SPEND_CHANNELS.has(c)).map(channel => ({ channel, spent: channel === 'meta' ? metaSpent : 0 }))
-  const spentReadable = round2(readable.reduce((a, r) => a + r.spent, 0))
+  const google = channels.some(c => c !== 'meta') ? googleMonthSplit(input.googleSpend, monthStart, input.dataThrough, frame.currency) : null
+  const readable: Array<{ channel: FrameChannel; spent: number }> = []
+  const unreadable: FrameChannel[] = []
+  for (const channel of channels) {
+    if (channel === 'meta') readable.push({ channel, spent: metaSpent })
+    else if (google?.ok) readable.push({ channel, spent: google.byFrame[channel] ?? 0 })
+    else unreadable.push(channel)
+  }
+  const otherGoogle = google?.ok ? google.other : 0
+  const spentReadable = round2(readable.reduce((a, r) => a + r.spent, 0) + otherGoogle)
   const elapsed = dayDiff(monthStart, input.dataThrough) + 1
   return {
     ok: true,
@@ -267,9 +308,11 @@ export function monthSpend(input: ProgressInput): Measured<MonthSpend> | null {
       cap: frame.monthlyCap.amount,
       currency: frame.currency,
       readable,
-      unreadable: channels.filter(c => !READABLE_SPEND_CHANNELS.has(c)),
+      unreadable,
+      unreadableReason: unreadable.length === 0 ? null : google && !google.ok ? google.reason : 'ME 还读不到',
+      otherGoogle,
       spentReadable,
-      remaining: round2(frame.monthlyCap.amount - spentReadable),
+      remaining: unreadable.length > 0 ? null : round2(frame.monthlyCap.amount - spentReadable),
     },
   }
 }

@@ -10,7 +10,9 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { autoFetchMetricValue } from '@/lib/strategy/auto-fetch'
-import { loadAdFollowup } from '@/lib/ads-strategy/war-map/followup-load'
+import { loadAdFollowupDetail } from '@/lib/ads-strategy/war-map/followup-load'
+import { fetchSpendByChannelResult, loadGoogleAdsCreds } from '@/lib/google-ads/client'
+import { resolveCustomerId } from '@/lib/google-ads/creds-loader'
 import type { FollowupInput } from '@/lib/ads-strategy/war-map/types'
 import { loadClientAdsFrame, type ClientAdsFrame } from '../../frame/client-frame'
 import { nzToday } from '../../promo-window'
@@ -21,7 +23,7 @@ import type { ScorecardUnit } from '../../portfolio/scorecard'
 import { resolveCoreMetric } from '../../rules/core-metric'
 import type { PatrolCostVerdict } from '../patrol-cost'
 import { isPageLikesGoal, pageLikesOf } from '../../rules/page-likes-result'
-import { addDays, beforeGoalStartReason, type AdsetSpendFacts, type AdsetType, type PageLikesFacts, type SpendFacts } from './progress'
+import { addDays, beforeGoalStartReason, type AdsetSpendFacts, type AdsetType, type GoogleChannelSpendFacts, type PageLikesFacts, type SpendFacts } from './progress'
 import type { GoalCard, Measured } from './types'
 
 const PAGE = 1000
@@ -63,6 +65,8 @@ export interface HeadFacts {
   zeroSpendDay: string | null
   /** 广告线索跟进；读不到 = unreadable；考试不读 = null */
   followup: FollowupInput | null
+  /** 谷歌这个月按系列类型的花费；框里没有谷歌那两样（或考试不读）= null / 不写 */
+  googleSpend?: Measured<GoogleChannelSpendFacts> | null
 }
 
 const fail = <T>(reason: string): Measured<T> => ({ ok: false, reason })
@@ -398,12 +402,70 @@ function spendWindowStart(today: string, goal: Measured<GoalCard>, patrol: Patro
 
 const FOLLOWUP_UNREADABLE: FollowupInput = { unreadable: true, groups: [], inWindow: 0, outsideWindow: 0, rateWithin24h: null }
 
+/**
+ * 还在等的那几位里，留资之后 AI 已经发过目录信的有几个（发出去或结果未知都算发过）。读不到 = null。
+ * 只数人头，名字和编号都不往外带。
+ */
+async function countAiCatalogue(supabase: SupabaseClient, clientId: string, waiting: ReadonlyArray<{ contactId: string; leadAt: string }>): Promise<number | null> {
+  if (waiting.length === 0) return 0
+  const leadAt = new Map(waiting.map(w => [w.contactId, Date.parse(w.leadAt)]))
+  const ids = [...leadAt.keys()]
+  const got = new Set<string>()
+  for (let i = 0; i < ids.length; i += ID_CHUNK) {
+    const { data, error } = await supabase
+      .from('crm_email_send_receipts')
+      .select('contact_id, created_at, template_key')
+      .eq('client_id', clientId)
+      .in('contact_id', ids.slice(i, i + ID_CHUNK))
+      .in('outcome', ['sent', 'unknown'])
+    if (error) {
+      console.warn('[weiqing-head] catalogue receipts unreadable', error.message)
+      return null
+    }
+    for (const r of (data ?? []) as Array<{ contact_id: string; created_at: string; template_key: string | null }>) {
+      if (!r.template_key?.startsWith('catalogue')) continue
+      const lead = leadAt.get(r.contact_id)
+      if (lead !== undefined && Number.isFinite(lead) && Date.parse(r.created_at) >= lead) got.add(r.contact_id)
+    }
+  }
+  return got.size
+}
+
 async function loadFollowup(supabase: SupabaseClient, clientId: string, now: Date): Promise<FollowupInput> {
   try {
-    return await loadAdFollowup(supabase, clientId, now)
+    const { input, waiting } = await loadAdFollowupDetail(supabase, clientId, now)
+    return { ...input, aiCatalogue: await countAiCatalogue(supabase, clientId, waiting) }
   } catch (err) {
     console.warn('[weiqing-head] followup unreadable', err instanceof Error ? err.message : String(err))
     return FOLLOWUP_UNREADABLE
+  }
+}
+
+/**
+ * 谷歌这个月（1 号到数据截止日）按系列类型的花费，当场问谷歌接口，只读。
+ * 框里没有谷歌那两样 = null（不读）。接口、账户、钥匙任何一步不通都写原因，绝不当 0。
+ */
+async function loadGoogleMonthSpend(
+  supabase: SupabaseClient,
+  clientId: string,
+  frame: Measured<ClientAdsFrame | null>,
+  today: string,
+  dataThrough: string,
+): Promise<Measured<GoogleChannelSpendFacts> | null> {
+  if (!frame.ok || !frame.value?.monthlyCap) return null
+  if (!frame.value.monthlyCap.channels.some(c => c !== 'meta')) return null
+  const monthStart = `${today.slice(0, 8)}01`
+  if (dataThrough < monthStart) return null
+  try {
+    const { customer_id } = await resolveCustomerId(supabase, clientId)
+    if (!customer_id) return fail('这家客户的谷歌广告账户没接进 ME')
+    const creds = loadGoogleAdsCreds(customer_id)
+    if (!creds) return fail('服务器没配谷歌广告接口')
+    const r = await fetchSpendByChannelResult(creds, monthStart, dataThrough)
+    if (!r.ok) return fail(`谷歌广告接口没读成：${r.reason.slice(0, 80)}`)
+    return { ok: true, value: r.spend }
+  } catch (err) {
+    return fail(`谷歌广告接口没读成：${(err instanceof Error ? err.message : String(err)).slice(0, 80)}`)
   }
 }
 
@@ -443,9 +505,12 @@ export async function loadHeadFacts(supabase: SupabaseClient, clientId: string, 
     loadCurrency(supabase, clientId, today, spendRead.ok ? spendRead.value.accounts : []),
     loadAdsetTypes(supabase, clientId, adsetIdsToType(adsetSpend, patrol), from),
   ])
-  const pageLikes = await loadPageLikes(supabase, clientId, pageLikesAdsetIds(adsetTypes), from, yesterday)
+  const [pageLikes, googleSpend] = await Promise.all([
+    loadPageLikes(supabase, clientId, pageLikesAdsetIds(adsetTypes), from, yesterday),
+    loadGoogleMonthSpend(supabase, clientId, frame, today, dataThrough),
+  ])
   return {
-    today, dataThrough, goal, resultsActual, spend, adsetSpend, adsetTypes, ...(pageLikes ? { pageLikes } : {}), frame, currency, patrol,
+    today, dataThrough, goal, resultsActual, spend, adsetSpend, adsetTypes, ...(pageLikes ? { pageLikes } : {}), ...(googleSpend ? { googleSpend } : {}), frame, currency, patrol,
     zeroSpendDay: zeroSpendDayOf(goal, patrol, spend, yesterday), followup,
   }
 }

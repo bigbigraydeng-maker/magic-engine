@@ -6,14 +6,12 @@
 
 import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
-import { getMetaTokenForClient } from '@/lib/meta/token-manager'
-import { loadDraftRedlines } from '@/lib/ads-strategy/draft-redlines'
 import { isUuid } from '@/lib/validation-utils'
 import { parseDecisionBody, publicError } from '@/lib/confirmation-card/http'
 import { submitPausedDraftCard } from '@/lib/ads-strategy/paused-draft-submit'
 import { confirmListingDraftCard, listingCardDeps } from '@/lib/ads-strategy/listing-draft-card'
 import { publishListingDraft } from '@/lib/ads-strategy/listing-draft-publish'
-import { cardContext, clientAds, kernel, pausedDraftGate } from '../access'
+import { cardContext, clientAds, draftBuildDeps, kernel, pausedDraftGate } from '../access'
 
 export const maxDuration = 120
 
@@ -68,7 +66,7 @@ export async function POST(
       expectedDecisionId: body.expectedDecisionId,
       fingerprint: body.fingerprint,
       review: context.review,
-      resolveDeps: () => depsFor(id, ads),
+      resolveDeps: () => draftBuildDeps(id, ads),
     })
     if (!result.card) return NextResponse.json({ error: result.resultLine }, { status: 409 })
     return NextResponse.json({ ...result.card, statusLine: result.resultLine, queued: result.queued })
@@ -79,19 +77,3 @@ export async function POST(
   }
 }
 
-async function depsFor(
-  clientId: string,
-  ads: { adAccountId: string; country: string | null; industry: string | null },
-) {
-  const accessToken = await getMetaTokenForClient(clientId)
-  if (!accessToken) return null
-  const brandRedlines = await loadDraftRedlines(supabaseAdmin, clientId)
-  return {
-    supabase: supabaseAdmin,
-    adAccountId: ads.adAccountId,
-    accessToken,
-    brandRedlines: brandRedlines ?? undefined,
-    expectedGeo: ads.country,
-    industry: ads.industry,
-  }
-}

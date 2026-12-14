@@ -1,11 +1,13 @@
 ---
 id: 2026-10-23-cts-legacy-of-china-map-and-photos
 title: 给 CTS「锦绣中华」团补一张路线地图、给两个团（丝绸之路/锦绣中华）补几张免授权风险的照片
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-23
 source: session:8d76116b
 verify_how: 查 chinatravel 仓库 public/tour-maps/ 下有没有 imperial-heritage(-mobile).svg；查 Legacy of China / Silk Road 官网相册有没有新增的 migratedUnsplash 图片
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 起因：Fuzion Travel（旅行社合作方）要给 Silk Road / Legacy of China 两个团做邮件推广，查出 Legacy of China 没有路线地图、两个团照片都是付费 Getty/iStock 图库图（标准授权不含转授权给第三方，不能直接发文件给 Fuzion）。PM 10-23 决定排专门窗口补齐。
 查明的具体做法（不是从零开始）：

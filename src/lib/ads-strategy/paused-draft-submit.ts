@@ -10,6 +10,8 @@ import { assertMayClick, contentFingerprint, decideConfirmationCard, issueConfir
 import { notesFor } from '@/lib/confirmation-card/records'
 import { voidStaleCard } from '@/lib/confirmation-card/settle'
 import { ConfirmationCardError } from '@/lib/confirmation-card/errors'
+import { confirmByStandingRule, STANDING_CONFIRMER } from '@/lib/confirmation-card/standing-confirm'
+import { pausedDraftStandingRule } from './paused-draft-standing'
 import type { CardFacts } from '@/lib/confirmation-card/facts'
 import { markOrHold } from './independent-review-gate'
 import { draftProposalText } from './independent-review'
@@ -57,6 +59,18 @@ interface HoldPayload {
   clickedBy?: string | null
   queued?: boolean
   wroteMeta?: boolean
+  /** Set only by the frame agent entry: this draft may launch itself after an independent review. */
+  origin?: 'frame_agent'
+  /** Who drafted it (the agent key), recorded so the reviewer can prove it is a different role. */
+  producer?: string
+  /** flywheel_actions id of the built PAUSED draft (ads.create_ad), once built. */
+  draftActionId?: string
+}
+
+/** The frame agent entry marks its drafts so only they can go on to the review-then-launch line. */
+export interface FrameAgentOrigin {
+  kind: 'frame_agent'
+  producer: string
 }
 
 interface HoldRow {
@@ -70,9 +84,23 @@ export interface PausedDraftSubmitResult {
   queued: boolean
   resultLine: string
   clickedBy: string | null
+  /** flywheel_actions id of the built PAUSED draft, when one was built and queued. */
+  draftActionId?: string
 }
 
 type CreatePaused = (draft: AdDraft, deps: CreateDraftDeps) => Promise<CreateDraftOutcome>
+
+/** What the build needs, whether a person clicked or the client's standing rule confirmed. */
+interface BuildCtx {
+  kernel: KernelDeps
+  clientId: string
+  runId: string
+  review: PausedDraftReview
+  resolveDeps?: () => Promise<CreateDraftDeps | null>
+  createPaused?: CreatePaused
+}
+
+type ConfirmCard = () => Promise<ConfirmationCardView | null>
 
 async function factsAfterReview(
   sb: KernelDeps['supabase'],
@@ -98,6 +126,7 @@ export async function issuePausedDraftCard(args: {
   review: PausedDraftReview
   now?: Date
   readSpend?: (draft: AdDraft) => Promise<{ ok: true; spend: InheritedAdSetSpend } | { ok: false; error: string }>
+  origin?: FrameAgentOrigin
 }): Promise<ConfirmationCardView> {
   const draft = await draftShownOnCard(args)
   const facts = await factsAfterReview(args.kernel.supabase, draft, args.accountLabel, args.review)
@@ -126,8 +155,63 @@ export async function issuePausedDraftCard(args: {
     draft,
     adAccountId: args.review.adAccountId,
     accountLabel: args.accountLabel,
+    ...(args.origin ? { origin: 'frame_agent' as const, producer: args.origin.producer } : {}),
   })
   return card
+}
+
+export interface PausedDraftIssueOrBuild {
+  card: ConfirmationCardView
+  /** Null = the card waits for a person. Set = the standing rule confirmed it and the build ran. */
+  built: PausedDraftSubmitResult | null
+  /** Why it still waits for a person, when the standing rule did not apply. */
+  waitingReason: string | null
+}
+
+/**
+ * PM 2026-12-10: issue the paused-draft card, then, when the client's frame lets AI act
+ * inside it, confirm it under that standing rule and build the PAUSED draft right away.
+ * Same checks as a click. Going live still needs a person on the go-live card.
+ */
+export async function issuePausedDraftCardOrBuild(
+  args: Parameters<typeof issuePausedDraftCard>[0] & {
+    resolveDeps: () => Promise<CreateDraftDeps | null>
+    createPaused?: CreatePaused
+    /** False for the client's own staff: their ask still waits for an operator. */
+    askerIsOperator: boolean
+  },
+): Promise<PausedDraftIssueOrBuild> {
+  const card = await issuePausedDraftCard(args)
+  if (card.status !== 'waiting') return { card, built: null, waitingReason: null }
+  // The frame agent entry has its own key, scope and frame gate; its drafts still only build PAUSED.
+  if (!args.askerIsOperator && !args.origin) return { card, built: null, waitingReason: '客户自己的账号申请的草稿，仍要我们的人点。' }
+  const now = args.now ?? args.kernel.now()
+  const hold = await holdForRun(args.kernel.supabase, args.clientId, card.runId)
+  const rule = await pausedDraftStandingRule(args.kernel.supabase, args.clientId, hold.payload.draft, now)
+  if (!rule.ok) return { card, built: null, waitingReason: rule.reason }
+  if (hold.payload.status !== 'holding') return { card, built: finished(hold.payload), waitingReason: null }
+  const ctx: BuildCtx = { ...args, runId: card.runId }
+  const miss: { reason: string | null } = { reason: null }
+  // Only errors before the approval mean "nothing built". Anything after it propagates.
+  const confirm: ConfirmCard = async () => {
+    try {
+      return await confirmByStandingRule(args.kernel, {
+        clientId: args.clientId,
+        runId: card.runId,
+        expectedDecisionId: card.expectedDecisionId,
+        fingerprint: card.fingerprint,
+        ruleNote: rule.note,
+        now,
+      })
+    } catch (error) {
+      if (!(error instanceof ConfirmationCardError)) throw error
+      miss.reason = error.message
+      return null
+    }
+  }
+  const built = await confirmAndBuild(ctx, hold, confirm)
+  if (miss.reason !== null) return { card, built: null, waitingReason: miss.reason }
+  return { card: built.card ?? card, built, waitingReason: null }
 }
 
 async function draftShownOnCard(args: Parameters<typeof issuePausedDraftCard>[0]): Promise<AdDraft> {
@@ -163,7 +247,7 @@ export async function submitPausedDraftCard(args: {
   }
   if (hold.payload.status !== 'holding') return finished(hold.payload)
   if (args.resolution === 'decline') return decline(args, hold)
-  return confirmAndBuild(args, hold)
+  return confirmAndBuild(args, hold, () => confirmedCard(args))
 }
 
 async function decline(
@@ -178,11 +262,12 @@ async function decline(
 }
 
 async function confirmAndBuild(
-  args: Parameters<typeof submitPausedDraftCard>[0],
+  args: BuildCtx,
   hold: HoldRow,
+  confirm: ConfirmCard,
 ): Promise<PausedDraftSubmitResult> {
   if (hold.payload.adAccountId !== args.review.adAccountId) return rejectAccountChange(args, hold)
-  const card = await confirmedCard(args)
+  const card = await confirm()
   if (!card) return { card: null, wroteMeta: false, queued: false, resultLine: '这张卡已经不能用来建草稿。', clickedBy: null }
   const who = await clickedBy(args.kernel, args.runId)
   const blocked = await pauseBlock(hold, args.review, args.kernel.supabase, args.clientId)
@@ -233,7 +318,7 @@ async function retryBlock(sb: SupabaseClient, clientId: string, payload: HoldPay
 }
 
 async function publish(
-  args: Parameters<typeof submitPausedDraftCard>[0],
+  args: BuildCtx,
   hold: HoldRow,
   who: string | null,
   card: ConfirmationCardView,
@@ -248,7 +333,7 @@ async function publish(
 }
 
 async function rejectAccountChange(
-  args: Parameters<typeof submitPausedDraftCard>[0],
+  args: BuildCtx,
   hold: HoldRow,
 ): Promise<PausedDraftSubmitResult> {
   const run = await args.kernel.requireRun(args.runId)
@@ -264,7 +349,7 @@ async function rejectAccountChange(
 }
 
 async function recordOutcome(
-  args: Parameters<typeof submitPausedDraftCard>[0],
+  args: BuildCtx,
   hold: HoldRow,
   who: string | null,
   card: ConfirmationCardView,
@@ -275,6 +360,7 @@ async function recordOutcome(
   const line = outcomeLine(who, outcome)
   const errorClass = outcome.status === 'failed' ? metaErrorClass(outcome.error ?? '') : undefined
   const status: HoldStatus = queued ? 'built' : outcome.status === 'blocked' ? 'built' : 'failed'
+  const draftActionId = queued && outcome.actionId ? outcome.actionId : undefined
   await save(args.kernel.supabase, args.clientId, hold.id, {
     ...hold.payload,
     status,
@@ -283,12 +369,16 @@ async function recordOutcome(
     clickedBy: who,
     queued,
     wroteMeta,
+    ...(draftActionId ? { draftActionId } : {}),
   })
-  return { card, wroteMeta, queued, resultLine: line, clickedBy: who }
+  return { card, wroteMeta, queued, resultLine: line, clickedBy: who, ...(draftActionId ? { draftActionId } : {}) }
 }
 
 function outcomeLine(who: string | null, outcome: CreateDraftOutcome): string {
   const name = who ?? '有人'
+  if (outcome.status === 'awaiting_approval' && who === STANDING_CONFIRMER) {
+    return `${STANDING_CONFIRMER}自动确认，没等人点。暂停草稿已建好并进审批队列，开投仍要本人点。`
+  }
   if (outcome.status === 'awaiting_approval') return `${name} 点了确认。暂停草稿已进审批队列。`
   if (outcome.status === 'blocked') return `${name} 点了确认。已经建成暂停，回读对不上，保持暂停，不删除。`
   if (isCleanPartnerRefusal(outcome.error)) return `${name} 点了确认。${outcome.error}`
@@ -296,7 +386,7 @@ function outcomeLine(who: string | null, outcome: CreateDraftOutcome): string {
 }
 
 async function fail(
-  args: Parameters<typeof submitPausedDraftCard>[0],
+  args: BuildCtx,
   hold: HoldRow,
   who: string | null,
   card: ConfirmationCardView,
@@ -315,7 +405,7 @@ async function fail(
 }
 
 async function refuse(
-  args: Parameters<typeof submitPausedDraftCard>[0],
+  args: BuildCtx,
   hold: HoldRow,
   who: string | null,
   line: string,

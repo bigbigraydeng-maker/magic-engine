@@ -12,6 +12,8 @@
  *   daily_max             at most this many catalogues per client per day, all senders together (default 30)
  *   catalogue_asked_to_ai  true: a guest whose staff note asks for the catalogue is handed to the AI after the send, like
  *                         not_reached (default false: catalogue only, stays with staff; PM 2026-12-09 true for CTS)
+ *   min_calls_before_ai   separate dial attempts before not_reached hands a guest over (default 1; PM 2026-12-11 CTS 2).
+ *                         With fewer, the guest goes only after never_called_days with no further call.
  *   since                 ISO time the switch was turned on: only guests who joined a group at or after it are sent
  *                         (PM 2026-12-08: the backlog is not sent unless PM says so; to send it, set an earlier time).
  *                         Required: without a valid time nothing is sent.
@@ -31,6 +33,7 @@ export interface AutoCatalogueConfig {
   neverCalledDays: number
   dailyMax: number
   catalogueAskToAi: boolean
+  minCallsBeforeAi: number
   /** ISO; null = not set (nothing is sent). */
   since: string | null
 }
@@ -44,6 +47,7 @@ export const DEFAULT_AUTO_CATALOGUE: AutoCatalogueConfig = {
   neverCalledDays: 3,
   dailyMax: 30,
   catalogueAskToAi: false,
+  minCallsBeforeAi: 1,
   since: null,
 }
 
@@ -77,6 +81,7 @@ export function autoCatalogueConfig(leadsConfig: unknown): AutoCatalogueConfig {
     neverCalledDays: whole(raw.never_called_days, 1, 30, DEFAULT_AUTO_CATALOGUE.neverCalledDays),
     dailyMax: whole(raw.daily_max, 0, 200, DEFAULT_AUTO_CATALOGUE.dailyMax),
     catalogueAskToAi: raw.catalogue_asked_to_ai === true,
+    minCallsBeforeAi: whole(raw.min_calls_before_ai, 1, 5, DEFAULT_AUTO_CATALOGUE.minCallsBeforeAi),
     since: isoOrNull(raw.since),
   }
 }
@@ -87,5 +92,5 @@ export function autoCatalogueConfig(leadsConfig: unknown): AutoCatalogueConfig {
  */
 export function pickupConfigFor(cfg: AutoCatalogueConfig): PickupConfig | undefined {
   if (cfg.mode === 'off') return undefined
-  return { neverCalledDays: cfg.neverCalledDays, afterLastCallMinutes: cfg.notReachedMinutes, catalogueAskToAi: cfg.catalogueAskToAi }
+  return { neverCalledDays: cfg.neverCalledDays, afterLastCallMinutes: cfg.notReachedMinutes, catalogueAskToAi: cfg.catalogueAskToAi, minCallsBeforeAi: cfg.minCallsBeforeAi }
 }

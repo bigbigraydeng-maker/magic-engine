@@ -12,7 +12,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { ManualItem } from './manual-item-types'
 import { APP_BASE } from './binding-request-items'
 import {
-  FIRST_COMMENT_FAILED, nzToday, readGrant, type ScheduledGrant, type ScheduledGrantStatus,
+  EXCLUDED_BY_CARD, FIRST_COMMENT_FAILED, nzToday, readGrant, type ScheduledGrant, type ScheduledGrantStatus,
 } from '@/lib/factory/publish/promote/scheduled-grant'
 
 export const REEL_SCHEDULED_TODO_KIND = 'reel_scheduled_needs_human' as const
@@ -21,6 +21,7 @@ const WAITING: readonly ScheduledGrantStatus[] = ['armed', 'claimed']
 
 const WHAT: Record<string, string> = {
   stale: '周卡上批过的这条 Reel，批完之后内容、发布日或团目录变了，按日公开没有发出去。',
+  excluded: '这条 Reel 加了排除标记，到了发布日系统没有公开它，原来的自动授权已作废。',
   missed: '周卡上批过的这条 Reel 错过了发布日，没有补发。',
   failed: '这条 Reel 到日转公开失败了，仍是 Facebook 草稿。',
   unknown: '这条 Reel 到日转公开时程序中断或记账失败，不确定 Facebook 上是否已公开。',
@@ -30,6 +31,7 @@ const WHAT: Record<string, string> = {
 
 const HOW: Record<string, string> = {
   stale: '打开客户社媒页的周卡区，在「已授权、还没公开」里看原因：内容对的就重新预览再授权，不对就撤回并改片。',
+  excluded: '打开客户社媒页的周卡区，在「已授权、还没公开」里把这条撤回，不要重新授权；撤回后这条待办自己消失。以后真要再发，先弄清当初为什么排除。',
   missed: '打开客户社媒页的周卡区把这条撤回；要再发，等下一张周卡排新日子后再批。',
   overdue: '先到 Facebook 主页看这条有没有公开；没公开就在客户社媒页的周卡区把它撤回（显示「正在发」的等 10 分钟后定时任务会自己接手），等下一张周卡重排。',
   comment: '打开视频工厂找到这条 Reel，点「补发首评」（只补评论，不会再发一次）；补发成功后这条待办自己消失。',
@@ -39,7 +41,8 @@ const HOW: Record<string, string> = {
 
 /** Which to-do (if any) a grant needs. Waiting past its day means no run reached it. */
 function needsPerson(grant: ScheduledGrant, today: string, commentStillFailed: boolean): string | null {
-  if (NEEDS_PERSON.includes(grant.status)) return grant.status
+  // Taken off by a person (a guest may have changed their mind): the usual "approve it again" advice would be wrong.
+  if (NEEDS_PERSON.includes(grant.status)) return grant.reason === EXCLUDED_BY_CARD ? 'excluded' : grant.status
   if (WAITING.includes(grant.status) && grant.publish_on < today) return 'overdue'
   // Reads the live first-comment status, so a successful 补发首评 clears this to-do.
   if (grant.status === 'consumed' && grant.reason === FIRST_COMMENT_FAILED && commentStillFailed) return 'comment'

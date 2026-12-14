@@ -9,6 +9,7 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { META_PAGE_SCOPES } from '@/lib/meta-oauth/client'
 import { makeRecordingSupabase, type FakeDb, type RecordingSupabase } from './recording-supabase'
 
 const state = vi.hoisted(() => ({ fake: null as RecordingSupabase | null }))
@@ -35,7 +36,7 @@ function db(): FakeDb {
     ],
     platform_oauth_connections: [
       { id: 'c1', client_id: A, provider: 'meta', purpose: 'legacy', account_id: PAGE_ID, display_name: 'Demo Page', status: 'active',
-        scopes: ['pages_manage_posts'], token_expiry: new Date(Date.now() + 86_400_000).toISOString(), last_synced_at: iso(30),
+        scopes: [...META_PAGE_SCOPES], token_expiry: new Date(Date.now() + 86_400_000).toISOString(), last_synced_at: iso(30),
         access_token_enc: SECRET, refresh_token_enc: SECRET },
     ],
     social_plans: [{ id: 'p', client_id: A, platform: 'facebook', created_at: new Date(Date.now() - 86_400_000).toISOString(), plan_data: { planKind: 'weekly_slot_plan_v1', weekStart: '2026-11-30', items: [{ format: 'reel' }] } }],
@@ -85,12 +86,13 @@ describe('整轮真跑（只有数据库和网络是假的）', () => {
     expect(url).toMatch(/^https:\/\/api\.telegram\.org\/bot[^/]+\/sendMessage$/)
     const body = JSON.parse(init.body) as { chat_id: string; text: string }
     expect(body.chat_id).toBe('42')
-    // 社媒这条线每天只推这一条：总管消息，自测那一行并在最后
+    // 社媒这条线每天只推这一条：只有要 PM 做的事；自测那一行只在回执里
     expect(body.text).toBe(receipt.message)
     expect(receipt.line_sent).toBe(receipt.message)
     expect(receipt.line).toBe('社媒自测：6 站通了 3 站，断在第 4 站「发布」；Facebook 授权快到期、Instagram 没连、YouTube 没连、TikTok 没连')
     expect(body.text).toMatch(/^社媒总管｜\d{2}-\d{2} 周./)
-    expect(body.text.split('\n').at(-1)).toBe('自测：6 站通了 3 站，断在第 4 站「发布」；Facebook 授权快到期、Instagram 没连、YouTube 没连、TikTok 没连')
+    expect(body.text).not.toContain('自测')
+    expect(receipt.agent_items.map(i => i.kind)).toEqual(expect.arrayContaining(['platform_check', 'station_broken']))
 
     const log = state.fake!.db.cron_run_logs.find(r => r.job_name === SOCIAL_LINE_SELFTEST_JOB && r.status === 'completed')
     expect(log?.status).toBe('completed')

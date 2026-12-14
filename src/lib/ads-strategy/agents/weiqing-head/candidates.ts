@@ -11,7 +11,7 @@ import { CORE_METRIC_NOUN, type CoreMetric } from '../../rules/core-metric'
 import type { Diagnosis, DiagnosisUnit } from '../../portfolio/diagnostics/types'
 import type { ScorecardUnit } from '../../portfolio/scorecard'
 import type { PatrolCostVerdict } from '../patrol-cost'
-import { budgetHoldFor, buildFollowupAction, withBudgetHold, type FollowupInput } from '../../war-map/followup'
+import { budgetHoldFor, withBudgetHold, type FollowupInput } from '../../war-map/followup'
 import type { CandidateSource, CandidateTarget, HeadCandidate, HeadDuty, HeadProgress } from './types'
 
 /** 模型一次最多看这么多条（按固定先后截）。 */
@@ -135,15 +135,29 @@ function fromCostFlags(cost: PatrolCostVerdict | null, units: readonly Scorecard
   })
 }
 
+/**
+ * 线索没人跟进：只报近 7 天里真要员工打电话的人。
+ * AI 已经发过目录信、在等回信的不算（PM 12-12：AI 接手直到客人回信）；更早的老积压 PM 定过不补发，早报不再报。
+ * 名字、广告组名都不进这一条（广告组名会被读成建议的一部分）。AI 发没发过信读不到 → 全算要打电话的，并写明没读到。
+ */
 function fromFollowup(f: FollowupInput | null): HeadCandidate[] {
-  if (!f || f.unreadable || f.inWindow + f.outsideWindow <= 0) return []
+  if (!f || f.unreadable || f.inWindow <= 0) return []
+  const ai = f.aiCatalogue
+  const known = typeof ai === 'number'
+  const toCall = known ? Math.max(f.inWindow - ai, 0) : f.inWindow
+  if (toCall <= 0) return []
   const m = MENU.followup_backlog
-  const action = buildFollowupAction(f)
   const rate = f.rateWithin24h === null ? '' : `；24 小时内跟进率 ${Math.round(f.rateWithin24h * 100)}%`
+  const split = known
+    ? `AI 已经发过目录信、在等回信的 ${ai} 人；需要员工打电话的 ${toCall} 人`
+    : `AI 有没有给他们发过目录信没读到，先全算成需要员工打电话的 ${toCall} 人`
   return [{
     id: 'followup_backlog', duty: m.duty, source: 'head_check', code: 'followup_backlog', priority: m.priority,
     targets: [{ level: 'client', id: 'client', name: null }],
-    seen: `${action.what}${rate}`, judgment: '线索放着没人联系，合格客人会流失', suggestion: action.how || m.suggestion, spend: null, href: null,
+    seen: `近 7 天的广告线索里，超过 24 小时还没有员工联系的 ${f.inWindow} 人：${split}${rate}`,
+    judgment: '这几个人还没人打过电话，再拖就凉了',
+    suggestion: `员工今天在 CRM「今天要联系」里把这 ${toCall} 个人打一遍`,
+    spend: null, href: null,
   }]
 }
 

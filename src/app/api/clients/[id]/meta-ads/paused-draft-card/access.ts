@@ -8,6 +8,9 @@ import { assertMayClick, clickerFromSession, type CardClicker } from '@/lib/conf
 import { publicError } from '@/lib/confirmation-card/http'
 import { loadPausedDraftContext } from '@/lib/ads-strategy/paused-draft-context'
 import { refreshAccountSnapshotIfStale } from '@/lib/ads-strategy/snapshot-refresh'
+import { getMetaTokenForClient } from '@/lib/meta/token-manager'
+import { loadDraftRedlines } from '@/lib/ads-strategy/draft-redlines'
+import type { CreateDraftDeps } from '@/lib/ads-strategy/draft-and-gate'
 
 export async function pausedDraftGate(
   req: Request,
@@ -78,4 +81,22 @@ export async function clientAds(clientId: string): Promise<
 export async function cardContext(clientId: string, adAccountId: string) {
   await refreshAccountSnapshotIfStale(clientId, adAccountId)
   return loadPausedDraftContext(supabaseAdmin, clientId, adAccountId)
+}
+
+/** What the paused publisher needs. Null when there is no Meta token: nothing is built. */
+export async function draftBuildDeps(
+  clientId: string,
+  ads: { adAccountId: string; country: string | null; industry: string | null },
+): Promise<CreateDraftDeps | null> {
+  const accessToken = await getMetaTokenForClient(clientId)
+  if (!accessToken) return null
+  const brandRedlines = await loadDraftRedlines(supabaseAdmin, clientId)
+  return {
+    supabase: supabaseAdmin,
+    adAccountId: ads.adAccountId,
+    accessToken,
+    brandRedlines: brandRedlines ?? undefined,
+    expectedGeo: ads.country,
+    industry: ads.industry,
+  }
 }

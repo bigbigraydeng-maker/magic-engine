@@ -9,7 +9,7 @@ import { runSocialSelftestRound, type SocialSelftestDeps } from '../run'
 import { station } from '../stations'
 import type { DeliveryStatus } from '../types'
 import type { StewardClientFacts, StewardInput } from '@/lib/social-steward/types'
-import { NOW, facts, iso, order } from './fixtures'
+import { NOW, conn, facts, iso, order, publicOrder } from './fixtures'
 
 const passThrough = { run: <T,>(_id: string, fn: () => Promise<T>) => fn() }
 
@@ -105,27 +105,37 @@ describe('社媒自测一轮', () => {
 })
 
 describe('社媒总管并进同一轮：每天只推一条', () => {
-  const steward = (input: StewardInput): StewardClientFacts => ({
+  const steward = (input: StewardInput, by: 'agent' | 'pm' = 'pm'): StewardClientFacts => ({
     client_id: input.client_id,
     client_name: input.client_name,
-    review: { pending: 2, capped: false, href: 'https://app.magicengine.com.au/dashboard/factory?client=client-a' },
+    review: { pending: 2, capped: false, href: 'https://app.magicengine.com.au/dashboard/factory?client=client-a', by },
     week_card: { state: 'off' },
     youtube: { state: 'no_channel' },
-    selftest_line: input.selftest_line,
+    platform_asks: input.platform_asks,
+    broken_station: input.broken_station,
   })
 
-  it('接了总管 → 推的是总管消息（一条），自测那一行在最后；回执里 line 仍是自测那一行', async () => {
+  it('接了总管 → 推的是总管消息（一条），只有要 PM 做的事；自测那一行只在回执里', async () => {
     const loadSteward = vi.fn(async (input: StewardInput) => steward(input))
     const { d } = deps({ loadSteward })
     const r = await runSocialSelftestRound(passThrough, d, 'run-1', { trigger: 'cron', dryRun: false })
     expect(d.sendLine).toHaveBeenCalledTimes(1)
     const sent = (d.sendLine as ReturnType<typeof vi.fn>).mock.calls[0][0] as string
     expect(sent).toBe(r.message)
-    expect(sent.split('\n')[0]).toBe('社媒总管｜12-06 周日：今天要你做 1 件事')
-    expect(sent).toContain('1. 审片：2 条等你审 → https://app.magicengine.com.au/dashboard/factory?client=client-a')
-    expect(sent.split('\n').at(-1)).toBe(`自测：${LINE.replace('社媒自测：', '')}`)
+    expect(sent.split('\n')).toEqual([
+      '社媒总管｜12-06 周日：今天要你做 1 件事',
+      '1. 审片：2 条等你审 → https://app.magicengine.com.au/dashboard/factory?client=client-a',
+    ])
     expect(r.line).toBe(LINE)
     expect(r.steward).toHaveLength(1)
+  })
+
+  it('🔴 片归 AI 审、YouTube 要核、自测断了一站 → 推「今天不用你动手」，三件都写进回执给 AI 办', async () => {
+    const { d, finished } = deps({ loadSteward: vi.fn(async (input: StewardInput) => steward(input, 'agent')) })
+    const r = await runSocialSelftestRound(passThrough, d, 'run-1', { trigger: 'cron', dryRun: false })
+    expect(d.sendLine).toHaveBeenCalledWith('社媒总管｜12-06 周日：今天不用你动手')
+    expect(r.agent_items.map(i => i.what)).toEqual(['2 条片等 AI 审', 'YouTube：没连', '社媒线自测断在第 4 站「发布」'])
+    expect(finished[0].summary).toMatchObject({ agent_items: r.agent_items })
   })
 
   it('总管把自测的 YouTube 体检结果接过去（通 = 授权有效），不再读一次连接表', async () => {
@@ -133,18 +143,39 @@ describe('社媒总管并进同一轮：每天只推一条', () => {
     const { d } = deps({ loadSteward })
     await runSocialSelftestRound(passThrough, d, 'run-1', { trigger: 'cron', dryRun: false })
     expect(loadSteward).toHaveBeenCalledWith(
-      { client_id: 'client-a', client_name: expect.any(String), selftest_line: LINE.replace('社媒自测：', ''), youtube_connected: false },
+      { client_id: 'client-a', client_name: expect.any(String), platform_asks: [{ label: 'YouTube', word: '没连', ask: 'agent_check' }], broken_station: '第 4 站「发布」', youtube_connected: false },
       expect.any(Date),
     )
   })
 
-  it('🔴 总管读数抛错 → 这个客户的总管事实整块记「读不到」，自测那一行照推，不拖垮这一轮', async () => {
+  it('🔴 总管读数抛错 → 整块记「读不到」，消息照推、照实说没读到，不说「今天不用你动手」，不拖垮这一轮', async () => {
     const { d } = deps({ loadSteward: vi.fn(async () => { throw new Error('db down') }) })
     const r = await runSocialSelftestRound(passThrough, d, 'run-1', { trigger: 'cron', dryRun: false })
     expect(r.steward?.[0]).toMatchObject({ review: 'unread', week_card: 'unread', youtube: 'unread' })
-    expect(r.message).toContain('今天读不到几条等审')
-    expect(r.message.split('\n').at(-1)).toBe(`自测：${LINE.replace('社媒自测：', '')}`)
+    expect(r.message.split('\n')[0]).toBe('社媒总管｜12-06 周日：读到的部分没有要你动手的，有 3 项今天没读到')
+    expect(r.message).not.toContain('今天不用你动手')
     expect(r.delivery).toBe('sent')
+  })
+
+  it('🔴 总管读数抛错，Facebook 授权又真断了 → 照样请 PM 重新连，不被「没读到」盖掉', async () => {
+    const { d } = deps({
+      loadSteward: vi.fn(async () => { throw new Error('db down') }),
+      loadFacts: vi.fn(async () => facts({ connections: [conn({ status: 'error' })] })),
+    })
+    const r = await runSocialSelftestRound(passThrough, d, 'run-1', { trigger: 'cron', dryRun: false })
+    expect(r.message.split('\n')[0]).toBe('社媒总管｜12-06 周日：今天要你做 1 件事')
+    expect(r.message).toContain('1. 重新连一次 Facebook')
+  })
+
+  it('停在「还没到时候」不是断 → 不算给 AI 的事', async () => {
+    const { d } = deps({
+      loadSteward: vi.fn(async (input: StewardInput) => steward(input, 'agent')),
+      loadFacts: vi.fn(async () => facts({ orders: [publicOrder('p', 1)], public_orders: [publicOrder('p', 1)] })),
+    })
+    const r = await runSocialSelftestRound(passThrough, d, 'run-1', { trigger: 'cron', dryRun: false })
+    expect(r.line).toContain('（还没到时候）')
+    expect(r.steward?.[0].broken_station).toBeNull()
+    expect(r.agent_items.map(i => i.kind)).not.toContain('station_broken')
   })
 
   it('演练 → 消息照样算出来写进回执，只是不推', async () => {
@@ -159,6 +190,7 @@ describe('社媒总管并进同一轮：每天只推一条', () => {
     const { d } = deps()
     const r = await runSocialSelftestRound(passThrough, d, 'run-1', { trigger: 'cron', dryRun: false })
     expect(r.steward).toBeNull()
+    expect(r.agent_items).toEqual([])
     expect(r.message).toBe(LINE)
   })
 })

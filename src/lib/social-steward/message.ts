@@ -1,21 +1,26 @@
 /**
- * 社媒总管 · 每天早上推给 PM 的那一条消息（纯函数）。社媒这条线每天只推这一条：自测那一行也并在里面。
+ * 社媒总管 · 每天早上推给 PM 的那一条消息（纯函数）。社媒这条线每天只推这一条。
  *
- * 照 PM 的说话规矩写：中文、先结论（第一行就说今天要不要你动手、几件事）、不用黑话、
- * 要你动手的每一件都带直达链接。读不到的一块照实说「读不到」，不当成没有。
+ * 只写必须 PM 本人做的事，没有就一句「今天不用你动手」（PM 2026-12-14：「这个问题持续没有修复好」——
+ * 之前每天把 AI 该审的片、几周后的图文、设计上就不发的 YouTube 都算在他头上）。算他的只有四种：
+ *   1. 审片：只有客户没开 AI 审片时
+ *   2. 点周卡：到了批卡日（周卡授权只认人点）
+ *   3. 重新连授权：平台真的断了（要能管账号的人登录）
+ *   4. 开着电脑和 Chrome：本机定时窗口两次都没挂上纪录片
+ * 其余要有人管的（agentItems）归 AI 窗口，写进运行记录，不进消息。
+ *
+ * 照 PM 的说话规矩写：中文、先结论、不用黑话、每一件带直达链接。读不到的一块照实说，不说成「不用你动手」。
  * 客户名从库里读，代码里不写任何客户的事实。
  */
 
 import { WEEKDAY_ZH, nzCalendar, nzDateKey } from '@/lib/social/week-pack/cadence'
-import { reviewHref } from './links'
-import type { StewardClientFacts, StewardFilm, StewardFilmState, StewardWeekCard, StewardYouTube } from './types'
+import { imagePostsHref, reviewHref, socialConnectionsHref, weekCardHref } from './links'
+import type { StewardAgentItem, StewardClientFacts, StewardFilm, StewardWeekCard, StewardYouTube } from './types'
 
 /** Telegram 一条最多 4096 字，留点余量。 */
 export const STEWARD_MESSAGE_MAX = 3900
 /** 私享版传好超过这么久还没挂纪录片：本机定时窗口一天两次，两次都没挂上 = 多半电脑没开或 Chrome 没连。 */
 export const STALE_LINK_HOURS = 14
-/** 周卡片名本身最长 40 字（reelTitle），这里不再多截，免得看不出是哪一条。 */
-const TITLE_MAX = 40
 
 interface Todo {
   text: string
@@ -24,12 +29,8 @@ interface Todo {
 
 const mmdd = (isoDate: string) => isoDate.slice(5, 10)
 const weekday = (isoDate: string) => WEEKDAY_ZH[nzCalendar(new Date(`${isoDate}T12:00:00+12:00`)).weekday] ?? ''
-/** The card already cuts titles at 40 with no mark; a title that long was most likely cut, so say so with「…」. */
-const quote = (title: string) => {
-  const cut = title.length >= TITLE_MAX
-  return `「${cut ? `${title.slice(0, TITLE_MAX).trimEnd()}…` : title.trim()}」`
-}
 const weekSpan = (c: { week_start: string; week_end: string }) => `下一周（${mmdd(c.week_start)}～${mmdd(c.week_end)}）`
+const reviewCount = (r: { pending: number; capped: boolean }) => (r.capped ? `${r.pending} 条以上` : `${r.pending} 条`)
 
 function staleLinks(y: StewardYouTube | 'unread', now: Date): StewardFilm[] {
   if (y === 'unread' || y.state !== 'on') return []
@@ -38,20 +39,28 @@ function staleLinks(y: StewardYouTube | 'unread', now: Date): StewardFilm[] {
 }
 
 /** 周卡今天该不该点（今天就是批卡日，或批卡日已过、那一周还没开始）。 */
-function cardDue(card: StewardWeekCard | 'unread', today: string): boolean {
-  return card !== 'unread' && card.state === 'open' && today >= card.approve_on && today < card.week_start
+function cardDue(card: StewardWeekCard, today: string): card is Exclude<StewardWeekCard, { state: 'off' }> {
+  return card.state === 'open' && today >= card.approve_on && today < card.week_start
 }
 
-function clientTodos(f: StewardClientFacts, now: Date, tag: string): Todo[] {
+/** 必须 PM 本人做的事。 */
+function pmTodos(f: StewardClientFacts, now: Date, tag: string): Todo[] {
   const today = nzDateKey(now.toISOString())
   const todos: Todo[] = []
-  if (f.review !== 'unread' && f.review.pending > 0) {
-    todos.push({ text: `审片${tag}：${f.review.capped ? `${f.review.pending} 条以上` : `${f.review.pending} 条`}等你审`, href: f.review.href })
+  if (f.review !== 'unread' && f.review.by === 'pm' && f.review.pending > 0) {
+    todos.push({ text: `审片${tag}：${reviewCount(f.review)}等你审`, href: f.review.href })
   }
   const card = f.week_card
-  if (card !== 'unread' && card.state === 'open' && cardDue(card, today)) {
+  if (card !== 'unread' && cardDue(card, today)) {
     const when = today === card.approve_on ? '今天该点了' : `${weekday(card.approve_on)} ${mmdd(card.approve_on)} 就该点了，还没点`
-    todos.push({ text: `点周卡${tag}：${weekSpan(card)}的周卡${when}`, href: card.href })
+    const follows = f.youtube !== 'unread' && f.youtube.state === 'on' && f.youtube.card_mode === 'scheduled'
+    todos.push({ text: `点周卡${tag}：${weekSpan(card)}的周卡${when}${follows ? '；不点，那一周的片 YouTube 不会跟着发' : ''}`, href: card.href })
+  }
+  for (const p of f.platform_asks.filter((a) => a.ask === 'pm_reconnect')) {
+    todos.push({
+      text: `重新连一次 ${p.label}${tag}：授权断了或权限不全，要用能管理这个账号的人登录，AI 代替不了`,
+      href: socialConnectionsHref(f.client_id),
+    })
   }
   const stale = staleLinks(f.youtube, now)
   if (stale.length > 0) {
@@ -63,91 +72,73 @@ function clientTodos(f: StewardClientFacts, now: Date, tag: string): Todo[] {
   return todos
 }
 
-/** 有片等审时上面「要你做」里已经写了，这里不重复。 */
-function reviewLine(f: StewardClientFacts): string | null {
-  if (f.review === 'unread') return `审片：今天读不到几条等审，不代表没有 → ${reviewHref(f.client_id)}`
-  return f.review.pending > 0 ? null : '审片：没有片等你审'
+/** 可能藏着 PM 的事、今天却没读到的那几块。 */
+function unreadBlocks(f: StewardClientFacts, tag: string): Todo[] {
+  const out: Todo[] = []
+  if (f.review === 'unread') out.push({ text: `有没有片要你审${tag}`, href: reviewHref(f.client_id) })
+  if (f.week_card === 'unread') out.push({ text: `周卡该不该点${tag}`, href: weekCardHref(f.client_id) })
+  if (f.youtube === 'unread') out.push({ text: `纪录片挂没挂好${tag}`, href: null })
+  return out
 }
 
-function weekCardLine(card: StewardWeekCard | 'unread', today: string): string | null {
-  if (card === 'unread') return '周卡：今天读不到下一张周卡点没点，不代表不用点'
-  if (card.state === 'off') return null
-  if (card.state === 'agreed') return `周卡：${weekSpan(card)}已点同意`
-  if (card.state === 'declined') return `周卡：${weekSpan(card)}选了先不发`
-  // 今天该点：上面「要你做」里已经写了，这里不重复。
-  if (cardDue(card, today)) return null
-  return `周卡：${weekSpan(card)}${weekday(card.approve_on)} ${mmdd(card.approve_on)} 点，今天不用点`
+function youtubeAgentItems(y: StewardYouTube | 'unread'): Array<Pick<StewardAgentItem, 'what' | 'how' | 'due'>> {
+  if (y === 'unread' || y.state !== 'on') return []
+  const items = y.films
+    .filter((film) => film.state === 'stopped')
+    .map((film) => ({ what: `下周的片「${film.title.trim()}」YouTube 被拦下：${film.text}`, how: '片名对不上纪录片是设计上不发，不用处理；别的原因要查', due: film.scheduled_on }))
+  if (y.hour_runs === 'unread') return [...items, { what: '没读到昨天到点的片 YouTube 跟没跟上', how: '查 youtube_publish_receipts', due: null }]
+  const missed = y.hour_runs
+    .filter((run) => !run.followed)
+    .map((run) => ({ what: `昨天到点的片「${run.title?.trim() ?? run.work_order_id}」YouTube 没跟上：${run.text}`, how: '按原因处理；没走周卡同意的片不跟是设计', due: null }))
+  return [...items, ...missed]
 }
 
-const FILM_GROUPS: Array<{ state: StewardFilmState; label: string; scheduledLabel?: string; withReason?: boolean }> = [
-  { state: 'stopped', label: '被拦下', withReason: true },
-  { state: 'needs_link', label: '已传私享、等本机定时窗口挂纪录片' },
-  { state: 'ready', label: '已传私享、纪录片挂好，等点公开', scheduledLabel: '已传私享、纪录片挂好，到点跟着 Facebook 发' },
-  { state: 'uploading', label: '正在传' },
-  { state: 'not_uploaded', label: '还没传（每天早上自动补传，一次最多 4 条）' },
-  { state: 'public', label: '已公开' },
-]
-
-// PM 2026-12-07 回「跟」：周卡点同意 = 这几条片的 YouTube 也点了头，到点 Facebook 真发出去后 YouTube 跟着发。
-const CARD_MODE_NOTE: Record<string, string> = {
-  scheduled: '周卡点同意后：勾上的片到点 Facebook 发出去，YouTube 跟着发；检查没过、纪录片没挂好的照样不发，撤掉的 Facebook 那条 YouTube 也不发',
-  off: '⚠️ 周卡现在不管视频：点周卡不会公开视频',
+function imageAgentItems(images: StewardClientFacts['image_posts']): Array<Pick<StewardAgentItem, 'what' | 'how' | 'due'>> {
+  if (images === undefined) return []
+  if (images === 'unread') return [{ what: '没读到图文自动发布最近一轮的检查结果', how: '查每小时那一轮（daily-plan-auto-publish）有没有跑完', due: null }]
+  if (images.state === 'off') return []
+  const practice = images.practice ? [{ what: '图文常设授权开着，但真发总开关没开，到点只演练、不会发', how: '查服务器上的真发总开关', due: null }] : []
+  return [...practice, ...images.issues.map((i) => ({ what: `图文${i.dates.length > 0 ? ` ${i.dates.map(mmdd).join('、')}` : ''}：${i.what}`, how: i.how, due: i.dates[0] ?? null }))]
 }
 
-/** 昨天到点自动公开的片，YouTube 跟没跟、为什么（没跟上的每条都写原因）。 */
-function hourRunLines(runs: Extract<StewardYouTube, { state: 'on' }>['hour_runs']): string[] {
-  if (runs === 'unread') return ['YouTube：今天读不到昨天到点的片 YouTube 跟没跟上，不代表没事']
-  if (runs.length === 0) return []
-  const name = (title: string | null) => (title ? quote(title) : '一条片')
-  const lines = [`昨天到点自动公开的 ${runs.length} 条，YouTube：`]
-  const followed = runs.filter((r) => r.followed)
-  if (followed.length > 0) lines.push(`· 跟着公开了：${followed.length} 条——${followed.map((r) => name(r.title)).join('')}`)
-  runs.filter((r) => !r.followed).forEach((r) => lines.push(`· 没跟上：${name(r.title)}——${r.text}`))
-  return lines
-}
-
-function youtubeLines(y: StewardYouTube | 'unread'): string[] {
-  if (y === 'unread') return ['YouTube：今天读不到周卡上的片在 YouTube 走到哪了，不代表没事']
-  if (y.state === 'no_channel') return []
-  const lines = [...hourRunLines(y.hour_runs), `YouTube（下周排了日子的 ${y.films.length} 条）：`]
-  if (!y.connected) lines.push('· YouTube 授权不通（见最后一行自测），私享上传和公开都会停下')
-  for (const g of FILM_GROUPS) {
-    const films = y.films.filter((f) => f.state === g.state)
-    if (films.length === 0) continue
-    const label = y.card_mode === 'scheduled' && g.scheduledLabel ? g.scheduledLabel : g.label
-    if (g.withReason) films.forEach((f) => lines.push(`· ${label}：${quote(f.title)}——${f.text}`))
-    else lines.push(`· ${label}：${films.length} 条——${films.map((f) => quote(f.title)).join('')}`)
+/** 一个客户里归 AI 窗口办的事：写进运行记录，不进给 PM 的消息。 */
+function clientAgentItems(f: StewardClientFacts): StewardAgentItem[] {
+  const base = { client_id: f.client_id, client_name: f.client_name }
+  const items: StewardAgentItem[] = []
+  if (f.review !== 'unread' && f.review.by === 'agent' && f.review.pending > 0) {
+    items.push({ ...base, kind: 'film_review', what: `${reviewCount(f.review)}片等 AI 审`, how: '有发布日子的先审；作废的、被替换的撤下来', href: f.review.href, due: null })
   }
-  if (y.films.length > 0 && CARD_MODE_NOTE[y.card_mode]) lines.push(CARD_MODE_NOTE[y.card_mode])
-  return lines
+  for (const i of imageAgentItems(f.image_posts)) items.push({ ...base, kind: 'image_post', href: imagePostsHref(f.client_id), ...i })
+  for (const p of f.platform_asks.filter((a) => a.ask === 'agent_check')) {
+    items.push({ ...base, kind: 'platform_check', what: `${p.label}：${p.word}`, how: '查这之后有没有真发出去、真收到过；查实断了再请 PM 重新连', href: socialConnectionsHref(f.client_id), due: null })
+  }
+  if (f.broken_station) items.push({ ...base, kind: 'station_broken', what: `社媒线自测断在${f.broken_station}`, how: '看同一条运行记录里这一站的凭据', href: null, due: null })
+  for (const i of youtubeAgentItems(f.youtube)) items.push({ ...base, kind: 'youtube', href: null, ...i })
+  for (const u of unreadBlocks(f, '')) items.push({ ...base, kind: 'unread', what: `没读到：${u.text}`, how: '查读库报错', href: u.href, due: null })
+  return items
 }
 
-function clientSection(f: StewardClientFacts, now: Date, many: boolean): string[] {
-  const today = nzDateKey(now.toISOString())
-  const lines = many ? [`【${f.client_name}】`] : []
-  const review = reviewLine(f)
-  if (review) lines.push(review)
-  const card = weekCardLine(f.week_card, today)
-  if (card) lines.push(card)
-  lines.push(...youtubeLines(f.youtube))
-  lines.push(`自测：${f.selftest_line}`)
-  return lines
+export function buildAgentItems(facts: readonly StewardClientFacts[]): StewardAgentItem[] {
+  return facts.flatMap(clientAgentItems)
 }
 
-function headline(todoCount: number, now: Date): string {
+function headline(todoCount: number, unreadCount: number, now: Date): string {
   const today = nzCalendar(now)
   const date = `${String(today.month).padStart(2, '0')}-${String(today.day).padStart(2, '0')} ${WEEKDAY_ZH[today.weekday] ?? ''}`
-  return todoCount > 0 ? `社媒总管｜${date}：今天要你做 ${todoCount} 件事` : `社媒总管｜${date}：今天不用你动手`
+  if (todoCount > 0) return `社媒总管｜${date}：今天要你做 ${todoCount} 件事`
+  return unreadCount > 0 ? `社媒总管｜${date}：读到的部分没有要你动手的，有 ${unreadCount} 项今天没读到` : `社媒总管｜${date}：今天不用你动手`
 }
+
+const withLink = (t: Todo) => `${t.text}${t.href ? ` → ${t.href}` : ''}`
 
 /** 没有客户开着每周社媒循环时，就推自测那一行。 */
 export function buildStewardMessage(facts: readonly StewardClientFacts[], now: Date, emptyLine: string): string {
   if (facts.length === 0) return emptyLine
-  const many = facts.length > 1
-  const todos = facts.flatMap((f) => clientTodos(f, now, many ? `（${f.client_name}）` : ''))
-  const lines = [headline(todos.length, now)]
-  todos.forEach((t, i) => lines.push(`${i + 1}. ${t.text}${t.href ? ` → ${t.href}` : ''}`))
-  for (const f of facts) lines.push('', ...clientSection(f, now, many))
+  const tagOf = (f: StewardClientFacts) => (facts.length > 1 ? `（${f.client_name}）` : '')
+  const todos = facts.flatMap((f) => pmTodos(f, now, tagOf(f)))
+  const unread = facts.flatMap((f) => unreadBlocks(f, tagOf(f)))
+  const lines = [headline(todos.length, unread.length, now), ...todos.map((t, i) => `${i + 1}. ${withLink(t)}`)]
+  if (unread.length > 0) lines.push('', '今天没读到（不代表没有）：', ...unread.map((t) => `· ${withLink(t)}`))
   return capMessage(lines.join('\n'))
 }
 

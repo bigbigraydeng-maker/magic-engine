@@ -1,7 +1,7 @@
 ---
 id: 2026-10-25-cts-ads-paused-cancelled-departure
 title: CTS 两个广告账户全停：在投的三条卖的是目录里已标取消的那班团
-status: done
+status: expired
 owner: agent
 decided_on: 2026-10-25
 source: session:e51822ee
@@ -9,6 +9,8 @@ verify_by: 2026-10-28
 verify_how: 用 Meta 接口和产品目录各查一遍：① 两个广告账户在投数仍为零；② 产品目录里那班被标取消的团状态有没有变，若改回在售要查清是谁改的、依据是什么，再决定重开；③ 旧账户里三条违反文案红线的广告仍是停的。任一条不成就翻 failed 并写明是哪条。
 done_on: 2026-10-25
 done_ref: doc:docs/audits/2026-10-25-cts-ads-t2-execution.md
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 起因：按广告 Agent 的 T2 方案重排预算并新开一条官网点击线后，回头核产品目录才发现，当时在投的三条广告卖的都是同一班团，而这班团在目录里已被人工标成取消，标注时间早于本次开投。
 动作：三条全部暂停，两个账户在投数归零，当天不再有广告花费。
