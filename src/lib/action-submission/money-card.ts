@@ -5,6 +5,7 @@
  */
 
 import type { KernelDeps } from '@/lib/kernel/deps'
+import type { ActionRun } from '@/lib/kernel/types'
 import { canonicalHashOfInput } from '@/lib/kernel/canonical-hash'
 import {
   assertMayClick,
@@ -16,7 +17,8 @@ import {
 } from '@/lib/confirmation-card'
 import type { CardResolution } from '@/lib/confirmation-card/decide'
 import { ConfirmationCardError } from '@/lib/confirmation-card/errors'
-import { confirmBlockReason, type HardCheck } from '@/lib/confirmation-card/facts'
+import { confirmBlockReason, contentFingerprint, normalizeFacts, type CardFacts, type HardCheck } from '@/lib/confirmation-card/facts'
+import { voidStaleCard } from '@/lib/confirmation-card/settle'
 import type { ConfirmationCardView } from '@/lib/confirmation-card/view'
 import { isExpired, presentCard, readStoredCard } from '@/lib/confirmation-card/view'
 import { budgetFacts, budgetSubject } from '@/lib/ads-budget-card/facts'
@@ -35,6 +37,10 @@ type Access = Extract<ClientAccessResult, { ok: true }>
 type Db = KernelDeps['supabase']
 type Lane = 'budget' | 'pause_adset'
 type HoldStatus = 'holding' | 'writing' | 'executed' | 'failed' | 'declined'
+interface Waiting { readonly row: MoneyRow; readonly run: ActionRun }
+type CardState = { state: 'waiting'; run: ActionRun } | { state: 'dead'; run: ActionRun; line: string }
+type OpenHolds = { kind: 'busy'; reason: string } | { kind: 'open'; waiting: Waiting[] }
+interface Except { readonly card: string | null; readonly subject: string | null }
 
 export interface MoneyHold {
   kind: 'money_card'
@@ -166,16 +172,18 @@ export async function issueMoneyBudget(args: BudgetIssue): Promise<MoneyIssueRes
   const early = earlyBudget(live)
   if (early) return quiet(early)
   const order = budgetOrder(args)
-  const open = await openHold(args.kernel, args.sb, args.clientId, budgetSubject(order), now)
-  if (open) return { card: refFrom(open.payload), reason: null, wroteMeta: false }
-  const checks = await budgetChecks(args.sb, args.clientId, order, live, null, args.snapshotAt, now, null, args.freshMs)
-  const card = await issueConfirmationCard(args.kernel, {
-    clientId: args.clientId,
-    clicker: args.clicker,
-    facts: budgetFacts(order, live, checks),
-    now,
-  })
-  await insertHold(args.sb, args.clientId, budgetHold(args, card, budgetSubject(order)))
+  const subject = budgetSubject(order)
+  const open = await openHolds(args.kernel, args.sb, args.clientId, subject, now)
+  if (open.kind === 'busy') return quiet(open.reason)
+  const checks = await budgetChecks(
+    args.kernel, args.sb, args.clientId, order, live, null, args.snapshotAt, now, { card: null, subject }, args.freshMs,
+  )
+  const facts = budgetFacts(order, live, checks)
+  const kept = await keepOrRetire(args.kernel, args.sb, args.clientId, open.waiting, facts, (hold) => sameBudget(hold, args))
+  if (kept === 'busy') return quiet(BUSY_LINE)
+  if (kept) return { card: refFrom(kept.payload), reason: confirmBlockReason(checks), wroteMeta: false }
+  const card = await issueConfirmationCard(args.kernel, { clientId: args.clientId, clicker: args.clicker, facts, now })
+  await insertHold(args.sb, args.clientId, budgetHold(args, card, subject))
   return { card: refFromCard(card), reason: confirmBlockReason(checks), wroteMeta: false }
 }
 
@@ -185,18 +193,17 @@ export async function issueMoneyPause(args: PauseIssue): Promise<MoneyIssueResul
   if (!campaignId) return quiet('读不到这个组所属的系列，没有出卡。')
   const now = args.now ?? args.kernel.now()
   const subject = pauseSubject(args.entityId, args.adAccountId)
-  const open = await openHold(args.kernel, args.sb, args.clientId, subject, now)
-  if (open) return { card: refFrom(open.payload), reason: null, wroteMeta: false }
+  const open = await openHolds(args.kernel, args.sb, args.clientId, subject, now)
+  if (open.kind === 'busy') return quiet(open.reason)
   const live = await args.readLive().catch(() => unreadablePause())
   const order = pauseOrder({ entityId: args.entityId, adAccountId: args.adAccountId, campaignId })
   const guard = guardPause(order, live, null)
   const checks = guard.checks.map(honestSource)
-  const card = await issueConfirmationCard(args.kernel, {
-    clientId: args.clientId,
-    clicker: args.clicker,
-    facts: pauseMoneyFacts(subject, checks),
-    now,
-  })
+  const facts = pauseMoneyFacts(subject, checks)
+  const kept = await keepOrRetire(args.kernel, args.sb, args.clientId, open.waiting, facts, (hold) => samePause(hold, args))
+  if (kept === 'busy') return quiet(BUSY_LINE)
+  if (kept) return { card: refFrom(kept.payload), reason: confirmBlockReason(checks), wroteMeta: false }
+  const card = await issueConfirmationCard(args.kernel, { clientId: args.clientId, clicker: args.clicker, facts, now })
   await insertHold(args.sb, args.clientId, pauseHold(args, card, subject))
   return { card: refFromCard(card), reason: confirmBlockReason(checks), wroteMeta: false }
 }
@@ -211,7 +218,7 @@ export async function confirmMoneyBudget(
     if (!live) return '预算事实读不到，没有改。'
     const now = args.now ?? args.kernel.now()
     return (await budgetChecks(
-      args.sb, args.clientId, budgetOrder(hold), live, hold.beforeCents, hold.snapshotAt, now, hold.cardRunId, args.freshMs,
+      args.kernel, args.sb, args.clientId, budgetOrder(hold), live, hold.beforeCents, hold.snapshotAt, now, { card: hold.cardRunId, subject: null }, args.freshMs,
     ).then(confirmBlockReason))
   })
 }
@@ -321,6 +328,7 @@ function decisionArgs(args: ConfirmArgs) {
 }
 
 async function budgetChecks(
+  kernel: KernelDeps,
   sb: Db,
   clientId: string,
   order: BudgetOrder,
@@ -328,11 +336,11 @@ async function budgetChecks(
   shownCents: number | null,
   snapshotAt: string | null,
   now: Date,
-  exceptCard: string | null,
+  except: Except,
   freshMs: number,
 ): Promise<HardCheck[]> {
   const guard = guardBudget(order, live, shownCents)
-  const pending = await pendingRaiseCents(sb, clientId, exceptCard, order.adAccountId)
+  const pending = await pendingRaiseCents(kernel, sb, clientId, except, order.adAccountId, now)
   const raise = order.newDailyBudgetCents > (live.currentCents ?? order.newDailyBudgetCents)
     ? raiseCheck(order, live, pending)
     : null
@@ -569,49 +577,103 @@ export async function loadMoneyHold(sb: Db, clientId: string, runId: string): Pr
   return rows.length === 1 ? rows[0] ?? null : null
 }
 
+const BUSY_LINE = '这个组有一张卡正在处理，没有再出新卡。'
+
 /**
  * A holding row is reused only while its card can still be clicked.
  * A card that expired, or was decided somewhere that never wrote Meta,
- * would block this subject for good, so it is retired and a fresh card issued.
+ * would block this subject for good, so it is retired (status 'failed').
+ * A card we cannot read at all → issue nothing new (fail closed).
  */
-async function openHold(kernel: KernelDeps, sb: Db, clientId: string, subject: string, now: Date): Promise<MoneyRow | null> {
+async function openHolds(kernel: KernelDeps, sb: Db, clientId: string, subject: string, now: Date): Promise<OpenHolds> {
+  const waiting: Waiting[] = []
+  for (const row of await holdingRows(sb, clientId, subject)) {
+    const seen = await cardState(kernel, clientId, row.payload.cardRunId, now).catch(() => null)
+    if (!seen) return { kind: 'busy', reason: '旧的确认卡读不出来，没有出新卡。' }
+    if (seen.state === 'waiting') {
+      waiting.push({ row, run: seen.run })
+      continue
+    }
+    if (!await retireHold(sb, clientId, row, seen.line)) return { kind: 'busy', reason: BUSY_LINE }
+  }
+  return { kind: 'open', waiting }
+}
+
+/**
+ * Hand back a waiting card only when it is the same order AND its content
+ * (hard checks included) is unchanged, so it can still be confirmed.
+ * Every other waiting card is voided on both the ledger row and the card run.
+ */
+async function keepOrRetire(
+  kernel: KernelDeps,
+  sb: Db,
+  clientId: string,
+  waiting: readonly Waiting[],
+  facts: CardFacts,
+  same: (hold: MoneyHold) => boolean,
+): Promise<MoneyRow | null | 'busy'> {
+  const fingerprint = contentFingerprint(normalizeFacts(facts))
+  const keep = waiting.find((one) => one.row.payload.fingerprint === fingerprint && same(one.row.payload)) ?? null
+  for (const one of waiting) {
+    if (one === keep) continue
+    if (!await retireHold(sb, clientId, one.row, '要确认的内容变了，这张旧卡已作废，没有改。')) return 'busy'
+    await voidStaleCard(kernel, one.run)
+  }
+  return keep?.row ?? null
+}
+
+async function holdingRows(sb: Db, clientId: string, subject: string): Promise<MoneyRow[]> {
   const { data, error } = await sb.from('flywheel_actions').select('id, payload')
     .eq('client_id', clientId).eq('action_type', MONEY_ACTION)
     .eq('payload->>subjectKey', subject).eq('payload->>status', 'holding')
   if (error) throw new ConfirmationCardError('invalid', '确认卡的台账读不出来，没有出卡。')
-  const rows = ((data ?? []) as Array<{ id?: unknown; payload?: unknown }>).flatMap(asMoney)
-  const open: MoneyRow[] = []
-  for (const row of rows) {
-    const stale = await staleCardLine(kernel, clientId, row.payload.cardRunId, now)
-    if (stale) await retireHold(sb, clientId, row, stale)
-    else open.push(row)
-  }
-  return open.length === 1 ? open[0] ?? null : null
+  return ((data ?? []) as Array<{ id?: unknown; payload?: unknown }>).flatMap(asMoney)
 }
 
-/** Null when the card is still clickable, or when its state cannot be read (keep it, as before). */
-async function staleCardLine(kernel: KernelDeps, clientId: string, runId: string, now: Date): Promise<string | null> {
-  const run = await kernel.requireRun(runId).catch(() => null)
-  if (!run) return null
+/**
+ * Throws when the run cannot be read; callers treat that as "not gone".
+ * Only a pending, unexpired card is still clickable: a card decided elsewhere
+ * never ran executeConfirmedMoney, so it is dead too.
+ */
+async function cardState(kernel: KernelDeps, clientId: string, runId: string, now: Date): Promise<CardState> {
+  const run = await kernel.requireRun(runId)
   const stored = run.client_id === clientId ? readStoredCard(run.input) : null
-  if (!stored) return '这张卡读不出来，已作废，没有改。'
-  if (run.status !== 'pending_approval') return '这张卡在别处有了结果，但没有真的改。已作废，重新出卡。'
-  if (isExpired(stored.issuedAt, now, stored.lifetime)) return '这张卡过期没人点，已作废，没有改。'
-  return null
+  if (!stored) return { state: 'dead', run, line: '这张卡读不出来，已作废，没有改。' }
+  if (run.status !== 'pending_approval') return { state: 'dead', run, line: '这张卡在别处有了结果，但没有真的改。已作废，重新出卡。' }
+  if (isExpired(stored.issuedAt, now, stored.lifetime)) return { state: 'dead', run, line: '这张卡过期没人点，已作废，没有改。' }
+  return { state: 'waiting', run }
 }
 
-async function retireHold(sb: Db, clientId: string, row: MoneyRow, line: string): Promise<void> {
+/** Status-guarded: loses to a claim already in flight, and then says so. */
+async function retireHold(sb: Db, clientId: string, row: MoneyRow, line: string): Promise<boolean> {
   const next: MoneyHold = { ...row.payload, status: 'failed', wroteMeta: false, resultLine: line }
-  const { error } = await sb.from('flywheel_actions').update({ payload: next })
-    .eq('id', row.id).eq('client_id', clientId).eq('payload->>status', 'holding')
-  if (error) throw new ConfirmationCardError('invalid', '旧卡没能作废，没有出新卡。')
+  const { data, error } = await sb.from('flywheel_actions').update({ payload: next })
+    .eq('id', row.id).eq('client_id', clientId).eq('payload->>status', 'holding').select('id').maybeSingle()
+  return !error && Boolean((data as { id?: string } | null)?.id)
+}
+
+function sameBudget(hold: MoneyHold, args: BudgetIssue): boolean {
+  return hold.lane === 'budget'
+    && hold.level === args.level
+    && hold.entityId === args.entityId
+    && hold.adAccountId === args.adAccountId
+    && hold.beforeCents === args.beforeCents
+    && hold.afterCents === args.afterCents
+}
+
+function samePause(hold: MoneyHold, args: PauseIssue): boolean {
+  return hold.lane === 'pause_adset'
+    && hold.kernelRunId === args.kernelRunId
+    && hold.kernelDecisionId === args.kernelDecisionId
 }
 
 async function pendingRaiseCents(
+  kernel: KernelDeps,
   sb: Db,
   clientId: string,
-  exceptCard: string | null,
+  except: Except,
   accountId: string,
+  now: Date,
 ): Promise<{ account: number; client: number } | null> {
   const { data, error } = await sb.from('flywheel_actions').select('payload')
     .eq('client_id', clientId).eq('action_type', MONEY_ACTION).eq('payload->>status', 'holding')
@@ -620,7 +682,10 @@ async function pendingRaiseCents(
   let client = 0
   for (const row of (data ?? []) as Array<{ payload?: unknown }>) {
     const hold = asMoney({ id: 'x', payload: row.payload })[0]?.payload
-    if (!hold || !hold.raising || hold.cardRunId === exceptCard) continue
+    if (!hold || !hold.raising || hold.cardRunId === except.card || hold.subjectKey === except.subject) continue
+    const seen = await cardState(kernel, clientId, hold.cardRunId, now).catch(() => null)
+    if (!seen) return null
+    if (seen.state === 'dead') continue
     const delta = hold.afterCents - hold.beforeCents
     if (!Number.isSafeInteger(delta) || delta <= 0) return null
     if (hold.adAccountId === accountId) account += delta
@@ -631,6 +696,10 @@ async function pendingRaiseCents(
 }
 
 async function insertHold(sb: Db, clientId: string, payload: MoneyHold): Promise<void> {
+  const { data: seen, error: readError } = await sb.from('flywheel_actions').select('id')
+    .eq('client_id', clientId).eq('action_type', MONEY_ACTION).eq('payload->>cardRunId', payload.cardRunId)
+  if (readError) throw new ConfirmationCardError('invalid', '确认卡的台账读不出来，没有出卡。')
+  if ((seen ?? []).length > 0) return
   const { error } = await sb.from('flywheel_actions').insert({
     client_id: clientId,
     flywheel: 'ads',
