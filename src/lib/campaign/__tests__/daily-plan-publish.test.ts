@@ -4,6 +4,8 @@ import {
   CampaignDailyPublishMetaSchema,
   DAILY_PLAN_POST_PUBLISHED_EVENT,
   measurementSchedule,
+  isSendablePublishTime,
+  parsePublishTime,
   partitionByIdempotency,
   publishIdempotencyKey,
   resolvePublishSchedule,
@@ -366,5 +368,56 @@ describe('status resolution', () => {
     [0, 2, 'FAILED'],
   ])('resolves %i published / %i failed to %s', (published, failed, expected) => {
     expect(resolvePublishStatus(published, failed)).toBe(expected)
+  })
+})
+
+describe('each Post carries its own New Zealand send time', () => {
+  it('absent means 08:00; a valid "HH:MM" is read; anything else is refused (null)', () => {
+    expect(parsePublishTime(undefined)).toEqual({ hour: 8, minute: 0 })
+    expect(parsePublishTime(null)).toEqual({ hour: 8, minute: 0 })
+    expect(parsePublishTime('18:30')).toEqual({ hour: 18, minute: 30 })
+    expect(parsePublishTime('00:00')).toEqual({ hour: 0, minute: 0 })
+    expect(parsePublishTime('23:59')).toEqual({ hour: 23, minute: 59 })
+    for (const bad of ['24:00', '8:00', '18:60', '18:30:00', '', 'noon', 1800]) expect(parsePublishTime(bad)).toBeNull()
+  })
+
+  it('🔴 schedules at the Post\'s own NZ time, summer and winter', () => {
+    // 2026-10-01 05:00 NZDT (UTC+13): 18:30 that day is still ahead
+    const summer = resolvePublishSchedule('2026-10-01', new Date('2026-09-30T16:00:00Z'), 0, '18:30')
+    expect(summer.publishNow).toBe(false)
+    if (!summer.publishNow) expect(summer.scheduledPublishTime.toISOString()).toBe('2026-10-01T05:30:00.000Z')
+    // 2026-07-01 05:00 NZST (UTC+12)
+    const winter = resolvePublishSchedule('2026-07-01', new Date('2026-06-30T17:00:00Z'), 0, '18:30')
+    expect(winter.publishNow).toBe(false)
+    if (!winter.publishNow) expect(winter.scheduledPublishTime.toISOString()).toBe('2026-07-01T06:30:00.000Z')
+  })
+
+  it('a time already passed that day is "publish now" (callers decide whether that is allowed)', () => {
+    expect(resolvePublishSchedule('2026-10-01', new Date('2026-10-01T06:00:00Z'), 0, '18:30').publishNow).toBe(true)
+  })
+
+  it('no time given behaves exactly like 08:00', () => {
+    const now = new Date('2026-09-30T16:00:00Z')
+    expect(JSON.stringify(resolvePublishSchedule('2026-10-02', now))).toBe(JSON.stringify(resolvePublishSchedule('2026-10-02', now, 0, '08:00')))
+  })
+})
+
+describe('isSendablePublishTime', () => {
+  it('a valid time on an ordinary day, and the default when none is written', () => {
+    expect(isSendablePublishTime('2026-12-14', '18:30')).toBe(true)
+    expect(isSendablePublishTime('2026-12-14', undefined)).toBe(true)
+  })
+
+  it('🔴 a malformed time is refused', () => {
+    for (const bad of ['8am', '24:00', '8:00', '', '{"h":8}']) expect(isSendablePublishTime('2026-12-14', bad)).toBe(false)
+  })
+
+  it('🔴 a time skipped when NZ daylight saving starts does not exist and is refused; the hours around it are fine', () => {
+    // 2026-09-27: clocks go from 02:00 to 03:00 in New Zealand.
+    expect(isSendablePublishTime('2026-09-27', '02:30')).toBe(false)
+    expect(isSendablePublishTime('2026-09-27', '01:59')).toBe(true)
+    expect(isSendablePublishTime('2026-09-27', '03:00')).toBe(true)
+    // 2027-04-04: clocks go back; 02:30 happens twice but exists.
+    expect(isSendablePublishTime('2027-04-04', '02:30')).toBe(true)
   })
 })

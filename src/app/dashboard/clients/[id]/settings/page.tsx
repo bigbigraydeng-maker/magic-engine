@@ -63,6 +63,7 @@ import { CommentAutoReplyPanel } from './_components/CommentAutoReplyPanel'
 import { LeadsConfigPanel } from './_components/LeadsConfigPanel'
 import { MailchimpAudiencePanel } from './_components/MailchimpAudiencePanel'
 import { LeadNotifyEmailsPanel } from './_components/LeadNotifyEmailsPanel'
+import { AdsEarlyWarningPanel } from './_components/AdsEarlyWarningPanel'
 import { DomainRulesPanel } from './_components/DomainRulesPanel'
 import { PipelineStagesPanel } from './_components/PipelineStagesPanel'
 import { BookingMembersCard } from '../crm/_components/bookings/BookingMembersCard'
@@ -153,6 +154,15 @@ function TabBody({
               <PauseAdSetCardSwitchPanel clientId={clientId} />
               <div className="mt-3">
                 <AddCreativeCardSwitchPanel clientId={clientId} />
+                <div className="mt-3">
+                  <AddCreativeCardSwitchPanel
+                    clientId={clientId}
+                    path="tune-cards"
+                    title="广告调方确认卡"
+                    detail="默认关。打开后，每天巡查发现问题时才会出确认卡。关掉则不出卡，也不会改广告。"
+                    label="开关广告调方确认卡"
+                  />
+                </div>
               </div>
               <AdsAutomationSwitchesPanel clientId={clientId} />
             </div>
@@ -218,6 +228,9 @@ function TabBody({
           </SettingsSection>
           <SettingsSection icon="📨" title="网站表单来了新客资，发邮件通知谁">
             <LeadNotifyEmailsPanel clientId={clientId} />
+          </SettingsSection>
+          <SettingsSection icon="⚠️" title="广告当天变差的提醒">
+            <AdsEarlyWarningPanel clientId={clientId} />
           </SettingsSection>
           <SettingsSection icon="📤" title="客户素材上传链接（免登录）">
             <UploadLinkPanel clientId={clientId} />

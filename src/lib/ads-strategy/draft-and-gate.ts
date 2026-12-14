@@ -35,6 +35,7 @@ import {
 } from './ad-draft'
 import { draftNotYetBuildable } from './ad-draft-expansion'
 import { alignPartnerDraft, isCleanPartnerRefusal, partnerPageOpenBlocked, PARTNER_PAGE_OPEN_REFUSAL } from './partner-page'
+import { pageLikesOpenBlocked, PAGE_LIKES_OPEN_REFUSAL } from './page-likes'
 import { reelsLeadOpenBlocked } from './reels-lead'
 import { publishDraftPaused, activatePublished, pausePublished, type PublishedDraft } from '@/lib/meta/ad-publisher'
 import { readExistingAdSetSpend } from '@/lib/meta/existing-adset-spend'
@@ -109,6 +110,10 @@ export interface DraftRecord {
    */
   adSetIds?: string[]
   adIds?: string[]
+  /** 确认卡上那个账户名。开投卡靠它认账户；客户登记了多个账户时没有它就开不了。 */
+  accountLabel?: string
+  /** 草稿建在哪个广告账户。开投卡拿它核对检查回执查的是不是同一个账户。 */
+  adAccountId?: string
   findings?: LaunchFinding[]
   /** 买家会看到的每一句，原样存下来给人过目。 */
   buyerWillSee?: { adName: string; lines: string[] }[]
@@ -156,6 +161,13 @@ export interface CreateDraftDeps {
    * 不要把读库失败的结果顺手写成 `[]`。
    */
   brandRedlines?: readonly string[]
+  /**
+   * 单份草稿每天预算的顶（元）。不传 = `MAX_AUTO_DAILY_BUDGET`。
+   * 只有人已经点过确认卡、且卡上核过客户上限的路径才传（见 paused-draft-submit）。
+   */
+  maxDailyBudget?: number
+  /** 确认卡上那个账户名，原样记进草稿，开投卡用。只有确认卡路径会传。 */
+  accountLabel?: string
   /** 可注入的时钟，测试用。 */
   now?: () => number
 }
@@ -243,7 +255,8 @@ export async function createDraftForApproval(
   if (held) return failedOutcome(deps, clean, { ...base, error: held })
 
   // ── 0. ME 自己就能判的错，不要浪费一次真实创建 ────────────────────────
-  const problems = [...validateDraft(clean), ...checkDraftRedlines(clean, deps.brandRedlines)]
+  const limits = deps.maxDailyBudget === undefined ? undefined : { maxDailyBudget: deps.maxDailyBudget }
+  const problems = [...validateDraft(clean, limits), ...checkDraftRedlines(clean, deps.brandRedlines)]
   if (problems.length > 0) {
     const error = problems.map((p) => `${p.field}：${p.message}`).join('；')
     return failedOutcome(deps, clean, { ...base, error })
@@ -418,7 +431,17 @@ async function failedOutcome(
   return { actionId: id, status: 'failed', summary: f.summary, findings: [], error: f.error }
 }
 
-/** 私信类型的「建成预期」检查；其它类型没有（`campaignStatus === undefined`），返回空。 */
+/**
+ * 要回读核「建成预期」的类型（全程暂停、目标 / 落点、广告条数、禁用词）。值 = 对不上时怎么称呼它；
+ * undefined = 用默认称呼（私信广告）。主页涨粉 12-09 加：脸书上没建过，第一次真建就要核清楚（子牙复审）。
+ */
+const CREATED_CHECK_KINDS: Partial<Record<AdDraft['kind'], string | undefined>> = {
+  messenger_conversation: undefined,
+  page_likes: '主页涨粉广告',
+}
+const wantsCreatedCheck = (kind: AdDraft['kind']): boolean => kind in CREATED_CHECK_KINDS
+
+/** 私信、主页涨粉的「建成预期」检查；其它类型没有（`campaignStatus === undefined`），返回空。 */
 function expectedFindings(
   draft: AdDraft,
   published: PublishedDraft,
@@ -429,7 +452,8 @@ function expectedFindings(
   },
   deps: CreateDraftDeps,
 ): LaunchFinding[] {
-  if (draft.kind !== 'messenger_conversation' || readback.campaignStatus === undefined) return []
+  if (!wantsCreatedCheck(draft.kind) || readback.campaignStatus === undefined) return []
+  const kindLabel = CREATED_CHECK_KINDS[draft.kind]
   const t = metaTripletFor(draft.kind)
   const ads = published.reusedAdSet
     ? readback.ads.filter((ad) => published.adIds.includes(ad.adId))
@@ -440,6 +464,7 @@ function expectedFindings(
       destinationType: t.destinationType,
       adCount: published.adIds.length,
       brandRedlines: deps.brandRedlines ?? [],
+      ...(kindLabel ? { kindLabel } : {}),
     },
     { campaignStatus: readback.campaignStatus, adSet: readback.adSet, ads },
     { campaign: !(published.reusedCampaign || published.reusedAdSet), adSet: !published.reusedAdSet },
@@ -516,7 +541,7 @@ async function gateReadback(
     return blockedUnreadable(draft, published, deps, ctx, '这次请求已经用掉太多时间，没来得及回读它的真实设置')
   }
   if (Array.isArray(draft.adSets)) return gateReadbackMulti(draft, published, deps, ctx)
-  const wantsExpected = draft.kind === 'messenger_conversation'
+  const wantsExpected = wantsCreatedCheck(draft.kind)
   const wantsCap = draft.campaignSpendCapMinor !== undefined
   const [rawAdSet, ads, campaignStatus, campaignRb] = await Promise.all([
     fetchAdSetReadback(published.adSetId, deps.accessToken),
@@ -589,6 +614,8 @@ async function recordGate(
   const id = await record(deps.supabase, draft.clientId, {
     status, draft, summary: ctx.summary, readback,
     ...publishedIds(draft, published),
+    ...(deps.accountLabel ? { accountLabel: deps.accountLabel } : {}),
+    adAccountId: deps.adAccountId,
     findings: merged.findings,
     buyerWillSee: merged.buyerWillSee,
     redlinesChecked: ctx.redlinesChecked,
@@ -656,6 +683,9 @@ export async function approveDraft(
   }
   if (partnerPageOpenBlocked(p.draft.kind, entry)) {
     return { ok: false, error: PARTNER_PAGE_OPEN_REFUSAL }
+  }
+  if (pageLikesOpenBlocked(p.draft.kind, entry)) {
+    return { ok: false, error: PAGE_LIKES_OPEN_REFUSAL }
   }
   if (p.status !== 'awaiting_approval') {
     return { ok: false, error: `这条现在是「${p.status}」，只有等待批准的才能开` }

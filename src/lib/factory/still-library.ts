@@ -4,6 +4,8 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import { readPosterLineage } from '@/lib/assets/provenance'
+
 import type { StillAspect, StillRole } from './still-config'
 
 export interface FactoryStill {
@@ -16,6 +18,8 @@ export interface FactoryStill {
   textLine: string | null
   sourceRef: string | null
   workOrderId: string | null
+  /** The library photo this still was made from (poster lineage), when recorded; checked against blocked lists. */
+  parentAssetId: string | null
 }
 
 const SHA = /^[0-9a-f]{64}$/
@@ -41,6 +45,7 @@ export function parseFactoryStill(row: {
     textLine: textLine(meta.text_line),
     sourceRef: typeof meta.source_ref === 'string' && meta.source_ref.startsWith('https://') ? meta.source_ref : null,
     workOrderId: typeof meta.work_order_id === 'string' ? meta.work_order_id : null,
+    parentAssetId: readPosterLineage(row.vision_metadata)?.source_asset_id ?? null,
   }
 }
 

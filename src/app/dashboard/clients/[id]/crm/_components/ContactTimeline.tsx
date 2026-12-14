@@ -75,6 +75,8 @@ export interface TimelineEntry {
   outcome?: string | null
   travelWindow?: string | null
   callbackAt?: string | null
+  /** 这通电话客人没出声（语音信箱 / 对方没说话）。 */
+  noTalk?: boolean
   competitor?: string | null
   /** 这通电话的 AI 分析（只读展示 + 人工复核）。 */
   callAnalysis?: CallAnalysisData
@@ -432,6 +434,7 @@ function TouchRow({ e, clientId }: { e: TimelineEntry; clientId: string }) {
   const icon = CHANNEL_ICON[e.channel ?? ''] ?? '•'
   const name = CHANNEL_NAME[e.channel ?? ''] ?? e.channel ?? '接触'
   const chips = [
+    e.noTalk && '语音信箱，没说上话',
     e.tour && (e.staffNote ? `员工记录里提到：${e.tour}` : `广告表单里点过：${humanizeFormCode(e.tour) ?? e.tour}`),
     e.travelWindow && `${e.travelWindow} 走`,
     e.competitor && `提到 ${e.competitor}`,

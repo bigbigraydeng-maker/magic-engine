@@ -283,6 +283,12 @@ export interface SiteReading {
   tours: string[]
   brochureVisits: number
   lastAt: string
+  /**
+   * His latest human click / page view on a link in a mail WE sent (CRM mailbox, not Mailchimp), up to 60 days back.
+   * Counts as "he clicked our link" for the clicked-link group, same as a Mailchimp click (PM 11-27: guests who opened
+   * the 2027 catalogue we sent were never put back on the staff list).
+   */
+  lastClickAt?: string
 }
 
 /** 「正在看手册」的门槛：看了 2 个以上团页面，或者隔了半天以上又回来看手册。 */
@@ -320,6 +326,8 @@ export interface SegmentResult {
    * 动作就不该再是「打给他」—— 是「记下一步」（PM 2026-10-29，Chris Anthony）。只在这一条规则里为 true。
    */
   afterCall?: boolean
+  /** Why this guest needs a nudge in the daily email (PM 2026-12-11): a second call is due, or our email got no reply. */
+  followUp?: 'second_call' | 'email_no_reply'
   /** 一句人话，告诉销售为什么这个人在今天的名单上。 */
   reason: string
   /**
@@ -451,6 +459,9 @@ const REHEATED_MIN_DAYS = 14
  * 30 天内 185 人（做不完）。
  */
 const FRESH_LEAD_DAYS = 14
+
+/** 我们发了邮件、客人这么多天没回，就提醒打电话问问（PM 2026-12-11：报价发出第 3 天）。 */
+export const EMAIL_NO_REPLY_DAYS = 3
 
 /** 逾期超过这个时长的「约定回电」视为解析错误，不再进名单。 */
 const STALE_CALLBACK_MS = 14 * 86_400_000
@@ -696,6 +707,45 @@ export const TOURISM_PLAYBOOK: IndustryPlaybook = {
   clickWindowMs: 60 * 86_400_000,
 }
 
+/** 员工笔记紧跟着一通没打通的电话（这么多时间之内）= 在记那通没打通的电话，不算已经联系上。 */
+const NOTE_AFTER_FAILED_CALL_MS = 10 * 60_000
+
+/**
+ * 现在还欠着的那个回电约定；没有就是 null。
+ *
+ *  · 取「最近的一条」而不是最早的 —— 同一个人可能被改约过几次，该按最后一次约定打。
+ *  · 丢掉早于 14 天的 —— 那种约定几乎必然是留言解析漏了年份（CTS 线上出现过「1118 天前」）。
+ *  · 约定时间之后员工已经在电话上联系上他（打通的电话或笔记，不是没打通 / 「没人接」；发邮件不算回了电）= 这个约定做完了
+ *    （CTS 2026-11-30 Tessa：到点后记了「一听是 CTS 就挂」，第二周还显示该回电）。
+ *  · 约定记下之后员工又记了「这次不去」= 约定作废（CTS 2026-11-30 Lisa）。
+ */
+export function openDueCallback(tps: TouchpointLike[], nowMs: number): string | null {
+  const failedCalls = tps.filter((t) => t.channel === 'phone' && t.unansweredCall).map((t) => ts(t.occurredAt))
+  const describesFailedCall = (t: TouchpointLike): boolean =>
+    t.source === 'me_manual' && failedCalls.some((c) => c <= ts(t.occurredAt) && ts(t.occurredAt) - c <= NOTE_AFTER_FAILED_CALL_MS)
+  const contactedAt = Math.max(
+    0,
+    ...tps
+      .filter(
+        (t) =>
+          t.channel === 'phone' && t.direction === 'outbound' && !t.engagement && !t.automated && !t.action && !t.unansweredCall &&
+          t.outcome !== 'no_answer' && !describesFailedCall(t),
+      )
+      .map((t) => ts(t.occurredAt)),
+  )
+  const declinedAt = Math.max(0, ...tps.filter((t) => t.outcome === 'not_interested_now').map((t) => ts(t.occurredAt)))
+  return (
+    tps
+      .filter((t) => {
+        if (!t.callbackAt) return false
+        const at = ts(t.callbackAt)
+        return at <= nowMs && nowMs - at <= STALE_CALLBACK_MS && contactedAt < at && declinedAt <= ts(t.occurredAt)
+      })
+      .map((t) => t.callbackAt as string)
+      .sort((a, b) => ts(b) - ts(a))[0] ?? null
+  )
+}
+
 /**
  * 一个人属于哪一段。
  *
@@ -744,6 +794,7 @@ export function segmentContact(
   const lastClick = Math.max(
     0,
     ...tps.filter((t) => t.engagement === 'click').map((t) => ts(t.occurredAt)),
+    ts(contact.siteReading?.lastClickAt),
   )
   const clickPending =
     lastClick > 0 && nowMs - lastClick <= CLICK_WINDOW_MS && lastOutbound < lastClick
@@ -862,6 +913,8 @@ export function segmentContact(
     }
   }
 
+  const dueCallback = openDueCallback(tps, nowMs)
+
   // 2) 客户回了话，还没人接。三个条件缺一不可：
   //    · 我们确实先联系过（lastOutbound > 0）—— 否则从没人碰过的新 lead
   //      会因为 inbound > 0 被判成「客户在等我们」，全部涌进最高优先段
@@ -874,26 +927,15 @@ export function segmentContact(
     if (returning) {
       return { ...make('replied', returningReason(returning, now), 'phone'), priority: 0.5, returning }
     }
+    // 他身上还挂着一个到点没打通的回电约定（约定时间在他这次来消息之后）：说出来，别让约定被盖掉
+    // （CTS 2026-11-30 Beverly：周五晚回拨过一次，周日约好的回电从名单上看不见了）。
+    if (dueCallback && ts(dueCallback) > lastInbound) {
+      return { ...make('replied', '约好的回电还没打通，约好之前客人又来过消息', 'phone', dueCallback), priority: 0.5 }
+    }
     return make('replied', `客户来消息了，已经等了 ${humanGap(nowMs - lastInbound)}`, 'phone')
   }
 
-  // 3) 约好的时间到了
-  //
-  // 两处都要防：
-  //  · 取「最近的一条」而不是最早的 —— 同一个人可能被改约过几次，
-  //    该按最后一次约定打，而不是翻出半年前那次。
-  //  · 丢掉早于 14 天的 —— 那种约定几乎必然是留言解析漏了年份。
-  //    CTS 线上 23 条 callback_at 全部落在 30 天以前，最早 2023-07-07，
-  //    名单上显示成「该回电了 · 1118 天前」。入库侧已经拦了，这里再拦一次，
-  //    让存量坏数据不必等清洗就先不出现在名单上。
-  const dueCallback = tps
-    .map((t) => t.callbackAt)
-    .filter((c): c is string => {
-      if (!c) return false
-      const at = ts(c)
-      return at <= nowMs && nowMs - at <= STALE_CALLBACK_MS
-    })
-    .sort((a, b) => ts(b) - ts(a))[0]
+  // 3) 约好的时间到了（判据见 openDueCallback）
   if (dueCallback) {
     return make('callback_due', '之前约好这个时间回电', 'phone', dueCallback)
   }
@@ -961,6 +1003,15 @@ export function segmentContact(
     }
     // 没有任何一条客人来信的时间（lastInbound 为 0，比如只有一个名字/号码的新建客人）时，
     // 不能拿 0 当时间去算 —— 会算出「进线 20739 天」（从 1970 年起）。没有时间就不说时间。
+    // 电话系统拨过、没人接（不算联系上，PM 10-12）：仍在这一段，但要说清楚 —— 销售该做的是
+    // 换个时段打第二通，不是当成从没碰过（PM 2026-12-11「打两通」）。
+    const unanswered = tps.filter((t) => t.channel === 'phone' && t.direction === 'outbound' && t.unansweredCall)
+    if (unanswered.length > 0) {
+      const lastFail = Math.max(...unanswered.map((t) => ts(t.occurredAt)))
+      const failDays = Math.floor((nowMs - lastFail) / 86_400_000)
+      const when = failDays <= 0 ? '今天' : `${failDays} 天前`
+      return { ...make('new_untouched', `${when}打过 ${unanswered.length} 通没接 —— 换个时段再打一次`, 'phone'), followUp: 'second_call' as const }
+    }
     if (lastInbound === 0) return make('new_untouched', '进线了，还没人联系', 'phone')
     return make('new_untouched', `进线 ${humanGap(nowMs - lastInbound)} 还没人联系`, 'phone')
   }
@@ -1049,6 +1100,14 @@ export function segmentContact(
   //    以前它被并进「以后才走」还贴上「打了是打扰」的标签埋进折叠区，
   //    等于系统亲手弄丢了这些人。现在单独成桶、进今天的名单。
   const staleDays = lastAny > 0 ? Math.floor((nowMs - lastAny) / 86_400_000) : 0
+  // 最后一次是我们发的邮件（报价、行程、回答问题），客人一直没回：说清楚是「邮件没回音」，
+  // 提醒打个电话问问（PM 2026-12-11：员工 info@ 发了报价，之后没人跟 —— 近 60 天 119 位）。
+  const lastHumanOut = messages
+    .filter((t) => t.direction === 'outbound' && !t.automated)
+    .sort((a, b) => ts(b.occurredAt) - ts(a.occurredAt))[0]
+  if (lastHumanOut?.channel === 'email' && lastOutbound >= lastInbound && staleDays >= EMAIL_NO_REPLY_DAYS) {
+    return { ...make('stale_conversation', `我们 ${staleDays} 天前发了邮件，客人一直没回 —— 打个电话问问`, 'phone'), followUp: 'email_no_reply' as const }
+  }
   return make(
     'stale_conversation',
     staleDays > 0 ? `聊过一轮就断了，${staleDays} 天没动静` : '聊过一轮，还没约下次',

@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   listPagesWithTokens:        vi.fn(),
   listGrantedScopes:          vi.fn(),
   upsertConnection:           vi.fn(),
+  readConnectionScopes:       vi.fn(),
   upsertCalls:                [] as Array<Record<string, unknown>>,
   boundPageId:                '1616575215312482' as string | null,
   factoryConfig:              { publish_target: { platform: 'facebook', page_id: '1616575215312482' } } as unknown,
@@ -45,6 +46,7 @@ vi.mock('@/lib/platform-oauth/connection-store', () => ({
     mocks.upsertCalls.push(input)
     return mocks.upsertConnection(input)
   },
+  readConnectionScopes: mocks.readConnectionScopes,
 }))
 
 vi.mock('@/lib/supabase', () => ({
@@ -128,6 +130,7 @@ beforeEach(() => {
     'pages_manage_posts',
   ])
   mocks.upsertConnection.mockResolvedValue(undefined)
+  mocks.readConnectionScopes.mockResolvedValue(null)
 })
 
 describe('scope persistence — provider-authoritative, never the requested constant (#1152)', () => {
@@ -465,5 +468,57 @@ describe('guards — a rejected callback must write nothing and leak nothing', (
     expect(loc).not.toContain('page-token-xyz')
     expect(loc).not.toContain('long-token')
     expect(loc).not.toContain('app-secret-456')
+  })
+})
+
+// 2026-12-11 169：重新授权不能让这条连接变弱 —— 表单客人、留言回复、快拍都靠这一行。
+describe('a re-consent never leaves the connection weaker (scope-drop)', () => {
+  const PRIOR = ['ads_management', 'pages_show_list', 'leads_retrieval', 'pages_manage_posts', 'whatsapp_business_management']
+
+  it('writes nothing, keeps the old grant and names what went missing when this consent gives fewer scopes', async () => {
+    mocks.verifyState.mockReturnValue({ ...BINDING, intent: 'publishing' })
+    mocks.readConnectionScopes.mockResolvedValue(PRIOR)
+    mocks.listGrantedScopes.mockResolvedValue(['pages_show_list', 'pages_manage_posts', 'instagram_basic', 'instagram_content_publish'])
+
+    const res = await GET(makeRequest({ code: 'auth-code', state: 'sig.state' }))
+
+    expect(mocks.upsertCalls).toHaveLength(0)
+    expect(outcomeOf(res)).toBe('scopes_dropped')
+    expect(locationOf(res).searchParams.get('dropped')).toBe('ads_management,leads_retrieval,whatsapp_business_management')
+    expect(landsOnMetaPanel(res, CLIENT_ID)).toBe(true)
+    expect(mocks.readConnectionScopes).toHaveBeenCalledWith({ clientId: CLIENT_ID, provider: 'meta', accountId: PAGE_ID })
+    expect(res.headers.get('location')).not.toContain('page-token-xyz')
+  })
+
+  it('stores the new grant when it keeps everything the connection had and adds the Instagram pair', async () => {
+    mocks.verifyState.mockReturnValue({ ...BINDING, intent: 'publishing' })
+    mocks.readConnectionScopes.mockResolvedValue(PRIOR)
+    const granted = [...PRIOR, 'instagram_basic', 'instagram_content_publish']
+    mocks.listGrantedScopes.mockResolvedValue(granted)
+
+    const res = await GET(makeRequest({ code: 'auth-code', state: 'sig.state' }))
+
+    expect(outcomeOf(res)).toBe('publish_ready')
+    expect(mocks.upsertCalls).toHaveLength(1)
+    expect(mocks.upsertCalls[0].scopes).toEqual(granted)
+  })
+
+  it('writes nothing when the current scopes cannot be read — never overwrites what it could not compare', async () => {
+    mocks.readConnectionScopes.mockRejectedValue(new Error('Connection scopes unavailable'))
+
+    const res = await GET(makeRequest({ code: 'auth-code', state: 'sig.state' }))
+
+    expect(outcomeOf(res)).toBe('verify_failed')
+    expect(mocks.upsertCalls).toHaveLength(0)
+  })
+
+  it('a first connect (no live row yet) has nothing to compare and stores what Meta granted', async () => {
+    mocks.readConnectionScopes.mockResolvedValue(null)
+    mocks.listGrantedScopes.mockResolvedValue(['pages_show_list'])
+
+    const res = await GET(makeRequest({ code: 'auth-code', state: 'sig.state' }))
+
+    expect(outcomeOf(res)).toBe('connected')
+    expect(mocks.upsertCalls[0].scopes).toEqual(['pages_show_list'])
   })
 })

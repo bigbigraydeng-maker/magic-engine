@@ -1,12 +1,14 @@
 ---
 id: 2026-10-29-crm-after-call-stays-in-today
 title: CRM 通完电话还没记下一步的客人，不能掉进「先放着」——留在今天要联系，最长 3 天
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-10-29
 source: session:96dc6edf
 verify_by: 2026-11-02
 verify_how: 打开 CTS「今天先联系」：Mercurio（10-29 通话 4 分 21 秒、答应发方案）应出现在「等你回」里，理由写「刚通完电话…还没记下一步」；他之后被记了备注、约了回电或发了邮件，就应离开这一段
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 PM 2026-10-29：Mercurio 通话 4 分钟、答应整理方案发邮箱，却被归成「聊过一轮就断了」，掉进先放着，在今天要联系里看不到。
 根因：分段规则里「聊上了、没约下次」归 stale_conversation，而它在名单里属于冷的一边（系统盯着）。

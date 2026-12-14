@@ -1,12 +1,14 @@
 ---
 id: 2026-10-24-risk-gate-check-on-pr-head
 title: 风险闸在审完后要把绿灯写在 PR 那次提交上，而不是主干上
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-24
 source: pr:3094
 verify_by: 2026-10-31
 verify_how: 本修复合进主干后，抽一个 B 或 C 级 PR：Codex 审过当前提交且没有未解决的 P0/P1 之后，PR 页面上的 Risk gate 变绿，主干那次提交不再因此变红；无关评论不再把正在跑的判级取消。
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 PR #3085、#3080 上看到：评论触发的重判把结果记在主干提交上，PR 那次提交一直是取消或红的，自动合并开了也合不进去。
 无关评论还会把正在跑的判级取消。失败的评论重判也会让主干变红。

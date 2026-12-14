@@ -1,12 +1,14 @@
 ---
 id: 2026-11-16-crm-touchpoint-pages-read-in-parallel
 title: CRM 名单慢的第一步修法：联系记录从「一页一页排队取」改成「同时取」
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-11-16
 source: session:96dc6edf
 verify_by: 2026-11-18
 verify_how: 上线后在 CTS 全部客人页（智能视图）和今天要联系页各量 3 次；智能视图的读取这一步原来 4 到 9 秒，要明显低于 3 秒才算成。没变快就如实写 failed，不再靠猜
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 PM 2026-11-16 回「开始」。查到的事实：数据库自己取完 CTS 全部 9329 条联系记录只要 0.08 秒；慢在取数方式，十页排队取要 1.6 到 3.1 秒，十页同时取 0.45 到 0.7 秒（本机对线上只读实测 3 轮，两种方式取到的行数和顺序完全一致）。服务器在美国、数据库在悉尼，排队取时每一页都多跨一次太平洋。
 

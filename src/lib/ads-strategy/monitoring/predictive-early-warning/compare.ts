@@ -1,10 +1,11 @@
 import type { CostMetric } from '@/lib/ads-strategy/portfolio/goal-context'
-import {
-  OVER_AVG_NUM,
-  OVER_AVG_DEN,
-  WORSEN_RE_ALERT_DEN,
-  WORSEN_RE_ALERT_NUM,
-} from './switch'
+import type { AlertReceipt } from './state'
+
+/** A second alert the same day needs the cost this much worse than at the last one. */
+const WORSEN_RE_ALERT_PCT = 125
+export const MAX_ALERTS_PER_DAY = 3
+/** One day is not an average. */
+const MIN_BASELINE_DAYS = 2
 
 export interface EntityDayTotals {
   spendMajor: number
@@ -12,32 +13,18 @@ export interface EntityDayTotals {
 }
 
 export interface EntityEvalInput {
-  entityId: string
-  level: 'adset' | 'campaign'
-  metric: CostMetric
   today: EntityDayTotals
   baselineDays: readonly EntityDayTotals[]
   minSpendMajor: number
-  accountDay: string
-  priorAlertCprMajor: number | null
+  overPct: number
+  prior: AlertReceipt | null
 }
 
-export type EarlyWarningSkip =
-  | 'below_spend_floor'
-  | 'no_baseline'
-  | 'not_over_threshold'
-  | 'already_alerted_stable'
+export type EarlyWarningSkip = 'below_spend_floor' | 'no_baseline' | 'not_over_threshold' | 'already_alerted_stable'
 
 export type EarlyWarningVerdict =
   | { alert: false; skip: EarlyWarningSkip }
-  | {
-      alert: true
-      todayCprMajor: number | null
-      baselineCprMajor: number
-      baselineDayCount: number
-      overRatio: number
-      zeroResults: boolean
-    }
+  | { alert: true; todayCprMajor: number | null; baselineCprMajor: number; cost: number; zeroResults: boolean }
 
 export function costPerResultMajor(spendMajor: number, results: number): number | null {
   if (!Number.isFinite(spendMajor) || spendMajor < 0) return null
@@ -46,69 +33,49 @@ export function costPerResultMajor(spendMajor: number, results: number): number 
 }
 
 export function averageBaselineCpr(days: readonly EntityDayTotals[]): { avg: number | null; usedDays: number } {
-  const cprs: number[] = []
-  for (const day of days) {
-    const c = costPerResultMajor(day.spendMajor, day.resultCount)
-    if (c !== null) cprs.push(c)
-  }
+  const cprs = days
+    .map((day) => costPerResultMajor(day.spendMajor, day.resultCount))
+    .filter((c): c is number => c !== null)
   if (cprs.length === 0) return { avg: null, usedDays: 0 }
-  const sum = cprs.reduce((a, b) => a + b, 0)
-  return { avg: round2(sum / cprs.length), usedDays: cprs.length }
+  return { avg: round2(cprs.reduce((a, b) => a + b, 0) / cprs.length), usedDays: cprs.length }
 }
 
-export function isOverThreshold(
-  todayCpr: number | null,
-  baselineCpr: number,
-  zeroResultsWithSpend: boolean,
-): boolean {
-  if (baselineCpr <= 0) return false
-  if (zeroResultsWithSpend) return true
-  if (todayCpr === null) return false
-  const left = todayCpr * OVER_AVG_DEN
-  const right = baselineCpr * OVER_AVG_NUM
-  return left > right
+export function isOverPct(value: number, base: number, pct: number): boolean {
+  return base > 0 && value * 100 > base * pct
 }
 
-export function shouldReAlert(todayCpr: number | null, priorCpr: number | null, zeroResults: boolean): boolean {
-  if (priorCpr === null) return true
-  if (zeroResults) return true
-  if (todayCpr === null) return false
-  const left = todayCpr * WORSEN_RE_ALERT_DEN
-  const right = priorCpr * WORSEN_RE_ALERT_NUM
-  return left > right
+export function shouldReAlert(cost: number, prior: AlertReceipt | null): boolean {
+  if (prior === null) return true
+  if (prior.times >= MAX_ALERTS_PER_DAY) return false
+  return isOverPct(cost, prior.cost, WORSEN_RE_ALERT_PCT)
 }
 
 export function evaluateEntityEarlyWarning(input: EntityEvalInput): EarlyWarningVerdict {
-  if (input.today.spendMajor < input.minSpendMajor) {
-    return { alert: false, skip: 'below_spend_floor' }
-  }
+  const { spendMajor, resultCount } = input.today
+  if (spendMajor < input.minSpendMajor) return { alert: false, skip: 'below_spend_floor' }
   const { avg, usedDays } = averageBaselineCpr(input.baselineDays)
-  if (avg === null || usedDays === 0) {
-    return { alert: false, skip: 'no_baseline' }
-  }
-  const zeroResults = input.today.resultCount <= 0
-  const todayCpr = zeroResults ? null : costPerResultMajor(input.today.spendMajor, input.today.resultCount)
-  if (!isOverThreshold(todayCpr, avg, zeroResults)) {
-    return { alert: false, skip: 'not_over_threshold' }
-  }
-  if (input.priorAlertCprMajor !== null && !shouldReAlert(todayCpr, input.priorAlertCprMajor, zeroResults)) {
-    return { alert: false, skip: 'already_alerted_stable' }
-  }
-  const overRatio = zeroResults ? Infinity : round2((todayCpr as number) / avg)
+  if (avg === null || usedDays < MIN_BASELINE_DAYS) return { alert: false, skip: 'no_baseline' }
+  // No result yet counts as one, so spend alone has to clear the same line.
+  const cost = round2(spendMajor / Math.max(resultCount, 1))
+  if (!isOverPct(cost, avg, input.overPct)) return { alert: false, skip: 'not_over_threshold' }
+  if (!shouldReAlert(cost, input.prior)) return { alert: false, skip: 'already_alerted_stable' }
   return {
     alert: true,
-    todayCprMajor: todayCpr,
+    todayCprMajor: costPerResultMajor(spendMajor, resultCount),
     baselineCprMajor: avg,
-    baselineDayCount: usedDays,
-    overRatio,
-    zeroResults,
+    cost,
+    zeroResults: resultCount <= 0,
   }
 }
 
 export function metricLabel(metric: CostMetric): string {
-  if (metric === 'leads') return '单次留资成本'
-  if (metric === 'messaging') return '单次私信对话成本'
-  return '单次成效成本'
+  if (metric === 'leads') return '每条表单的成本'
+  if (metric === 'messaging') return '每个私信对话的成本'
+  return '每个结果的成本'
+}
+
+export function resultNoun(metric: CostMetric): string {
+  return metric === 'leads' ? '表单' : metric === 'messaging' ? '私信对话' : '结果'
 }
 
 function round2(n: number): number {

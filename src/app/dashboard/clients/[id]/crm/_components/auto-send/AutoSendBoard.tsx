@@ -95,8 +95,8 @@ function PageHeader({ clientId }: { clientId: string }): JSX.Element {
   return (
     <>
       <div className="mb-4 flex items-baseline justify-between gap-3">
-        <h1 className="text-lg font-semibold text-me-charcoal">自动发信</h1>
-        <Link href={`/dashboard/clients/${clientId}/crm/all`} className="text-sm underline">
+        <h1 data-crm-legacy-title className="text-lg font-semibold text-me-charcoal">自动发信</h1>
+        <Link data-crm-back href={`/dashboard/clients/${clientId}/crm/all`} className="text-sm underline">
           回到全部客人
         </Link>
       </div>

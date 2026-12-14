@@ -73,6 +73,16 @@ export interface EnvelopeFacts {
   adStudyCount: number
   /** 这个动作的 capability 有没有注册撤回处理函数。 */
   hasRollbackHandler: boolean
+  /**
+   * 客户的广告「框」今天生效、而且明写「框里的事 AI 可以自己做」（框那一行 mode = auto_approve）。
+   * 由域层解析器在服务端读库得出，提交方报不了。读不到 / 没配 / 只是要审批 = false 或缺省 = 原行为。
+   */
+  clientFrameAiActs?: boolean
+  /**
+   * 停完这个组，同一个广告账户里还剩几个在投的广告组（不算它自己）。只在客户框暂停时读：
+   * 授权时按每个组最新一行快照数，碰平台之前按刚抓的那一整份 kernel_pre 快照数。null = 读不到。
+   */
+  otherDeliveringAdsetsInAccount?: number | null
 }
 
 export interface EnvelopeVerdict {
@@ -338,8 +348,52 @@ export function isWithinPmScaleEnvelope(
   return isWithinEnvelope(request, relaxed, envelope)
 }
 
-/** 这一次该用哪套信封判。`'human_stop'` = 人按的收类动作；`'pm_scale'` = PM 本人批的加钱类。 */
-export type EnvelopeChoice = 'human_stop' | 'ads_autonomy' | 'pm_scale'
+/**
+ * 客户框放行时 AI 可以自己做的动作：只有让一个广告组花得更少的两种（暂停、减日预算）。
+ * 加钱、挪钱、整个系列的动作、换素材都不在这里，照旧走严格的 AI 信封或人批。
+ */
+export const CLIENT_FRAME_SPEND_DOWN_ACTION_KEYS: readonly ActionKey[] = ['ads.pause_unit', 'ads.cut_unit_budget']
+
+/** 这次请求确实只会让这个单位花得更少：暂停到 0，或者日预算往下改。读不到原预算 = 不算。 */
+function onlySpendsLess(request: EnvelopeRequest, facts: EnvelopeFacts): boolean {
+  if (request.kind === 'pause') return request.afterCents === 0
+  if (request.kind !== 'budget_change') return false
+  const before = facts.beforeCents
+  return before !== null && Number.isSafeInteger(request.afterCents) && request.afterCents >= 0 && request.afterCents < before
+}
+
+/**
+ * 客户框里 AI 自己做「收」类动作用的信封（PM 2026-12-04「给框」、12-06 逐条定框、12-08「开工」）。纯函数。
+ *
+ * 跟 AI 自治信封比，放宽一条、多拦一条：
+ *   · 放宽：学习期「读不到」不再当作在学习期，跟 PM 批加钱那套同一个放法——老版快照里广告组的学习期
+ *     状态常年读不到，照 AI 信封判，框里的暂停 / 减钱会全部被拒，框等于没给。
+ *     读到了、明确还在学习期 → 照样拒；±20%、日上限、72 小时、实验、撤回处理一条不放。
+ *   · 多拦：暂停时，停完同一个账户里必须还有别的组在投（框里不许把广告全关掉）；读不到也拦。
+ *     主脑挑的时候也查，但那边看的是旧快照、也管不到同一天第二轮，这里在碰平台之前按刚抓的快照再查一次。
+ * 只接受「只会让花费变少」的请求；夹带加钱的一律退回严格信封判。
+ */
+export function isWithinClientFrameEnvelope(
+  request: EnvelopeRequest,
+  facts: EnvelopeFacts,
+  envelope: AutonomyEnvelope,
+): EnvelopeVerdict {
+  if (!onlySpendsLess(request, facts)) return isWithinEnvelope(request, facts, envelope)
+  const verdict = isWithinPmScaleEnvelope(request, facts, envelope)
+  if (request.kind !== 'pause') return verdict
+  const others = facts.otherDeliveringAdsetsInAccount
+  if (typeof others === 'number' && Number.isSafeInteger(others) && others >= 1) return verdict
+  const why = typeof others === 'number'
+    ? '停完这个账户就没有在投的广告组了，框里不许把广告全关掉'
+    : '读不到这个账户还有没有别的组在投，不敢停（框里不许把广告全关掉）'
+  return { within: false, reasons: [...verdict.reasons, why] }
+}
+
+/**
+ * 这一次该用哪套信封判。`'human_stop'` = 人按的收类动作；`'pm_scale'` = PM 本人批的加钱类；
+ * `'client_frame'` = 客户框放行、AI 自己做的收类动作。
+ */
+export type EnvelopeChoice = 'human_stop' | 'ads_autonomy' | 'pm_scale' | 'client_frame'
 
 /**
  * 分派：人按的收类动作走人工信封，其余一律走 AI 自治信封。
@@ -386,6 +440,18 @@ export function selectEnvelopeVerdict(args: {
   }
   if (args.pmApprovedSpendIncrease === true) {
     return { ...isWithinPmScaleEnvelope(args.request, args.facts, args.envelope), envelopeUsed: 'pm_scale' }
+  }
+  // 🔴 三条同时成立才走客户框信封，缺一条照旧走严格的 AI 信封：
+  //   1. 提交方是 AI（agent）——人按的走上面人工那套，信号 / 定时触发的不借这道口子；
+  //   2. 动作是暂停 / 减一个广告组的日预算；
+  //   3. 框放行这一项是解析器在服务端读库得出的（`facts.clientFrameAiActs`），提交方改不了。
+  //   请求夹带加钱时，`isWithinClientFrameEnvelope` 自己退回严格判据。
+  const frame =
+    args.triggeredBy === 'agent' &&
+    args.facts.clientFrameAiActs === true &&
+    CLIENT_FRAME_SPEND_DOWN_ACTION_KEYS.some((key) => key === args.actionKey)
+  if (frame) {
+    return { ...isWithinClientFrameEnvelope(args.request, args.facts, args.envelope), envelopeUsed: 'client_frame' }
   }
   return {
     ...isWithinEnvelope(args.request, args.facts, args.envelope),

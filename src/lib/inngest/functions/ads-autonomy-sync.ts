@@ -31,6 +31,10 @@ import {
   type AutonomySyncPlanItem,
   type LastSyncedReceipt,
 } from '@/lib/ads-strategy/autonomy/sync-policy'
+import { undoHoldOf } from '@/lib/ads-strategy/auto-actions/undo-hold'
+
+/** 撤回之后被改成要人批的那一行：同步程序跳过，不改回自动。 */
+export const LOCKED_BY_UNDO_HOLD = 'locked_by_undo_hold'
 
 export const ADS_AUTONOMY_SYNC_FN_ID = `${CLOUD_FN_PREFIX}ads-autonomy-sync`
 
@@ -43,7 +47,7 @@ export interface AdsAutonomySyncKeyResult {
   readonly key: string
   readonly from_mode: string | null
   readonly to_mode: string
-  readonly outcome: string // rpc 返回：inserted | updated | unchanged | locked_by_deny
+  readonly outcome: string // rpc 返回：inserted | updated | unchanged | locked_by_deny；另有 locked_by_undo_hold（本文件自己判，不调 rpc）
 }
 
 export type AdsAutonomySyncReceipt =
@@ -93,7 +97,7 @@ async function readConfig(sb: SupabaseClient, clientId: string): Promise<ConfigS
  * 读最近回执，算出每个 action_key 的「已同步到哪个 source_updated_at」。
  *
  * 返回**普通对象**（不是 Map）—— step 返回值必须可 JSON 序列化。
- * `sync_failed:` 前缀的行不算「已同步」，否则一次失败会把该键永久锁死。
+ * `sync_failed:` 前缀的行、因撤回限制跳过的行不算「已同步」，否则会把该键永久锁死。
  */
 async function readLastSynced(sb: SupabaseClient, clientId: string): Promise<Record<string, LastSyncedReceipt>> {
   const { data, error } = await sb
@@ -109,6 +113,8 @@ async function readLastSynced(sb: SupabaseClient, clientId: string): Promise<Rec
     if (key === null || key in record) continue
     const skipped = typeof row.skipped_reason === 'string' ? row.skipped_reason : null
     if (skipped !== null && skipped.startsWith('sync_failed:')) continue
+    // 因撤回限制跳过的不算「已同步」：限制解除后同一版设置还要能再同步一次。
+    if (skipped === LOCKED_BY_UNDO_HOLD) continue
     record[key] = {
       sourceUpdatedAt: String(row.source_updated_at),
       toMode: typeof row.to_mode === 'string' ? row.to_mode : null,
@@ -126,7 +132,7 @@ async function writeReceipt(
   fromMode: string | null,
   outcome: string,
 ): Promise<void> {
-  const skippedReason = outcome === 'locked_by_deny' || outcome === 'unchanged' ? outcome : null
+  const skippedReason = outcome === 'locked_by_deny' || outcome === 'unchanged' || outcome === LOCKED_BY_UNDO_HOLD ? outcome : null
   const { error } = await sb.from('ads_autonomy_sync_receipts').insert({
     client_id: clientId,
     action_key: item.key,
@@ -148,12 +154,20 @@ async function applyOne(
 ): Promise<AdsAutonomySyncKeyResult> {
   const { data: current } = await sb
     .from('client_automation_policies')
-    .select('mode')
+    .select('mode, metadata')
     .eq('client_id', clientId)
     .eq('action_key', item.key)
     .is('effective_to', null)
     .maybeSingle()
   const fromMode = typeof current?.mode === 'string' ? current.mode : null
+
+  // 🔴 撤回之后这一类动作被改成了要人批（PM 回「恢复」才放开）。
+  //    设置面板一改就把它改回自动 = 撤回白撤。只在「要改成自动」时跳过、记回执；
+  //    改成要人批照常走（SQL 函数只改 mode，撤回标记留着，PM 恢复时按那时的档位重算）。
+  if (item.mode === 'auto_approve' && fromMode === 'require_approval' && undoHoldOf(current?.metadata) !== null) {
+    await writeReceipt(sb, clientId, sourceUpdatedAt, item, fromMode, LOCKED_BY_UNDO_HOLD)
+    return { key: item.key, from_mode: fromMode, to_mode: item.mode, outcome: LOCKED_BY_UNDO_HOLD }
+  }
 
   const { data, error } = await sb.rpc('ads_sync_autonomy_policy', {
     p_client_id: clientId,

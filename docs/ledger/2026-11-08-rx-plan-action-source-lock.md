@@ -1,7 +1,7 @@
 ---
 id: 2026-11-08-rx-plan-action-source-lock
 title: 预算卡和暂停卡在确认和写出前读同一条批准链
-status: done
+status: expired
 owner: agent
 decided_on: 2026-11-08
 source: pr:3515
@@ -9,6 +9,8 @@ verify_by: 2026-11-15
 verify_how: 同一目标两份草稿计划同时批准时两份都可以变成已批准，卡在这时拒绝且不回写；重复点击只写一次；批准保存失败时原计划仍是草稿。手动草稿不改已批准处方。
 done_on: 2026-11-08
 done_ref: commit:e7c630bc7f0f91f179ff2e0b86deee335e044e67
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 
 手动草稿只记下要接替的已批准处方编号，不改那一行。批准成功后，才按同一客户、同一目标、且仍是已批准来接替；对不上就不改回去。

@@ -46,7 +46,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
     const touches = await fetchAll<CallbackTouchRow>((from, to) =>
       supabaseAdmin
         .from('contact_touchpoints')
-        .select('contact_id, occurred_at, metadata')
+        .select('contact_id, occurred_at, metadata, raw')
         .eq('client_id', clientId)
         .not('metadata->>callback_at', 'is', null)
         .order('id', { ascending: true })

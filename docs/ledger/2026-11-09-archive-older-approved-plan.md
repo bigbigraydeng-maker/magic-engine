@@ -1,7 +1,7 @@
 ---
 id: 2026-11-09-archive-older-approved-plan
 title: 同一目标只留最新一份已批准的推广计划
-status: done
+status: expired
 owner: agent
 decided_on: 2026-11-09
 source: pr:3438
@@ -9,6 +9,8 @@ verify_by: 2026-11-16
 verify_how: 同一客户同一目标再批准一份计划后，旧的已批准计划变为已归档；另一个客户或另一个目标不变；新计划写了每天总上限时，总上限读到的是这一份。
 done_on: 2026-11-09
 done_ref: commit:8bc3508948a352cc7177bf5a558a632533f49f1c
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 Ray 同意：新计划一批准，同一客户、同一目标下更早的已批准计划就改为已归档。
 没有目标编号时，只收起同一客户下同样没有目标编号的已批准计划。

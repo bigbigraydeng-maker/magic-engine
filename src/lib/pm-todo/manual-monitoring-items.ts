@@ -260,7 +260,7 @@ const CRON_STOPPED_GUIDE = {
     href: 'https://github.com/bigbigraydeng-maker/magic-engine/actions',
   },
   inngest: {
-    how: '打开链接 → 进 Production 环境 → Apps → 找到 magic-engine-web，点 Sync 一次（地址是 https://app.magicengine.com.au/api/inngest）。新增函数或改了触发时间之后必须手动同步一次，否则它安静地不跑；同步完在 Functions 里能看到就对了',
+    how: '打开链接 → 先看左下角账户 → Billing 里本月执行次数是不是用满了（2026-11-15 就是免费额度用满，所有 Inngest 任务停了 8 天，点 Sync 没用）。没用满再进 Production 环境 → Apps → 找到 magic-engine-web，点 Sync 一次（地址是 https://app.magicengine.com.au/api/inngest）。新增函数或改了触发时间之后必须手动同步一次，否则它安静地不跑；同步完在 Functions 里能看到就对了',
     href: 'https://app.inngest.com',
   },
   external: {

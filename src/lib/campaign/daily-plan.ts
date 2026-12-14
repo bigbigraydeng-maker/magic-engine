@@ -9,7 +9,7 @@
 
 import { z } from 'zod'
 import type { CampaignBrief } from '@/types/magic-engine'
-import type { CampaignDailyPublishMeta } from '@/lib/campaign/daily-plan-publish'
+import { PUBLISH_TIME_PATTERN, type CampaignDailyPublishMeta } from '@/lib/campaign/daily-plan-publish'
 import { CONTENT_CHECK_KEYS, type ContentCheckItemResult } from '@/lib/social/content-review'
 
 export const CAMPAIGN_DAILY_PLAN_KIND = 'campaign_daily_v1' as const
@@ -41,6 +41,8 @@ export interface CampaignDailyPostDraft {
    *  the selected Campaign's persisted source URL — no arbitrary caller
    *  destination is accepted (route.ts enforces). */
   cta_url: string
+  /** Optional New Zealand wall-clock time this Post goes out on its date, "HH:MM" (24h). Absent = 08:00. */
+  publish_time?: string
 }
 
 export interface CampaignDailyStoryFrame {
@@ -357,6 +359,7 @@ const bundleSchema = z.object({
     // NOT supply URL, MIME, or ownership here. Just the ID.
     image_asset_id: uuidLike,
     cta_url: httpsUrl,
+    publish_time: z.string().regex(PUBLISH_TIME_PATTERN, 'publish_time must be HH:MM (24h, NZ time)').optional(),
   }),
   story: z.object({
     frames: z

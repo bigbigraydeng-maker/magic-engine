@@ -1,11 +1,13 @@
 ---
 id: 2026-10-29-ads-health-breakdown-tab
 title: 广告健康页加「多维数据」标签：把每天抓的时段、版位、人群、地区数据对上真实进线给内部员工看
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-29
 source: session:f9cb5ed1
 verify_how: 上线后用内部员工账号打开 CTS 广告健康页的「多维数据」标签，能看到最后抓取时间是当天、收表单系列花费与 CRM 进线数和数据库一致；非内部员工打开得到「暂只对内部员工开放」
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 PM 2026-10-29 问「多维数据在 ME 的入口在哪」，回「加」。
 先只给内部员工看，PM 看了数据再决定是不是独立给 FDE 用、放进哪个业务流程。

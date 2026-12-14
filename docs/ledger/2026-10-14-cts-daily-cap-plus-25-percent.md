@@ -1,12 +1,14 @@
 ---
 id: 2026-10-14-cts-daily-cap-plus-25-percent
 title: PM 定：每天广告上限 150 提到约 187，每月基金 5,000 同步提 25% 到 6,250（谷歌、YouTube、TikTok 另算）
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-10-14
 source: session:579d2d02
 verify_by: 2026-10-21
 verify_how: 74 号出新的分阶段方案（总上限约 187，个人账户仍 ≤120，官方账户上限相应调整）并经 PM 批；批前不改任何账户和系统里的上限；月基金 5,000 与新上限的关系 PM 单独定
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 PM 在「提还是集中」的选择里回「提，先加 25%」。每天设定合计上限 150 → 约 187。第 0 步（还款后只恢复）不受影响；第 1 步最早 10/21，到时按新上限执行。
 注意：187 × 30 天 ≈ 5,600，高于每月基金 5,000，谷歌/YouTube/TikTok 另算前要 PM 先定基金。

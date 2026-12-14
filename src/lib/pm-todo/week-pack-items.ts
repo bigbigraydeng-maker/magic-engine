@@ -35,6 +35,8 @@ export interface HeldCount {
 export interface HandledPack {
   clientId: string
   subjectKey: string
+  /** authorized = 点过同意；denied = 选了这一周先不发（作废、过期的卡不算 handled）。 */
+  status?: 'authorized' | 'denied'
 }
 
 export interface UnpublishedNote {
@@ -75,9 +77,9 @@ export function readHandledPack(row: {
   reason: string
 }): HandledPack | null {
   if (!row.clientId || !row.subjectKey.startsWith('social:week-pack:')) return null
-  if (row.status === 'authorized') return { clientId: row.clientId, subjectKey: row.subjectKey }
+  if (row.status === 'authorized') return { clientId: row.clientId, subjectKey: row.subjectKey, status: 'authorized' }
   if (row.status === 'denied' && row.reason.includes('不做') && !row.reason.includes('整包已停')) {
-    return { clientId: row.clientId, subjectKey: row.subjectKey }
+    return { clientId: row.clientId, subjectKey: row.subjectKey, status: 'denied' }
   }
   return null
 }
@@ -231,6 +233,18 @@ function mergeHeld(stories: Map<string, number>, reels: Map<string, number>): He
     stories: stories.get(clientId) ?? 0,
     reels: reels.get(clientId) ?? 0,
   }))
+}
+
+/**
+ * The upcoming week's packs these clients already agreed to or turned down (same rule as the to-do list).
+ * Exported for the social steward's morning message, so both read the card the same way.
+ */
+export async function loadHandledWeekPacks(
+  supabase: SupabaseClient,
+  clientIds: readonly string[],
+  now: Date,
+): Promise<HandledPack[] | 'unread'> {
+  return loadHandled(supabase, clientIds, now)
 }
 
 async function loadHandled(

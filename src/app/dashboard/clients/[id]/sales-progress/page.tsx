@@ -56,7 +56,7 @@ export default async function SalesProgressPage({ params }: { params: { id: stri
       <div className="mb-4">
         <CrmTabs clientId={params.id} active="sales" />
       </div>
-      <h1 className="mb-3 text-lg font-semibold text-me-charcoal">销售进度</h1>
+      <h1 data-crm-legacy-title className="mb-3 text-lg font-semibold text-me-charcoal">销售进度</h1>
       {data ? <SalesProgressTable data={data} clientId={params.id} /> : <Notice text={UNAVAILABLE_TEXT} />}
     </Shell>
   )

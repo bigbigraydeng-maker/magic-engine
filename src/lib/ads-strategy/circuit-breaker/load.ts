@@ -7,7 +7,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { agreedPlanDailyTotalCap } from '@/lib/approval-source/plan-cap'
 import { accountDayKey } from '@/lib/ads-strategy/account-timezone'
 import { DELIVERING_STATUSES } from '@/lib/ads-strategy/portfolio/diagnostics/context'
-import { hoursIntoLocalDay, previousDay, type BreakerFacts, type CaptureStamp, type InsightStamp, type PolicyAd, type PrimaryResultKind, type SpendRow } from './rules'
+import { resolveCoreMetric } from '@/lib/ads-strategy/rules/core-metric'
+import { hoursIntoLocalDay, previousDay, type BreakerFacts, type CampaignResultFit, type CaptureStamp, type InsightStamp, type PolicyAd, type PrimaryResultKind, type SpendRow } from './rules'
 import { readBreakerSettings } from './settings'
 
 const SPEND_LIMIT = 200
@@ -26,6 +27,8 @@ interface Snap {
   adset_id: string | null
   status: string | null
   effective_status: string | null
+  optimization_goal: string | null
+  destination_type: string | null
   captured_at: string
   timezone_name: string | null
   currency: string | null
@@ -84,6 +87,7 @@ function assemble(
   const live = liveCampaigns(latest)
   const currency = currencyOf(latest)
   const primaryResult = primaryResultOf(strategy?.primary_result)
+  const fits = campaignResultFits(latest, primaryResult)
   return {
     now,
     localDate,
@@ -92,7 +96,7 @@ function assemble(
     capCents: cap?.state === 'set' ? cap.cents : null,
     capReadable: !plans.error && cap?.state !== 'unreadable',
     settings: readBreakerSettings(leads, plans.rows, strategy),
-    spend: spend.rows.flatMap((row) => mapSpend(row, live, currency, primaryResult)),
+    spend: spend.rows.flatMap((row) => mapSpend(row, live, currency, primaryResult, fits)),
     spendReadable: !spend.truncated,
     policyAds: policyAds(latest, live),
     policyReadable: !snaps.truncated,
@@ -109,6 +113,36 @@ function assemble(
 function primaryResultOf(value: unknown): PrimaryResultKind | null {
   if (value === 'lead' || value === 'messaging_started') return value
   return null
+}
+
+/**
+ * Each campaign's own result type, read from its ad sets with the shared
+ * core-metric rule. Delivering ad sets decide when there are any.
+ * Ad sets that disagree, or no ad set settings at all, give 'unknown'.
+ */
+function campaignResultFits(latest: readonly Snap[], primary: PrimaryResultKind | null): Map<string, CampaignResultFit> {
+  const byCampaign = new Map<string, Snap[]>()
+  for (const row of latest) {
+    if (row.level !== 'adset' || !row.campaign_id) continue
+    byCampaign.set(row.campaign_id, [...(byCampaign.get(row.campaign_id) ?? []), row])
+  }
+  const fits = new Map<string, CampaignResultFit>()
+  for (const [campaignId, adsets] of byCampaign) fits.set(campaignId, fitOf(adsets, primary))
+  return fits
+}
+
+function fitOf(adsets: readonly Snap[], primary: PrimaryResultKind | null): CampaignResultFit {
+  if (primary === null || adsets.length === 0) return 'unknown'
+  const delivering = adsets.filter((row) => row.effective_status && DELIVERING_STATUSES.has(row.effective_status))
+  const judged = delivering.length > 0 ? delivering : adsets
+  const types = judged.map((row) => resolveCoreMetric({
+    destinationType: row.destination_type ?? null,
+    optimizationGoal: row.optimization_goal ?? null,
+    clientPrimary: primary,
+  }))
+  if (types.every((type) => type === primary)) return 'primary'
+  if (types.every((type) => type !== primary)) return 'other'
+  return 'unknown'
 }
 
 function countedPrimary(primary: PrimaryResultKind | null, row: SpendRaw): number | null {
@@ -139,7 +173,7 @@ async function readPlans(sb: SupabaseClient, clientId: string): Promise<{ rows: 
   return { rows: (data ?? []) as { plan_data?: unknown }[], error: false }
 }
 
-const SNAP_COLUMNS = 'ad_account_id, level, entity_id, entity_name, campaign_id, adset_id, status, effective_status, captured_at, timezone_name, currency'
+const SNAP_COLUMNS = 'ad_account_id, level, entity_id, entity_name, campaign_id, adset_id, status, effective_status, optimization_goal, destination_type, captured_at, timezone_name, currency'
 
 /** Latest complete capture, plus the same day's earlier rows. Older history is not a gap. */
 async function readSnaps(
@@ -326,6 +360,7 @@ function mapSpend(
   live: Set<string>,
   currency: string | null,
   primary: PrimaryResultKind | null,
+  fits: ReadonlyMap<string, CampaignResultFit>,
 ): SpendRow[] {
   const spend = typeof row.spend === 'number' ? row.spend : Number(row.spend)
   if (!row.entity_id || !Number.isFinite(spend)) return []
@@ -336,6 +371,7 @@ function mapSpend(
     day: String(row.insight_date).slice(0, 10),
     spendCents: Math.round(spend * 100),
     primaryCount: countedPrimary(primary, row),
+    resultFit: fits.get(row.entity_id) ?? 'unknown',
     currency,
     campaignLive: live.has(row.entity_id),
   }]
