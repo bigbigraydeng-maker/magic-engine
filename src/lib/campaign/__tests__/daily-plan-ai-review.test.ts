@@ -169,6 +169,12 @@ describe('humanRejectedPosts — what a re-saved plan must remember', () => {
     expect(humanRejectedPosts(plan(null))).toBeUndefined()
     expect(humanRejectedPosts(plan(humanDecision()))).toBeUndefined()
     expect(humanRejectedPosts(plan(await aiDecision()))).toBeUndefined()
+    expect(humanRejectedPosts(plan(await aiDecision({ verdict: 'NEEDS_REVISION', reason: 'x' })))).toBeUndefined()
+  })
+
+  it('a damaged row does not stop a plan from being saved', () => {
+    const damaged = { bundles: {}, human_rejected_posts: {} } as unknown as Parameters<typeof humanRejectedPosts>[0]
+    expect(humanRejectedPosts(damaged)).toBeUndefined()
   })
 })
 

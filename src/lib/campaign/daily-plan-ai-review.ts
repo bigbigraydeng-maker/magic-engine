@@ -59,12 +59,14 @@ export function postFingerprint(post: CampaignDailyPostDraft): string {
 
 /** Posts a person sent back, as of this stored plan: the ones already carried over plus the ones in its review record. */
 export function humanRejectedPosts(plan: Partial<CampaignDailyPlanData> | null): string[] | undefined {
-  const sentBack = (plan?.bundles ?? []).flatMap(bundle => {
+  // Old or damaged rows must not stop a plan from being saved.
+  const list = <T>(value: T[] | undefined): T[] => (Array.isArray(value) ? value : [])
+  const sentBack = list(plan?.bundles).flatMap(bundle => {
     const review = plan?.review_meta?.posts?.[bundle.date]
     const byPerson = review?.verdict === 'NEEDS_REVISION' && review.reviewer_role !== 'ai-agent'
     return byPerson && bundle.post ? [postFingerprint(bundle.post)] : []
   })
-  const all = Array.from(new Set([...(plan?.human_rejected_posts ?? []), ...sentBack]))
+  const all = Array.from(new Set([...list(plan?.human_rejected_posts), ...sentBack]))
   return all.length > 0 ? all : undefined
 }
 
