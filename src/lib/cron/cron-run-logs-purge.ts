@@ -11,6 +11,12 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 export const NOISE_RETENTION_DAYS = 7
 export const EXPIRED_RETENTION_DAYS = 180
+/**
+ * 空记录清理只回看「刚满 7 天」往前这么多天。更早的早就扫过了（留下的都是有内容、
+ * 永远不删的行），每天从头扫一遍全表会撞上 8 秒语句超时。连续失败超过这么多天才会漏，
+ * 漏掉的到 180 天照样删。
+ */
+export const NOISE_LOOKBACK_DAYS = 7
 export const PURGE_BATCH_SIZE = 3_000
 /**
  * PostgREST sends `.in()` values in the request URL. A 3000-id DELETE is ~110KB
@@ -112,23 +118,18 @@ async function purgeNoiseBatch(
   supabase: SupabaseClient,
   noiseBeforeIso: string,
   batchSize: number,
-  scanAfterStartedAt?: string,
+  scanAfterStartedAt: string,
 ): Promise<NoiseBatchOutcome> {
-  let query = supabase
+  const { data, error } = await supabase
     .from('cron_run_logs')
     .select('id, job_name, started_at, processed, completed_count, failed_count')
     .lt('started_at', noiseBeforeIso)
     .eq('status', 'completed')
     .is('summary', null)
     .is('error_message', null)
+    .gt('started_at', scanAfterStartedAt)
     .order('started_at', { ascending: true })
     .limit(batchSize)
-
-  if (scanAfterStartedAt) {
-    query = query.gt('started_at', scanAfterStartedAt)
-  }
-
-  const { data, error } = await query
 
   if (error) throw new Error(error.message)
   const rows = (data ?? []) as CandidateRow[]
@@ -205,7 +206,8 @@ export async function purgeCronRunLogsBatched(
   let stopped_early = false
 
   // ① Noise rows (same order as DB function).
-  let noiseScanAfter: string | undefined
+  const noiseFloorIso = new Date(now.getTime() - msDays(NOISE_RETENTION_DAYS + NOISE_LOOKBACK_DAYS)).toISOString()
+  let noiseScanAfter = noiseFloorIso
   for (;;) {
     if (pastDeadline(deadlineMs)) {
       stopped_early = true
@@ -218,7 +220,7 @@ export async function purgeCronRunLogsBatched(
       continue
     }
     purged_noise += batch.deleted
-    noiseScanAfter = undefined
+    noiseScanAfter = noiseFloorIso
   }
 
   if (!stopped_early) {
