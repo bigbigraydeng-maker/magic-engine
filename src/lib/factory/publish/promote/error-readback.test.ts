@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/lib/meta/token-manager', () => ({ getStoredPageToken: async () => 'page-key' }))
 
-import { ERROR_READBACK_DELAYS_MS, readStateAfterError } from './error-readback'
+import { ERROR_READBACK_DELAYS_MS, ERROR_READ_TIMEOUT_MS, readStateAfterError } from './error-readback'
 import { createPromoteMeta } from './meta-port'
 import type { MetaReelView, PromoteMeta } from './types'
 import type { PublishTarget } from '../../types'
@@ -46,13 +46,27 @@ describe('readStateAfterError', () => {
   })
 
   it('never readable, or readable without the published field: unreadable, never draft', async () => {
-    expect((await readStateAfterError(readsOf([new Error('a'), new Error('b'), new Error('c')]), target, VIDEO)).state).toBe('unreadable')
+    expect(await readStateAfterError(readsOf([new Error('a'), new Error('b'), new Error('c')]), target, VIDEO)).toEqual({ state: 'unreadable', why: 'c' })
     const blank = view({ publishedUnconfirmed: true })
     expect((await readStateAfterError(readsOf([blank, blank, blank]), target, VIDEO)).state).toBe('unreadable')
   })
 
-  it('reads three times at most', () => {
-    expect(ERROR_READBACK_DELAYS_MS).toHaveLength(3)
+  it('the reason it keeps carries no access key', async () => {
+    const leak = () => new Error('failed access_token=EAABSECRETSECRETSECRET123')
+    expect(JSON.stringify(await readStateAfterError(readsOf([leak(), leak(), leak()]), target, VIDEO))).not.toContain('EAABSECRET')
+  })
+
+  it('a read that never answers is given up on, not waited for', async () => {
+    vi.useFakeTimers()
+    try {
+      const readReel = vi.fn(() => new Promise<MetaReelView>(() => undefined))
+      const pending = readStateAfterError({ meta: { readReel } as unknown as PromoteMeta }, target, VIDEO)
+      await vi.advanceTimersByTimeAsync(ERROR_READ_TIMEOUT_MS * ERROR_READBACK_DELAYS_MS.length)
+      expect(await pending).toEqual({ state: 'unreadable', why: 'no answer in 10s' })
+      expect(readReel).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
@@ -60,14 +74,16 @@ describe('the real Facebook port when the go-public POST answers 500', () => {
   const ERROR_500 = { error: { message: 'An unexpected error has occurred. Please retry your request later.', type: 'OAuthException', is_transient: true, code: 2 } }
   let posts: string[]
   let after: { status: number; body: Record<string, unknown> }
+  let answer: { status: number; body: Record<string, unknown> }
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
 
   beforeEach(() => {
     posts = []
+    answer = { status: 500, body: ERROR_500 }
     let called = false
     vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
       const path = new URL(input).pathname
-      if (init?.method === 'POST') { posts.push(path); called = true; return json(ERROR_500, 500) }
+      if (init?.method === 'POST') { posts.push(path); called = true; return json(answer.body, answer.status) }
       if (path.endsWith(`/${PAGE}`)) return json({ name: 'Acme' })
       return called ? json(after.body, after.status) : json({ published: false, from: { id: PAGE } })
     })
@@ -94,9 +110,21 @@ describe('the real Facebook port when the go-public POST answers 500', () => {
 
   it('the read-back fails too, or leaves the published field out', async () => {
     after = { status: 500, body: ERROR_500 }
-    expect(await settle()).toEqual({ state: 'unreadable' })
+    expect((await settle()).state).toBe('unreadable')
     posts = []
     after = { status: 200, body: { from: { id: PAGE } } }
-    expect(await readStateAfterError({ meta: createPromoteMeta() }, target, VIDEO)).toEqual({ state: 'unreadable' })
+    expect((await readStateAfterError({ meta: createPromoteMeta() }, target, VIDEO)).state).toBe('unreadable')
+  })
+
+  it('Facebook takes the call but never shows it public: told apart from a refusal', async () => {
+    answer = { status: 200, body: { success: true } }
+    after = { status: 200, body: { published: false, from: { id: PAGE } } }
+    await expect(createPromoteMeta().promote(target, VIDEO)).rejects.toMatchObject({ kind: 'accepted_not_public' })
+    expect(posts).toHaveLength(1)
+  })
+
+  it('a plain refusal keeps its own error', async () => {
+    after = { status: 200, body: { published: false, from: { id: PAGE } } }
+    await expect(createPromoteMeta().promote(target, VIDEO)).rejects.not.toMatchObject({ kind: 'accepted_not_public' })
   })
 })

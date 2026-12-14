@@ -187,12 +187,12 @@ function systemGrantCheck(
 
 async function platformWasCalled(deps: PromoteDeps, row: TrafficRow): Promise<boolean> {
   const fresh = await deps.store.loadTrafficRow(row.id, row.client_id).catch(() => null)
-  // Cannot tell = assume it was called (report "unknown", the safe side). promote_called_at is cleared only when a
-  // read-back after the error showed the reel still a draft (publish-steps.ts); a public video whose bookkeeping
-  // failed is left as meta_published_db_pending.
+  // Cannot tell = assume it was called (report "unknown", the safe side). An error Facebook answered with is read back
+  // first (publish-steps.ts): still a draft clears both marks, not settled leaves outcome_unknown. A public video whose
+  // bookkeeping failed is left as meta_published_db_pending.
   if (fresh === null) return true
   const auth = readAuth(fresh.payload)
-  return typeof auth.promote_called_at === 'string' || typeof auth.published_at === 'string'
+  return auth.outcome_unknown === true || typeof auth.promote_called_at === 'string' || typeof auth.published_at === 'string'
     || auth.status === 'meta_published_db_pending' || fresh.payload['video_state'] === 'PUBLISHED'
 }
 

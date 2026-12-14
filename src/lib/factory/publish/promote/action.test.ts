@@ -341,9 +341,11 @@ describe('转公开主链路', () => {
     expect(r.ok && r.kind).toBe('promoted')
     expect(w.order.published_ref['video_state']).toBe('PUBLISHED')
     expect(w.row?.payload['video_state']).toBe('PUBLISHED')
-    // the moment Facebook was called, marked as an estimate: never a later "now"
+    // the moment Facebook was called, never a later "now"; not "estimated", which the daily self-test reads as
+    // "a person published this by hand"
     expect(w.order.published_ref['published_at']).toBe(new Date(T0).toISOString())
-    expect(w.order.published_ref['published_at_estimated']).toBe(true)
+    expect(w.order.published_ref['published_at_estimated']).not.toBe(true)
+    expect(auth().late_backfill).not.toBe(true)
     expect(w.log.filter((x) => x === 'comment')).toHaveLength(1)
     expect(auth().status).toBe('consumed')
     expect(String(auth().recovered_from_error)).toContain('FB 500')
@@ -356,30 +358,35 @@ describe('转公开主链路', () => {
     w.promoteError = new Error('FB 500')
     const r = await confirm(await tokenOf())
     expect(!r.ok && r.status).toBe(502)
-    expect(err(r)).toContain('已回读确认仍是草稿')
+    expect(err(r)).toContain('报错后回读仍是草稿')
+    expect(auth().outcome_unknown).toBeUndefined()
     expect(w.log).not.toContain('comment')
     expect(auth().recovered_from_error).toBeUndefined()
   })
 
-  it('Meta 报错、回读也失败:说不确定,留住调用时间;之后读到已公开只同步,时间用那次调用的', async () => {
+  it('Meta 报错、回读也失败:说不确定并写明为什么;之后读到已公开只同步,时间用 Facebook 给的,不用那次失败的调用', async () => {
     const token = await tokenOf()
     w.promoteError = new Error('FB 500')
-    w.onPromoteError = () => { w.readError = new Error('graph down') }
+    w.onPromoteError = () => { w.readError = new Error('graph down access_token=EAABSECRETSECRETSECRET123') }
     const r = await confirm(token)
     expect(!r.ok && r.status).toBe(502)
     expect(err(r)).toContain('不确定有没有公开')
     expect(err(r)).not.toContain('草稿')
-    expect(String(auth().fail_reason)).toContain('结果不明')
-    expect(auth().promote_called_at).toBe(new Date(T0).toISOString())
+    expect(String(auth().fail_reason)).toContain('结果不明(没读到状态: graph down')
+    expect(JSON.stringify([r, w.row?.payload])).not.toContain('EAABSECRET')
+    expect(auth().outcome_unknown).toBe(true)
     expect(w.order.published_ref['video_state']).toBe('DRAFT')
     expect(w.log).not.toContain('comment')
 
+    // two days later a person publishes it on Facebook, then syncs
     w.readError = null
     w.meta.published = true
-    w.now += 3_600_000
+    w.meta.updatedTime = '2026-10-22T03:00:00.000Z'
+    w.now = Date.parse('2026-10-22T04:00:00.000Z')
     const second = await confirm(await tokenOf())
     expect(second.ok && second.kind).toBe('synced')
-    expect(w.order.published_ref['published_at']).toBe(new Date(T0).toISOString())
+    expect(w.order.published_ref['published_at']).toBe('2026-10-22T03:00:00.000Z')
+    expect(auth().outcome_unknown).toBeUndefined()
     expect(w.log.filter((x) => x === 'meta.promote')).toHaveLength(1)
   })
 
@@ -389,7 +396,24 @@ describe('转公开主链路', () => {
     w.onPromoteError = () => { w.meta = { ...w.meta, published: false, publishedUnconfirmed: true } }
     const r = await confirm(token)
     expect(err(r)).toContain('不确定有没有公开')
-    expect(auth().promote_called_at).toBe(new Date(T0).toISOString())
+    expect(auth().outcome_unknown).toBe(true)
+  })
+
+  it('Facebook 收下了但一直读不到公开 → 不确定(随时可能变公开),不当成草稿', async () => {
+    w.promoteError = new PromoteMetaError('accepted_not_public', 'read back not public')
+    const r = await confirm(await tokenOf())
+    expect(err(r)).toContain('不确定有没有公开')
+    expect(String(auth().fail_reason)).toContain('Facebook 收下了但还读不到公开')
+    expect(auth().outcome_unknown).toBe(true)
+  })
+
+  it('上次结果不明、这次确认仍是草稿 → 「不明」的记号清掉', async () => {
+    w.promoteError = new PromoteMetaError('accepted_not_public', 'read back not public')
+    await confirm(await tokenOf())
+    w.promoteError = new Error('FB 500')
+    await confirm(await tokenOf())
+    expect(auth().status).toBe('failed')
+    expect(auth().outcome_unknown).toBeUndefined()
   })
 
   it('调用时间没写进回执 → 不调 Facebook(否则报错后没有时间可留)', async () => {

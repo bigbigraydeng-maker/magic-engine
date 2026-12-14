@@ -234,6 +234,17 @@ describe('the YouTube side can never change Facebook', () => {
     }
   })
 
+  it('Facebook answers a person\'s click with an error but the film did go public: YouTube follows that click once', async () => {
+    const yt = recorder()
+    const deps = makeDeps(w, yt)
+    const token = await previewToken(deps)
+    w.promoteError = new Error('FB 500')
+    w.publicDespiteError = true
+    const r = await confirm(deps, token)
+    expect(r.ok && r.kind).toBe('promoted')
+    expect(yt.calls.person).toHaveLength(1)
+  })
+
   it('an alert that itself throws still cannot break Facebook', async () => {
     const yt = recorder('throws')
     const deps = { ...makeDeps(w, yt), alert: () => { throw new Error('logger down') } }

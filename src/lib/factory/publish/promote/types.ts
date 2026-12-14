@@ -51,6 +51,8 @@ export interface PromoteAuthorization {
   fail_reason?: string
   /** Facebook answered the go-public call with this error, but a read-back showed the reel public. */
   recovered_from_error?: string
+  /** The last attempt got an error and nobody could tell whether the reel went public. Cleared by the next outcome. */
+  outcome_unknown?: true
   needs_attention?: boolean
   /** 「Reel 已公开」两笔回执(工作日志 + 执行事项)的去重标记:已为该工单写过。 */
   books_work_order_id?: string
@@ -92,7 +94,8 @@ export interface MetaReelView {
 }
 
 export class PromoteMetaError extends Error {
-  constructor(public readonly kind: 'video_missing' | 'other', message: string) {
+  /** accepted_not_public: Facebook took the go-public call, yet no read shows the reel public. */
+  constructor(public readonly kind: 'video_missing' | 'accepted_not_public' | 'other', message: string) {
     super(message)
     this.name = 'PromoteMetaError'
   }

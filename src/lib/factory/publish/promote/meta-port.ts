@@ -2,7 +2,7 @@
 // 不含任何令牌输出:错误文本只带状态码与 Meta 的 message,不带请求网址。
 
 import type { PublishTarget, PublishedRef } from '../../types'
-import { GRAPH, facebookReelAdapter, promoteReelToPublished, resolveToken } from '../facebook-reel-adapter'
+import { GRAPH, ReelAcceptedNotPublicError, facebookReelAdapter, promoteReelToPublished, resolveToken } from '../facebook-reel-adapter'
 import { asRecord } from './guards'
 import { PromoteMetaError, type MetaReelView, type PromoteMeta } from './types'
 
@@ -38,7 +38,14 @@ async function readReel(target: PublishTarget, videoId: string): Promise<MetaRee
 export function createPromoteMeta(): PromoteMeta {
   return {
     readReel,
-    promote: (target: PublishTarget, videoId: string): Promise<PublishedRef> => promoteReelToPublished({ target, videoId }),
+    async promote(target: PublishTarget, videoId: string): Promise<PublishedRef> {
+      try {
+        return await promoteReelToPublished({ target, videoId })
+      } catch (e) {
+        if (e instanceof ReelAcceptedNotPublicError) throw new PromoteMetaError('accepted_not_public', e.message)
+        throw e
+      }
+    },
     async ensureFirstComment(args) {
       if (!facebookReelAdapter.ensureFirstComment) throw new PromoteMetaError('other', '首评能力不可用')
       return facebookReelAdapter.ensureFirstComment(args)
