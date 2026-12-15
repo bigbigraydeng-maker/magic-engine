@@ -29,8 +29,28 @@ class T(unittest.TestCase):
         t = rows['chinaexpress-tiktok']; self.assertEqual(t['actual_today'], 0); self.assertEqual(t['gap_today'], 1); self.assertEqual(t['stock_days'], 1.0)
     def test_validate_rejects(self):
         reg = c.load_registry(); reg['accounts'][2]['target_per_day'] = 1
-        self.assertTrue(any('draft_only' in e for e in c.validate(reg)))
+        self.assertTrue(any('draft_only' in e or 'not_found' in e for e in c.validate(reg)))
+        reg = c.load_registry(); reg['accounts'][3]['standard_source'] = ''
+        self.assertTrue(any('standard needs' in e for e in c.validate(reg)))
+        reg = c.load_registry(); reg['accounts'][1]['target_per_day'] = 2
+        self.assertTrue(any('not_found' in e for e in c.validate(reg)))
         reg = c.load_registry(); reg['accounts'][0]['authorization'] = ''
         self.assertTrue(any('authorization' in e for e in c.validate(reg)))
+
+
+
+class W(unittest.TestCase):
+    def test_weekly_gap_and_over(self):
+        facts = {'accounts': {'dari-youtube': {'daily': {'2026-12-12': 1, '2026-12-13': 2}, 'since': '2026-12-09'}}}
+        r = {x['id']: x for x in c.check(c.load_registry(), facts, datetime.date(2026, 12, 15), None)}['dari-youtube']
+        self.assertEqual((r['actual_7d'], r['gap_7d']), (3, 0))
+        facts = {'accounts': {'cts-facebook': {'daily': {'2026-12-%02d' % d: 4 for d in range(9, 16)}, 'since': '2026-12-09'}}}
+        r = {x['id']: x for x in c.check(c.load_registry(), facts, datetime.date(2026, 12, 15), None)}['cts-facebook']
+        self.assertTrue(r['over_std'])
+    def test_short_window_is_unknown(self):
+        facts = {'accounts': {'cts-facebook': {'daily': {'2026-12-15': 4}, 'since': '2026-12-13'}}}
+        r = {x['id']: x for x in c.check(c.load_registry(), facts, datetime.date(2026, 12, 15), None)}['cts-facebook']
+        self.assertIsNone(r.get('actual_7d'))
+
 
 if __name__ == '__main__': unittest.main()

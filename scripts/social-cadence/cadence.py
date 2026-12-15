@@ -45,6 +45,10 @@ def validate(reg):
         if a.get('mode') in ('server_auto', 'scheduled_task', 'grok_order') and not a.get('authorization'):
             errs.append(f'{i}: publishing mode without authorization basis')
         if a.get('mode') == 'draft_only' and t not in (None, 0): errs.append(f'{i}: draft_only account cannot have a publish target')
+        if a.get('standard_status') not in ('decided', 'draft_wait_PM', 'not_found', 'paused'): errs.append(f'{i}: bad standard_status')
+        has = a.get('target_per_day') not in (None, 0) or a.get('target_per_week') is not None
+        if a.get('standard_status') in ('decided', 'draft_wait_PM') and not (has and a.get('standard_source')): errs.append(f'{i}: standard needs a number and a source')
+        if a.get('standard_status') == 'not_found' and has: errs.append(f'{i}: not_found cannot carry a number')
         if a.get('mode') == 'paused' and not a.get('paused_until'): errs.append(f'{i}: paused needs paused_until')
         if not a.get('owner_task'): errs.append(f'{i}: owner_task missing')
     for t in reg.get('tasks', []):
@@ -92,6 +96,7 @@ def check(reg, facts, today, ce_text=None):
     ce = parse_ce_queue(ce_text) if ce_text else None
     for a in reg['accounts']:
         r = {'id': a['id'], 'client': a['client'], 'platform': a['platform'], 'mode': a['mode'], 'target': a.get('target_per_day'),
+             'target_week': a.get('target_per_week'), 'std': a.get('standard_status'), 'std_note': a.get('standard_note', ''),
              'actual_today': None, 'avg14': None, 'stock_days': None, 'note': '', 'authorization': a['authorization']}
         daily, note, known, since = None, '', False, None
         if a['actual_reader'] == 'file:ce_queue':
@@ -114,10 +119,15 @@ def check(reg, facts, today, ce_text=None):
             r['actual_today'] = w.get(today.isoformat(), 0)
             r['avg14'] = round(sum(w.values()) / len(w), 2)
             r['avg_days'] = len(w)
+            w7 = [v for d, v in w.items() if d >= (today - datetime.timedelta(6)).isoformat()]
+            r['actual_7d'] = sum(w7) if len(w7) == 7 else None
             r['days_with_posts_14'] = sum(1 for v in w.values() if v)
         r['note'] = note
         if r['target'] is not None and r['actual_today'] is not None:
             r['gap_today'] = max(r['target'] - r['actual_today'], 0)
+        if r['target_week'] is not None and r.get('actual_7d') is not None:
+            r['gap_7d'] = max(r['target_week'] - r['actual_7d'], 0)
+            r['over_std'] = r['actual_7d'] > 2 * r['target_week']
         rows.append(r)
     return rows
 
@@ -126,28 +136,45 @@ def fmt(v, unit=''):
     return '未知' if v is None else f'{v}{unit}'
 
 
+def std_text(r):
+    if r['mode'] == 'paused' or r['std'] == 'paused': return '暂停'
+    if r['std'] == 'not_found': return '没查到标准'
+    unit = f"每天 {r['target']} 条" if r['target'] else f"每周 {r['target_week']} 条"
+    return unit + ('（草案，等 PM 回「定」）' if r['std'] == 'draft_wait_PM' else '')
+
+
+def gap_text(r):
+    if r['std'] in ('not_found', 'paused'): return '缺口不算'
+    if r['target'] is not None: return f"今天缺 {fmt(r.get('gap_today'))}"
+    s = f"近7天 {fmt(r.get('actual_7d'))}/{r['target_week']}，缺 {fmt(r.get('gap_7d'))}"
+    return s + ('，实际远高于标准（原因未核）' if r.get('over_std') else '')
+
+
 def render_check(rows, today):
     lines = [f'发布节奏核对 {today}（未知=没读到，不是 0）']
     for r in rows:
-        tgt = '目标未定' if r['target'] is None and r['mode'] != 'paused' else ('暂停' if r['mode'] == 'paused' else f"目标 {r['target']}")
-        lines.append(f"- {r['client']} {r['platform']}：{tgt}｜今天已发 {fmt(r['actual_today'])}｜日均 {fmt(r['avg14'])}（{r.get('avg_days','?')}天）｜缺 {fmt(r.get('gap_today'))}｜存货 {fmt(r['stock_days'], '天')}｜{r['note']}")
+        lines.append(f"- {r['client']} {r['platform']}：{std_text(r)}｜今天已发 {fmt(r['actual_today'])}｜日均 {fmt(r['avg14'])}（{r.get('avg_days','?')}天）｜{gap_text(r)}｜存货 {fmt(r['stock_days'], '天')}｜{r['note']}")
     return '\n'.join(lines)
 
 
 def board_item(rows, today, facts_path):
     low = [r for r in rows if r['stock_days'] is not None and r['stock_days'] < 3 and r['mode'] in ('scheduled_task', 'grok_order', 'server_auto')]
-    undecided = [r for r in rows if r['target'] is None and r['mode'] not in ('paused', 'draft_only')]
+    notfound = [r for r in rows if r['std'] == 'not_found']
+    draft = [r for r in rows if r['std'] == 'draft_wait_PM']
+    short = [r for r in rows if r.get('gap_today') or r.get('gap_7d')]
+    over = [r for r in rows if r.get('over_std')]
     unknown = [r for r in rows if r['actual_today'] is None and r['mode'] != 'paused']
-    body = '；'.join(f"{r['client']} {r['platform']} 今日{fmt(r['actual_today'])}/日均{fmt(r['avg14'])}/存货{fmt(r['stock_days'], '天')}" for r in rows if r['mode'] != 'paused')
+    body = '；'.join(f"{r['client']} {r['platform']}（{std_text(r)}）今日{fmt(r['actual_today'])}/{gap_text(r)}/存货{fmt(r['stock_days'], '天')}" for r in rows if r['mode'] != 'paused')
     how = f'{today} 核对：{body}。'
     if low: how += ' 存货不足 3 天：' + '、'.join(f"{r['client']} {r['platform']}" for r in low) + '（要补片）。'
     if unknown: how += ' 没读到：' + '、'.join(f"{r['client']} {r['platform']}" for r in unknown) + '。'
+    if over: how += ' 实际远高于文档标准：' + '、'.join(f"{r['client']} {r['platform']}" for r in over) + '（' + over[0]['std_note'] + '）。'
     how += ' 大瑞小红书 12-21 前暂停。'
     return {'id': 'cadence-gap', 'pri': 'P1', 'client': '各客户', 'area': '社媒', 'who': 'AI 窗口',
-            'what': f'发布节奏：{len(undecided)} 个账号每天发几条还没定目标；存货不足 3 天的 {len(low)} 个',
-            'how': how, 'href': '', 'due': '', 'reply': '回每个账号每天几条，如「CTS 2、CE 2、大瑞 YouTube 1」',
-            'score': '频率高·IMPACT高·收入中', 'wait': '等你定每天条数', 'src': 'scripts/social-cadence cadence.py',
-            'card': '', 'unsure': ('；'.join(f"{r['client']} {r['platform']}没读到" for r in unknown)) if unknown else ''}
+            'what': f'发布节奏：今天有缺口 {len(short)} 个；没查到标准 {len(notfound)} 个；草案待 PM 回「定」{len(draft)} 个；存货不足 3 天 {len(low)} 个',
+            'how': how, 'href': '', 'due': '', 'reply': '只有大瑞各平台每周几条的草案要回「定」（playbook 2026-12-12）；其余按已有标准，不用回',
+            'score': '频率高·IMPACT高·收入中', 'wait': '草案等 PM 回「定」', 'src': 'scripts/social-cadence cadence.py',
+            'card': '', 'unsure': ('；'.join(f"{r['client']} {r['platform']}没读到" for r in unknown + notfound)) if (unknown or notfound) else ''}
 
 
 def write_board(items, path=BOARD):

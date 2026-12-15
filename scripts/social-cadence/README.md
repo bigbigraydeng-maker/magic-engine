@@ -5,6 +5,17 @@
 ## 一份登记表 = 唯一真相
 `registry.json`：账号 × 平台 × 每天目标条数（`null`=PM 还没定，脚本不会替 PM 填）× 授权依据 × 负责任务 × 读数来源。改节奏/加账号只改这里。
 
+## 每个账号的现行标准（出处在 registry.json 的 standard_source）
+| 账号 | 标准 | 状态 |
+|---|---|---|
+| CTS 脸书 | Reel 每周 3 + 图文每周 3（Story 每天 3 条另由 story 核查任务管）；出处 docs/clients/cts/2026-11-05-cts-facebook-execution-plan-nov-dec.md，比 10-14 日历（Post 每天 2）新 | 已定；实际每天 4 条（08:00/12:30/16:00/19:30）对不上，原因未核 |
+| CTS Instagram / YouTube | 没查到发布标准（文档只写出复用文件、不发布） | 没查到 |
+| ChinaExpress 脸书 | 每天 6 条（1 图文+2 Reel+3 快拍），PM 2026-12-06 | 已定 |
+| ChinaExpress TikTok / YouTube | 各每天 1 条（每日任务+队列规矩） | 已定 |
+| 大瑞 YouTube | 每周 3 条（dari-platform-cut 草案 2026-12-12） | 草案，等 PM 回「定」 |
+| 大瑞 TikTok | 没查到（playbook 无 TikTok 频率行） | 没查到 |
+| 大瑞小红书 | 暂停到 2026-12-21 | 暂停 |
+
 ## 脚本 `cadence.py`
 | 命令 | 做什么 |
 |---|---|
