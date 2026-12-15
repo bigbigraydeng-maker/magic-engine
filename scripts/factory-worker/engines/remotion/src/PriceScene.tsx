@@ -5,37 +5,44 @@ import { fontFamily } from './theme'
 import { dateLineFontSizeFor, footnoteFontSizeFor, priceFontSizeFor } from './priceSize'
 import { useStage } from './stage'
 
-const SIDE_CORNER_WIDTH = 340
+const SIDE_CORNER_WIDTH = 320
 const SIDE_CORNER_LEFT = 72
-const SIDE_CORNER_RIGHT_LEFT = 960 - SIDE_CORNER_WIDTH
+const SIDE_CORNER_RIGHT_LEFT = 960 - SIDE_CORNER_WIDTH - 24
 
-export const PriceScene: React.FC<{ backdrop: string; brandColor: string; fromLabel: string; currencyPrefix: string; amount: number; qualifier: string; dateLine?: string; footnote: string; footnoteSize?: number; top: number; scrim?: number; layout?: 'center' | 'corner'; qualifierSize?: number; footnoteBackdrop?: boolean; left?: number; fastReveal?: boolean; zoomTo?: number; showContent?: boolean; cornerSide?: 'left' | 'right'; cornerVariant?: 'lower' | 'side' }> = ({ backdrop, brandColor, fromLabel, currencyPrefix, amount, qualifier, dateLine, footnote, footnoteSize, top, scrim, layout, qualifierSize, footnoteBackdrop, left, fastReveal, zoomTo, showContent = true, cornerSide = 'right', cornerVariant = 'lower' }) => {
+export const PriceScene: React.FC<{ backdrop: string; brandColor: string; fromLabel: string; currencyPrefix: string; amount: number; qualifier: string; dateLine?: string; footnote: string; footnoteSize?: number; top: number; scrim?: number; layout?: 'center' | 'corner'; qualifierSize?: number; footnoteBackdrop?: boolean; left?: number; fastReveal?: boolean; zoomTo?: number; showContent?: boolean; cornerSide?: 'left' | 'right'; cornerVariant?: 'lower' | 'side'; priceBand?: 'default' | 'sideSky' }> = ({ backdrop, brandColor, fromLabel, currencyPrefix, amount, qualifier, dateLine, footnote, footnoteSize, top, scrim, layout, qualifierSize, footnoteBackdrop, left, fastReveal, zoomTo, showContent = true, cornerSide = 'right', cornerVariant = 'lower', priceBand = 'default' }) => {
   const frame = useCurrentFrame()
   const { fps } = useVideoConfig()
   const stage = useStage()
   const priceFontSize = priceFontSizeFor(currencyPrefix, amount, fastReveal === true)
   const pop = spring({ frame: frame - (fastReveal ? 2 : 4), fps, config: { damping: 11, stiffness: 160, mass: 0.7 } })
   const corner = layout === 'corner'
-  const sideCorner = corner && cornerVariant === 'side'
-  const designLeft = corner
-    ? sideCorner
+  const sideRail = priceBand === 'sideSky' || (corner && cornerVariant === 'side')
+  const narrow = corner || sideRail
+  const designLeft = sideRail
+    ? cornerSide === 'left'
+      ? SIDE_CORNER_LEFT
+      : SIDE_CORNER_RIGHT_LEFT
+    : corner
       ? cornerSide === 'left'
-        ? SIDE_CORNER_LEFT
-        : SIDE_CORNER_RIGHT_LEFT
-      : cornerSide === 'left'
         ? 90
         : 270
-    : (left ?? 0)
-  const designWidth = corner ? (sideCorner ? SIDE_CORNER_WIDTH : 690) : left === undefined ? 960 : 1080 - 2 * left
-  const cornerTop = sideCorner ? top + 40 : top + 120
-  const placed = stage.place({ left: designLeft, top: corner ? cornerTop : top, width: designWidth, fontSize: priceFontSize, lines: 5, lineHeight: 1.1, blockPx: 80 })
+      : (left ?? 0)
+  const designWidth = sideRail ? SIDE_CORNER_WIDTH : corner ? 690 : left === undefined ? 960 : 1080 - 2 * left
+  const blockTop = sideRail ? top + 40 : corner ? top + 120 : top
+  const placed = stage.place({ left: designLeft, top: blockTop, width: designWidth, fontSize: priceFontSize, lines: 5, lineHeight: 1.1, blockPx: 80 })
   const sz = (n: number) => stage.fit(n, placed, priceFontSize)
+  const qualPx = sideRail ? Math.min(qualifierSize ?? 40, 34) : (qualifierSize ?? 40)
+  const pricePx = narrow ? Math.floor(priceFontSize * (sideRail && !corner ? 0.52 : 0.62)) : priceFontSize
   const containerStyle: React.CSSProperties = {
     position: 'absolute',
     left: placed.left,
     width: placed.width,
+    maxWidth: placed.width,
     top: placed.top,
-    textAlign: corner ? (cornerSide === 'left' ? 'left' : 'right') : 'center',
+    display: sideRail ? 'flex' : undefined,
+    flexDirection: sideRail ? 'column' : undefined,
+    alignItems: sideRail ? (cornerSide === 'left' ? 'flex-start' : 'flex-end') : undefined,
+    textAlign: sideRail ? (cornerSide === 'left' ? 'left' : 'right') : corner ? (cornerSide === 'left' ? 'left' : 'right') : 'center',
     fontFamily,
     color: '#fff',
     textShadow: '0 4px 24px rgba(0,0,0,0.55)',
@@ -51,10 +58,10 @@ export const PriceScene: React.FC<{ backdrop: string; brandColor: string; fromLa
       <AbsoluteFill style={{ background: 'rgba(5,10,18,0.22)' }} />
       {showContent ? (
       <div style={containerStyle}>
-        <Reveal delay={0}><div style={{ fontSize: sz(corner ? (fastReveal ? 40 : 34) : 46), fontWeight: 800, letterSpacing: corner ? 6 : 10 }}>{fromLabel}</div></Reveal>
-        <div style={{ background: brandColor, padding: '8px 34px', borderRadius: 14, display: 'inline-block', margin: '6px 0', fontSize: sz(corner ? Math.floor(priceFontSize * 0.62) : priceFontSize), fontWeight: 900, lineHeight: 1.05, opacity: Math.min(1, pop * 2), transform: `scale(${0.7 + 0.3 * pop})` }}>{currencyPrefix}{amount.toLocaleString('en-US')}</div>
-        <Reveal delay={fastReveal ? 4 : 14}><div style={{ display: 'inline-block', background: '#fff', color: brandColor, padding: '10px 28px', borderRadius: 8, fontSize: sz(qualifierSize ?? 40), fontWeight: 800, letterSpacing: 2, textWrap: 'balance' }}>{qualifier}</div></Reveal>
-        {typeof dateLine === 'string' ? <Reveal delay={fastReveal ? 7 : 22} style={{ marginTop: 34 }}><div style={{ fontSize: sz(dateLineFontSizeFor(dateLine, corner ? 44 : 62, designWidth - 40)), fontWeight: 900, whiteSpace: 'nowrap' }}>{dateLine}</div></Reveal> : null}
+        <Reveal delay={0}><div style={{ fontSize: sz(narrow ? (fastReveal ? 40 : 34) : 46), fontWeight: 800, letterSpacing: narrow ? 6 : 10 }}>{fromLabel}</div></Reveal>
+        <div style={{ background: brandColor, padding: sideRail ? '8px 18px' : '8px 34px', borderRadius: 14, display: 'inline-block', margin: '6px 0', maxWidth: '100%', fontSize: sz(pricePx), fontWeight: 900, lineHeight: 1.05, opacity: Math.min(1, pop * 2), transform: `scale(${0.7 + 0.3 * pop})`, boxSizing: 'border-box' }}>{currencyPrefix}{amount.toLocaleString('en-US')}</div>
+        <Reveal delay={fastReveal ? 4 : 14}><div style={{ display: 'inline-block', background: '#fff', color: brandColor, padding: sideRail ? '8px 14px' : '10px 28px', borderRadius: 8, fontSize: sz(qualPx), fontWeight: 800, letterSpacing: sideRail ? 1 : 2, textWrap: 'balance', maxWidth: '100%', boxSizing: 'border-box' }}>{qualifier}</div></Reveal>
+        {typeof dateLine === 'string' ? <Reveal delay={fastReveal ? 7 : 22} style={{ marginTop: 34 }}><div style={{ fontSize: sz(dateLineFontSizeFor(dateLine, narrow ? 44 : 62, designWidth - 40)), fontWeight: 900, whiteSpace: sideRail ? 'normal' : 'nowrap', textWrap: sideRail ? 'balance' : undefined }}>{dateLine}</div></Reveal> : null}
         {footnote ? <Reveal delay={fastReveal ? 10 : 28}><div style={note.oneRow ? { ...footnoteStyle, whiteSpace: 'nowrap' } : footnoteStyle}>{footnote}</div></Reveal> : null}
       </div>
       ) : null}
