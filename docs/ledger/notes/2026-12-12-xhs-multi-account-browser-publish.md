@@ -34,3 +34,4 @@ PM 2026-12-12：「做小红书多账号」。小红书、视频号没有发帖�
 - 2026-12-12 23:3x 照 249 号查到的原因（选浏览器是整台电脑共用的）加了 Chrome 占用锁：脚本 ~/.claude/chrome-lock/chrome_lock.py，锁文件 ~/.claude/chrome-lock.json，超过 30 分钟自动作废。试过五种情况都对：没人占时能拿到、别人占着时拿不到、不能删别人的锁、自己用完能释放、过期的锁能被接手。skill xhs-multi-account 加了「第零步」（先拿锁，每一步动手前重新选浏览器再核号）。7 个用 Chrome 的定时任务开工都先看锁，被占就跳过这次并写进大屏：chinaexpress-tiktok-youtube-daily、cts-youtube-documentary-link、academy-badge-progress-daily、xhs-login-check、cts-story-result-checker、dari-channels-daily-data，以及 github-issue-pickup 的大瑞发布那段。
 - 2026-12-12 补规矩：大视频上传要独占 Chrome 锁，每块不超过 4MB，每块之前等 3 秒，能用 file_upload 或官方接口就不走插件分块；起因是当晚 4 次全体断线都发生在往快手每秒传一块 7MB 之后。已写进 skill xhs-multi-account 第零步、锁脚本说明和出片发布那份记忆。
 - 12-15 09:30 置顶任务：没置顶。账号核对通过（NZ GIFT 新西兰），笔记管理页读到「坐火车来我们店」仍是定时发布，北京时间 12:00（新西兰 17:00，12-14 改过时间，置顶任务没跟着改）。一条都没动；已在大屏记 nzgs-pin-train，17:00 后再置顶。
+- 12-15 17:52（新西兰）置顶任务补做成功：账号核对通过（NZ GIFT 新西兰），「坐火车来我们店」已发出（后台显示北京时间 12-15 12:00），点置顶并确认；刷新笔记管理页读回带「置顶」、排第一。原有置顶《奥克兰伴手礼清单》还在（现在两条置顶）。别的笔记没动。
