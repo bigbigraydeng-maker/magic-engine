@@ -73,6 +73,18 @@ describe('narrated shot length fallback', () => {
     assert.ok(MONTAGE_MIN_SUPPLEMENT_FRAMES >= 15)
   })
 
+  test('allows same-kind supplement longer than hold cap when it fills the shot', () => {
+    const raw = narratedBase()
+    raw.clips[0].lenFrames = 100
+    raw.clips[1].lenFrames = 400
+    const props = parseMontageReelProps(raw)
+    const segs = buildMontageSegments(props)
+    const sup = segs.find((s) => s.clip === 1)
+    assert.ok(sup)
+    assert.ok(sup.dur > MONTAGE_MAX_HOLD_FRAMES)
+    assert.ok(sup.dur >= MONTAGE_MIN_SUPPLEMENT_FRAMES)
+  })
+
   test('extends a slightly short clip with supplement from the same kind', () => {
     const raw = narratedBase()
     raw.clips[0].lenFrames = 200

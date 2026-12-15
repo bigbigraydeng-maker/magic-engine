@@ -809,13 +809,15 @@ function buildNarratedShotSegments(
     const supLen = props.clips[supplement].lenFrames;
     let dur1 = Math.max(1, Math.min(dur - 1, avail1));
     let dur2 = dur - dur1;
-    if (dur2 > MONTAGE_MAX_HOLD_FRAMES) {
-      dur1 = Math.max(1, Math.min(dur - MONTAGE_MAX_HOLD_FRAMES, avail1));
-      dur2 = dur - dur1;
+    if (dur2 < MONTAGE_MIN_SUPPLEMENT_FRAMES) {
+      const maxDur1 = Math.min(avail1, dur - MONTAGE_MIN_SUPPLEMENT_FRAMES);
+      if (maxDur1 >= 1) {
+        dur1 = maxDur1;
+        dur2 = dur - dur1;
+      }
     }
     if (
       dur2 >= MONTAGE_MIN_SUPPLEMENT_FRAMES &&
-      dur2 <= MONTAGE_MAX_HOLD_FRAMES &&
       dur1 + dur2 === dur &&
       dur2 + MONTAGE_SHOT_BUFFER_FRAMES <= supLen
     ) {

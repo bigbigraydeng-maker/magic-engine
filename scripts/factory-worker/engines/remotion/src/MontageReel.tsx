@@ -125,6 +125,7 @@ export const MontageReel: React.FC<Record<string, unknown>> = (rawProps) => {
   const plan = resolveFramePlan('montage', props)
   const endWindow = plan.endCard ? END_WINDOW_FRAMES_SHORT : undefined
   const windows = overlayWindows(timing.totalFrames, endWindow)
+  const captionHoldUntil = plan.hook ? windows.hookFrames : 0
   const fadeEnd = Math.max(0, timing.contentFrames - 8)
   const fade = narrated
     ? interpolate(frame, [fadeEnd, timing.contentFrames], [1, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })
@@ -147,8 +148,16 @@ export const MontageReel: React.FC<Record<string, unknown>> = (rawProps) => {
           i + 1 < props.words.length
             ? montageFrameOf(props.beats, props.words[i + 1].at)
             : montageFrameOf(props.beats, w.at + w.beats)
-        const dur = Math.max(1, nextFrom - from)
-        return (<Sequence key={i} from={from} durationInFrames={dur}>{narrated ? <Caption word={w} /> : <WordSlam word={w} brandColor={props.brandColor} />}</Sequence>)
+        if (narrated && captionHoldUntil > 0 && nextFrom <= captionHoldUntil) {
+          return null
+        }
+        const visFrom = narrated && captionHoldUntil > 0 ? Math.max(from, captionHoldUntil) : from
+        const dur = Math.max(1, nextFrom - visFrom)
+        return (
+          <Sequence key={i} from={visFrom} durationInFrames={dur}>
+            {narrated ? <Caption word={w} /> : <WordSlam word={w} brandColor={props.brandColor} />}
+          </Sequence>
+        )
       })}
       {narrated ? null : <Grain />}
       {!narrated && logoSeq}
