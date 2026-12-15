@@ -123,10 +123,10 @@
    "actual_reader": "sql:new_me:creator_stats_snapshots.auto",
    "stock_reader": "dir:dari_cut",
    "peers": [],
-   "target_per_week": 3,
+   "target_per_week": 5,
    "standard_status": "decided",
-   "standard_source": "~/.claude/skills/dari-platform-cut/platform-playbook.md section 4 table: YouTube Shorts 3/week; PM replied 定 on 2026-12-15 (scope: that playbook only); review on 2026-12-29",
-   "standard_note": "weekly figure is the playbook author assumption, not measured",
+   "standard_source": "PM replied 加 on 2026-12-16 to the stage suggestion: Dari YouTube 5-10 per week (raised from playbook 3/week decided 12-15); review on 2026-12-29",
+   "standard_note": "range 5-10 per week; gap is counted against the floor 5; only publish what is in stock, never pad with old clips",
    "standard_review_on": "2026-12-29"
   },
   {
