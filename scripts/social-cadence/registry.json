@@ -124,9 +124,10 @@
    "stock_reader": "dir:dari_cut",
    "peers": [],
    "target_per_week": 3,
-   "standard_status": "draft_wait_PM",
-   "standard_source": "~/.claude/skills/dari-platform-cut/platform-playbook.md section 4 table: YouTube Shorts 3/week; draft 2026-12-12, waiting for PM to reply 定",
-   "standard_note": "weekly figure is the playbook author assumption, not measured"
+   "standard_status": "decided",
+   "standard_source": "~/.claude/skills/dari-platform-cut/platform-playbook.md section 4 table: YouTube Shorts 3/week; PM replied 定 on 2026-12-15 (scope: that playbook only); review on 2026-12-29",
+   "standard_note": "weekly figure is the playbook author assumption, not measured",
+   "standard_review_on": "2026-12-29"
   },
   {
    "id": "dari-tiktok",

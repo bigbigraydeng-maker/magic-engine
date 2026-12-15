@@ -172,8 +172,8 @@ def board_item(rows, today, facts_path):
     how += ' 大瑞小红书 12-21 前暂停。'
     return {'id': 'cadence-gap', 'pri': 'P1', 'client': '各客户', 'area': '社媒', 'who': 'AI 窗口',
             'what': f'发布节奏：今天有缺口 {len(short)} 个；没查到标准 {len(notfound)} 个；草案待 PM 回「定」{len(draft)} 个；存货不足 3 天 {len(low)} 个',
-            'how': how, 'href': '', 'due': '', 'reply': '只有大瑞各平台每周几条的草案要回「定」（playbook 2026-12-12）；其余按已有标准，不用回',
-            'score': '频率高·IMPACT高·收入中', 'wait': '草案等 PM 回「定」', 'src': 'scripts/social-cadence cadence.py',
+            'how': how, 'href': '', 'due': '', 'reply': '有草案等你回「定」' if draft else '不用回（标准都按已有出处，没查到的不替你编）',
+            'score': '频率高·IMPACT高·收入中', 'wait': '草案等 PM 回「定」' if draft else '自动跑', 'src': 'scripts/social-cadence cadence.py',
             'card': '', 'unsure': ('；'.join(f"{r['client']} {r['platform']}没读到" for r in unknown + notfound)) if (unknown or notfound) else ''}
 
 

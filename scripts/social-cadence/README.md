@@ -12,7 +12,7 @@
 | CTS Instagram / YouTube | 没查到发布标准（文档只写出复用文件、不发布） | 没查到 |
 | ChinaExpress 脸书 | 每天 6 条（1 图文+2 Reel+3 快拍），PM 2026-12-06 | 已定 |
 | ChinaExpress TikTok / YouTube | 各每天 1 条（每日任务+队列规矩） | 已定 |
-| 大瑞 YouTube | 每周 3 条（dari-platform-cut 草案 2026-12-12） | 草案，等 PM 回「定」 |
+| 大瑞 YouTube | 每周 3 条（dari-platform-cut，PM 2026-12-15 回「定」，只限这份规范） | 已定，复盘日 2026-12-29 |
 | 大瑞 TikTok | 没查到（playbook 无 TikTok 频率行） | 没查到 |
 | 大瑞小红书 | 暂停到 2026-12-21 | 暂停 |
 
