@@ -2,7 +2,7 @@ import React from 'react'
 import { AbsoluteFill, spring, useCurrentFrame, useVideoConfig } from 'remotion'
 import { Footage, Reveal } from './components'
 import { fontFamily } from './theme'
-import { dateLineFontSizeFor, priceFontSizeFor } from './priceSize'
+import { dateLineFontSizeFor, footnoteFontSizeFor, priceFontSizeFor } from './priceSize'
 import { useStage } from './stage'
 
 export const PriceScene: React.FC<{ backdrop: string; brandColor: string; fromLabel: string; currencyPrefix: string; amount: number; qualifier: string; dateLine?: string; footnote: string; footnoteSize?: number; top: number; scrim?: number; layout?: 'center' | 'corner'; qualifierSize?: number; footnoteBackdrop?: boolean; left?: number; fastReveal?: boolean }> = ({ backdrop, brandColor, fromLabel, currencyPrefix, amount, qualifier, dateLine, footnote, footnoteSize, top, scrim, layout, qualifierSize, footnoteBackdrop, left, fastReveal }) => {
@@ -26,7 +26,8 @@ export const PriceScene: React.FC<{ backdrop: string; brandColor: string; fromLa
     color: '#fff',
     textShadow: '0 4px 24px rgba(0,0,0,0.55)',
   }
-  const noteSize = sz(footnoteSize ?? 30)
+  const note = footnoteFontSizeFor(footnote, footnoteSize ?? 30, designWidth - 40)
+  const noteSize = sz(note.fontSize)
   const footnoteStyle: React.CSSProperties = footnoteBackdrop
     ? { display: 'inline-block', background: 'rgba(0,0,0,0.55)', padding: '6px 20px', borderRadius: 8, opacity: 1, fontSize: noteSize, fontWeight: 600, letterSpacing: 1, textWrap: 'balance' }
     : { fontSize: noteSize, fontWeight: 600, opacity: 0.92, letterSpacing: 1 }
@@ -39,7 +40,7 @@ export const PriceScene: React.FC<{ backdrop: string; brandColor: string; fromLa
         <div style={{ background: brandColor, padding: '8px 34px', borderRadius: 14, display: 'inline-block', margin: '6px 0', fontSize: sz(corner ? Math.floor(priceFontSize * 0.62) : priceFontSize), fontWeight: 900, lineHeight: 1.05, opacity: Math.min(1, pop * 2), transform: `scale(${0.7 + 0.3 * pop})` }}>{currencyPrefix}{amount.toLocaleString('en-US')}</div>
         <Reveal delay={fastReveal ? 4 : 14}><div style={{ display: 'inline-block', background: '#fff', color: brandColor, padding: '10px 28px', borderRadius: 8, fontSize: sz(qualifierSize ?? 40), fontWeight: 800, letterSpacing: 2, textWrap: 'balance' }}>{qualifier}</div></Reveal>
         {typeof dateLine === 'string' ? <Reveal delay={fastReveal ? 7 : 22} style={{ marginTop: 34 }}><div style={{ fontSize: sz(dateLineFontSizeFor(dateLine, corner ? 44 : 62, designWidth - 40)), fontWeight: 900, whiteSpace: 'nowrap' }}>{dateLine}</div></Reveal> : null}
-        <Reveal delay={fastReveal ? 10 : 28}><div style={footnoteStyle}>{footnote}</div></Reveal>
+        <Reveal delay={fastReveal ? 10 : 28}><div style={note.oneRow ? { ...footnoteStyle, whiteSpace: 'nowrap' } : footnoteStyle}>{footnote}</div></Reveal>
       </div>
     </AbsoluteFill>
   )
