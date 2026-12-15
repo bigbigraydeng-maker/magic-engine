@@ -15,3 +15,12 @@ export function dateLineFontSizeFor(dateLine: string, base: number, width: numbe
   const widthAtOnePx = Array.from(dateLine).reduce((sum, ch) => sum + (ch === ' ' ? 0.3 : 0.7), 0)
   return Math.min(base, Math.floor(width / widthAtOnePx))
 }
+
+/**
+ * Narrated captions: a short line that only just overflows (a phone call to action) shrinks to one row;
+ * longer sentences keep the base size and wrap.
+ */
+export function captionFontSizeFor(text: string, base: number, width: number): number {
+  const oneRow = dateLineFontSizeFor(text, base, width - base)
+  return oneRow >= base * 0.8 ? oneRow : base
+}
