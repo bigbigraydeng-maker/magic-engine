@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { captionFontSizeFor, dateLineFontSizeFor, priceFontSizeFor } from '../src/priceSize.ts'
+import { captionFontSizeFor, dateLineFontSizeFor, footnoteFontSizeFor, priceFontSizeFor } from '../src/priceSize.ts'
 
 test('legacy (non-fit) sizing is unchanged: 9 chars or fewer keep the base size', () => {
   assert.equal(priceFontSizeFor('AB$', 3480, false), 170)
@@ -26,4 +26,12 @@ test('caption: a phone call to action fits one row, long sentences keep the base
   assert.ok(cta >= 48 && cta < 60, String(cta))
   assert.equal(captionFontSizeFor('Hi, my name is Dave.', 60, 960), 60)
   assert.equal(captionFontSizeFor('and all the fantastic sightseeing and snacks.', 60, 960), 60)
+})
+
+test('footnote: the flights line fits one row, a very long one keeps wrapping', () => {
+  const flights = footnoteFontSizeFor('RETURN INTERNATIONAL FLIGHTS FROM AUCKLAND', 36, 920)
+  assert.equal(flights.oneRow, true)
+  assert.ok(flights.fontSize >= 28 && flights.fontSize < 36, String(flights.fontSize))
+  assert.deepEqual(footnoteFontSizeFor('SUBJECT TO AVAILABILITY', 36, 920), { fontSize: 36, oneRow: true })
+  assert.deepEqual(footnoteFontSizeFor('X'.repeat(80), 36, 920), { fontSize: 36, oneRow: false })
 })

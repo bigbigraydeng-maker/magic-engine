@@ -24,3 +24,11 @@ export function captionFontSizeFor(text: string, base: number, width: number): n
   const oneRow = dateLineFontSizeFor(text, base, width - base)
   return oneRow >= base * 0.8 ? oneRow : base
 }
+
+/**
+ * Price-card footnote: one row, shrinking down to a readable floor; anything longer keeps the base size and wraps.
+ */
+export function footnoteFontSizeFor(text: string, base: number, width: number): { fontSize: number; oneRow: boolean } {
+  const fit = dateLineFontSizeFor(text, base, width - text.length)
+  return fit >= 28 ? { fontSize: fit, oneRow: true } : { fontSize: base, oneRow: false }
+}
