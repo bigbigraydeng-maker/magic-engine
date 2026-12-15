@@ -12,6 +12,7 @@ import {
   isSinglePersonTestimonial,
   pickTestimonialHookLine,
 } from '../src/montage-testimonial.ts'
+// enrichTestimonialMontage also available via montage.ts re-export
 
 import { computeMontageTiming } from '../src/montage.ts'
 import { endCardActive } from '../src/frame.ts'
@@ -81,11 +82,30 @@ describe('testimonial montage enrich', () => {
 })
 
 describe('narrated shot playback stretch', () => {
-  test('speeds up slightly when one clip is a few frames short', () => {
+  test('slows down toward 0.8x when one clip is slightly short', () => {
     const raw = narratedBase()
-    raw.clips[1].lenFrames = 30
+    raw.clips[0].lenFrames = 200
+    raw.clips[1].lenFrames = 35
     const props = parseMontageReelProps(raw)
     const segs = buildMontageSegments(props)
-    assert.ok(segs.some((s) => s.playbackRate !== undefined && s.playbackRate > 1))
+    assert.ok(segs.some((s) => s.playbackRate !== undefined && s.playbackRate < 1 && s.playbackRate >= 0.8))
+  })
+})
+
+describe('testimonial person startSec', () => {
+  test('keeps advancing source offset across split person chunks', () => {
+    const raw = narratedBase()
+    raw.totalBeats = 16
+    raw.words = [
+      { at: 0, beats: 8, text: "Hi, I'm Helen.", bg: 'black', rot: 0 },
+      { at: 8, beats: 8, text: 'I really enjoy my stay here.', bg: 'black', rot: 0 },
+    ]
+    raw.shots = [{ clip: 3, beats: 16, startSec: 2 }]
+    const props = parseMontageReelProps(raw)
+    const enriched = enrichTestimonialMontage(props)
+    const personShots = enriched.shots.filter((s) => s.clip === 3)
+    assert.ok(personShots.length >= 2)
+    assert.equal(personShots[0].startSec, 2)
+    assert.ok((personShots[1].startSec ?? 0) > 2)
   })
 })

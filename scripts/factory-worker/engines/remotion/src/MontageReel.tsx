@@ -3,7 +3,7 @@ import { captionFontSizeFor } from './priceSize'
 import { AbsoluteFill, Audio, interpolate, OffthreadVideo, Sequence, staticFile, useCurrentFrame, useVideoConfig } from 'remotion'
 import { Logo } from './components'
 import { FrameOverlay } from './FrameOverlay'
-import { overlayWindows, resolveFramePlan } from './frame'
+import { END_WINDOW_FRAMES_SHORT, overlayWindows, resolveFramePlan } from './frame'
 import { fontFamily } from './theme'
 import { aspectFromCanvas, portraitCoverBox, templateProps } from './aspect'
 import { useStage } from './stage'
@@ -74,21 +74,12 @@ const WordSlam: React.FC<{ word: MontageWord; brandColor: string }> = ({ word, b
   )
 }
 
-const Caption: React.FC<{ word: MontageWord; dur: number }> = ({ word, dur }) => {
-  // The opening caption is fully visible on frame 0 so the first frame is never text-less.
-  const frame = useCurrentFrame()
+const Caption: React.FC<{ word: MontageWord }> = ({ word }) => {
   const stage = useStage()
   const placed = stage.place({ left: 60, top: 1000, width: 960, fontSize: 60, lines: 3, lineHeight: 1.2 })
   const fs = stage.fit(captionFontSizeFor(word.text, 60, placed.width), placed, 60)
-  const opacity =
-    dur > 3 && frame >= dur - 3
-      ? interpolate(frame, [dur - 3, dur - 1], [1, 0], {
-          extrapolateLeft: 'clamp',
-          extrapolateRight: 'clamp',
-        })
-      : 1
   return (
-    <div style={{ position: 'absolute', left: placed.left, width: placed.width, top: placed.top, display: 'flex', justifyContent: 'center', opacity }}>
+    <div style={{ position: 'absolute', left: placed.left, width: placed.width, top: placed.top, display: 'flex', justifyContent: 'center' }}>
       <div style={{ fontFamily, fontWeight: 800, fontSize: fs, color: '#fff', background: 'rgba(0,0,0,0.55)', borderRadius: 18, padding: `${fs * 0.3}px ${fs * 0.5}px`, lineHeight: 1.2, textAlign: 'center', textShadow: '0 2px 8px rgba(0,0,0,0.6)', maxWidth: placed.width, textWrap: 'balance' }}>{word.text}</div>
     </div>
   )
@@ -132,7 +123,8 @@ export const MontageReel: React.FC<Record<string, unknown>> = (rawProps) => {
   const segments = buildMontageSegments(props)
   const frame = useCurrentFrame()
   const plan = resolveFramePlan('montage', props)
-  const windows = overlayWindows(timing.totalFrames)
+  const endWindow = plan.endCard ? END_WINDOW_FRAMES_SHORT : undefined
+  const windows = overlayWindows(timing.totalFrames, endWindow)
   const fadeEnd = Math.max(0, timing.contentFrames - 8)
   const fade = narrated
     ? interpolate(frame, [fadeEnd, timing.contentFrames], [1, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })
@@ -151,14 +143,18 @@ export const MontageReel: React.FC<Record<string, unknown>> = (rawProps) => {
       <AbsoluteFill style={{ background: 'radial-gradient(ellipse at 50% 45%, rgba(0,0,0,0) 45%, rgba(0,0,0,0.55) 100%)' }} />
       {props.words.map((w, i) => {
         const from = montageFrameOf(props.beats, w.at)
-        const dur = montageFrameOf(props.beats, w.at + w.beats) - from
-        return (<Sequence key={i} from={from} durationInFrames={dur}>{narrated ? <Caption word={w} dur={dur} /> : <WordSlam word={w} brandColor={props.brandColor} />}</Sequence>)
+        const nextFrom =
+          i + 1 < props.words.length
+            ? montageFrameOf(props.beats, props.words[i + 1].at)
+            : montageFrameOf(props.beats, w.at + w.beats)
+        const dur = Math.max(1, nextFrom - from)
+        return (<Sequence key={i} from={from} durationInFrames={dur}>{narrated ? <Caption word={w} /> : <WordSlam word={w} brandColor={props.brandColor} />}</Sequence>)
       })}
       {narrated ? null : <Grain />}
       {!narrated && logoSeq}
       <AbsoluteFill style={{ background: '#000', opacity: 1 - fade }} />
       {narrated && plan.endCard === null ? logoSeq : null}
-      <FrameOverlay totalFrames={timing.totalFrames} hook={plan.hook} endCard={plan.endCard} brandColor={props.brandColor} />
+      <FrameOverlay totalFrames={timing.totalFrames} hook={plan.hook} endCard={plan.endCard} brandColor={props.brandColor} endWindowFrames={endWindow} />
       {narrated && voiceover !== undefined ? (
         <>
           <Audio src={staticFile(props.musicFile)} volume={(f) => volAt(f) * (props.musicGain ?? 1) * duckAt(f, duckIntervals, voiceover.duckMusicTo)} />

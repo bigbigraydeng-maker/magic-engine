@@ -2,7 +2,7 @@ import React from 'react'
 import { Sequence } from 'remotion'
 import { BrandEndCard } from './BrandEndCard.tsx'
 import type { ResolvedEndCard, ResolvedHook } from './frame.ts'
-import { overlayWindows } from './frame.ts'
+import { END_WINDOW_FRAMES, overlayWindows } from './frame.ts'
 import { OpeningHook } from './OpeningHook.tsx'
 
 /** Opt-in opening and ending overlays. Renders nothing when both sides are off, so existing reels stay put. */
@@ -11,9 +11,10 @@ export const FrameOverlay: React.FC<{
   hook: ResolvedHook | null
   endCard: ResolvedEndCard | null
   brandColor: string
-}> = ({ totalFrames, hook, endCard, brandColor }) => {
+  endWindowFrames?: number
+}> = ({ totalFrames, hook, endCard, brandColor, endWindowFrames = END_WINDOW_FRAMES }) => {
   if (!hook && !endCard) return null
-  const windows = overlayWindows(totalFrames)
+  const windows = overlayWindows(totalFrames, endWindowFrames)
   return (
     <>
       {hook && windows.hookFrames > 0 ? (

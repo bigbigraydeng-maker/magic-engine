@@ -832,9 +832,10 @@ function buildNarratedShotSegments(
   const sourceAvail = Math.max(0, len - start - MONTAGE_SHOT_BUFFER_FRAMES);
   const rate = Math.max(
     MONTAGE_MIN_PLAYBACK_RATE,
-    dur / Math.max(1, sourceAvail),
+    sourceAvail / Math.max(1, dur),
   );
-  if (start + dur / rate + MONTAGE_SHOT_BUFFER_FRAMES <= len) {
+  const sourceNeeded = dur * rate;
+  if (sourceNeeded <= sourceAvail) {
     return [
       {
         from,
@@ -843,20 +844,20 @@ function buildNarratedShotSegments(
         start,
         bw: false,
         down: false,
-        playbackRate: Math.abs(rate - 1) < 0.01 ? undefined : rate,
+        playbackRate: rate < 0.999 ? rate : undefined,
       },
     ];
   }
 
   const videoDur = Math.min(
     dur,
-    Math.floor(sourceAvail * MONTAGE_MIN_PLAYBACK_RATE),
+    Math.floor(sourceAvail / MONTAGE_MIN_PLAYBACK_RATE),
   );
   const holdDur = dur - videoDur;
   if (holdDur > MONTAGE_MAX_HOLD_FRAMES) {
     const shortBy = holdDur - MONTAGE_MAX_HOLD_FRAMES;
     throw new Error(
-      `第 ${shotIndex + 1} 个镜头素材不够长：还差 ${shortBy} 帧（已用同类型补镜、变速、定格最多 ${MONTAGE_MAX_HOLD_FRAMES} 帧）`,
+      `第 ${shotIndex + 1} 个镜头素材不够长：还差 ${shortBy} 帧（已用同类型补镜、放慢到 ${MONTAGE_MIN_PLAYBACK_RATE}x、定格最多 ${MONTAGE_MAX_HOLD_FRAMES} 帧）`,
     );
   }
   const segments: MontageSegment[] = [];

@@ -333,10 +333,11 @@ describe('postcard card position', () => {
 })
 
 describe('overlay windows', () => {
-  test('a normal reel gets 2s of hook and 2s of end card without overlap', () => {
+  test('a normal reel gets 2s of hook and 2.5s of end card without overlap', () => {
     const windows = overlayWindows(30 * 15)
     assert.equal(windows.hookFrames, 60)
-    assert.equal(windows.endFrames, 60)
+    assert.equal(windows.endFrames, 75)
+    assert.equal(overlayWindows(30 * 15, 60).endFrames, 60)
     assert.ok(windows.endFrom >= windows.hookFrames)
   })
 })

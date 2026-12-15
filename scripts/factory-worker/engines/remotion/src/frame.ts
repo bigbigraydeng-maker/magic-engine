@@ -13,8 +13,10 @@ export const FALLBACK_CTA_ZH = '了解更多'
 export const DEFAULT_BRAND = '#14364A'
 /** Opening overlay length at 30 fps (2 seconds). */
 export const HOOK_WINDOW_FRAMES = 60
-/** End-card overlay length at 30 fps (2 seconds). */
-export const END_WINDOW_FRAMES = 60
+/** End-card overlay length at 30 fps (2.5 seconds) — postcard and other legacy templates. */
+export const END_WINDOW_FRAMES = 75
+/** Shorter end card for narrated montage and list price endings (2 seconds). */
+export const END_WINDOW_FRAMES_SHORT = 60
 
 export type HookStyle = 'kinetic' | 'stat' | 'question'
 export type CardZone = 'upper' | 'lower' | 'alternate'
@@ -547,10 +549,13 @@ export function brandColorOf(props: Record<string, unknown>): string {
 }
 
 /** Frame windows for an opt-in overlay. The two windows do not overlap. */
-export function overlayWindows(totalFrames: number): { hookFrames: number; endFrom: number; endFrames: number } {
+export function overlayWindows(
+  totalFrames: number,
+  endWindowFrames: number = END_WINDOW_FRAMES,
+): { hookFrames: number; endFrom: number; endFrames: number } {
   const total = Math.max(0, Math.floor(totalFrames))
   const hookFrames = Math.min(HOOK_WINDOW_FRAMES, total)
-  const endFrames = Math.min(END_WINDOW_FRAMES, Math.max(0, total - hookFrames))
+  const endFrames = Math.min(endWindowFrames, Math.max(0, total - hookFrames))
   return { hookFrames, endFrom: total - endFrames, endFrames }
 }
 

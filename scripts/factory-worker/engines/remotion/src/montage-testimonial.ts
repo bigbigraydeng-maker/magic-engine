@@ -5,6 +5,7 @@ import {
   type MontageShot,
   type MontageWord,
 } from './montage.ts';
+import { FPS } from './timing.ts';
 import type { FrameConfig } from './frame.ts';
 
 const HI_INTRO = /^hi[,!]?\s+i['']?m\b/i;
@@ -59,7 +60,12 @@ function brollCandidates(props: MontageReelProps, personClip: number): number[] 
   return out;
 }
 
+function beatSpanFrames(props: MontageReelProps, beatStart: number, beatLen: number): number {
+  return montageFrameOf(props.beats, beatStart + beatLen) - montageFrameOf(props.beats, beatStart);
+}
+
 function interleaveBrollShots(
+  props: MontageReelProps,
   shots: MontageShot[],
   personClip: number,
   broll: number[],
@@ -69,24 +75,39 @@ function interleaveBrollShots(
   }
   const out: MontageShot[] = [];
   let brollRot = 0;
+  let timelineBeat = 0;
   for (const shot of shots) {
     if (shot.clip !== personClip || shot.beats <= PERSON_MAX_BEATS) {
       out.push(shot);
+      if (shot.clip === personClip) {
+        timelineBeat += shot.beats;
+      }
       continue;
     }
     let beatsLeft = shot.beats;
-    let startSec = shot.startSec;
+    let personSourceFrame = Math.round((shot.startSec ?? 0) * FPS);
     while (beatsLeft > PERSON_MAX_BEATS) {
-      out.push({ clip: personClip, beats: PERSON_CHUNK_BEATS, startSec });
-      startSec = undefined;
+      out.push({
+        clip: personClip,
+        beats: PERSON_CHUNK_BEATS,
+        startSec: personSourceFrame / FPS,
+      });
+      personSourceFrame += beatSpanFrames(props, timelineBeat, PERSON_CHUNK_BEATS);
+      timelineBeat += PERSON_CHUNK_BEATS;
       beatsLeft -= PERSON_CHUNK_BEATS;
       const br = broll[brollRot % broll.length];
       brollRot += 1;
       out.push({ clip: br, beats: BROLL_BEATS });
+      timelineBeat += BROLL_BEATS;
       beatsLeft -= BROLL_BEATS;
     }
     if (beatsLeft > 0) {
-      out.push({ clip: personClip, beats: beatsLeft, startSec });
+      out.push({
+        clip: personClip,
+        beats: beatsLeft,
+        startSec: personSourceFrame / FPS,
+      });
+      timelineBeat += beatsLeft;
     }
   }
   return out;
@@ -99,7 +120,7 @@ export function enrichTestimonialMontage(props: MontageReelProps): MontageReelPr
   }
   const personClip = props.shots[0].clip;
   const broll = brollCandidates(props, personClip);
-  const shots = interleaveBrollShots(props.shots, personClip, broll);
+  const shots = interleaveBrollShots(props, props.shots, personClip, broll);
   const hookLine = pickTestimonialHookLine(props.words);
   const frame: FrameConfig = { ...(props.frame ?? {}) };
   if (hookLine && frame.hook !== false) {

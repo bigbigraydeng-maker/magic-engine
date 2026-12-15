@@ -3,7 +3,7 @@ import { AbsoluteFill, Audio, interpolate, Sequence, spring, staticFile, useCurr
 import { CutFlash, Footage, Logo, Reveal } from './components'
 import { FrameOverlay } from './FrameOverlay'
 import { templateProps } from './aspect'
-import { brandColorOf, overlayWindows, resolveFramePlan, type ResolvedHook } from './frame'
+import { brandColorOf, END_WINDOW_FRAMES_SHORT, overlayWindows, resolveFramePlan, type ResolvedHook } from './frame'
 import { OpeningHook } from './OpeningHook'
 import { PriceScene } from './PriceScene'
 import { parseListReelProps, type ListReelProps } from './schema'
@@ -76,7 +76,7 @@ export const ListReel: React.FC<Record<string, unknown>> = (rawProps) => {
   const stage = useStage()
   const title = stage.place({ left: 90, top: 556, width: 900, fontSize: props.revealTitleSize ?? 60, lines: 1, lineHeight: 1.2 })
   const vol = interpolate(frame, [0, 8, timing.totalFrames - 36, timing.totalFrames - 4], [0, 1, 1, 0], { extrapolateRight: 'clamp' })
-  const endFrames = plan.endCard ? overlayWindows(timing.totalFrames).endFrames : 0
+  const endFrames = plan.endCard ? overlayWindows(timing.totalFrames, END_WINDOW_FRAMES_SHORT).endFrames : 0
   const logoUntil = timing.totalFrames - endFrames
   return (
     <AbsoluteFill style={{ background: '#000' }}>
@@ -90,7 +90,7 @@ export const ListReel: React.FC<Record<string, unknown>> = (rawProps) => {
         {flash ? <CutFlash /> : null}
       </Sequence>
       {logoUntil > timing.logoFrom ? <Sequence from={timing.logoFrom} durationInFrames={logoUntil - timing.logoFrom}><Logo file={props.logoFile} /></Sequence> : null}
-      <FrameOverlay totalFrames={timing.totalFrames} hook={null} endCard={plan.endCard} brandColor={brandColorOf(props)} />
+      <FrameOverlay totalFrames={timing.totalFrames} hook={null} endCard={plan.endCard} brandColor={brandColorOf(props)} endWindowFrames={plan.endCard ? END_WINDOW_FRAMES_SHORT : undefined} />
       {props.musicFile !== null ? <Audio src={staticFile(props.musicFile)} volume={vol * 0.9 * (props.musicGain ?? 1)} startFrom={Math.round((props.musicStartSec ?? 0) * FPS)} /> : null}
     </AbsoluteFill>
   )
