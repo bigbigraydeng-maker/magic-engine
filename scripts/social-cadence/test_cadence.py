@@ -53,4 +53,28 @@ class W(unittest.TestCase):
         self.assertIsNone(r.get('actual_7d'))
 
 
+
+class D(unittest.TestCase):
+    def d(self, aid, prof, rowextra=None):
+        reg = c.load_registry(); a = {x['id']: x for x in reg['accounts']}[aid]
+        row = {'mode': a['mode'], 'std': a['standard_status'], 'target': a.get('target_per_day'), 'target_week': a.get('target_per_week'), 'stock_days': None}
+        row.update(rowextra or {})
+        return c.diagnose(a, row, prof, c.load_stages())
+    def test_insufficient_when_few_measured(self):
+        self.assertEqual(self.d('chinaexpress-facebook', {'median_views': 11, 'best_views': 216, 'measured_posts': 7})['stage'], 'insufficient')
+    def test_cold_start(self):
+        self.assertEqual(self.d('chinaexpress-tiktok', {'followers': 1, 'median_views': 91, 'best_views': 209, 'measured_posts': 13})['stage'], 'cold_start')
+    def test_finding_direction_and_never_scaling_without_stock(self):
+        r = self.d('dari-youtube', {'followers': 8, 'median_views': 277, 'best_views': 1244, 'measured_posts': 11, 'wins_2x': 3, 'throttle': 'none_seen'})
+        self.assertEqual(r['stage'], 'finding_direction')
+        r = self.d('dari-youtube', {'followers': 8, 'median_views': 277, 'best_views': 1244, 'measured_posts': 11, 'wins_2x': 3, 'throttle': 'none_seen'}, {'stock_days': 9})
+        self.assertEqual(r['stage'], 'scaling')
+    def test_standard_never_lowered(self):
+        r = self.d('chinaexpress-tiktok', {'followers': 1, 'median_views': 91, 'best_views': 209, 'measured_posts': 13})
+        self.assertGreaterEqual(r['suggest_per_week'][0], 7)
+    def test_paused_and_unknown_not_invented(self):
+        self.assertEqual(self.d('dari-xhs', {})['stage'], 'paused')
+        r = self.d('dari-tiktok', {'followers': 37}); self.assertEqual(r['stage'], 'insufficient'); self.assertIsNone(r['suggest_per_week'])
+
+
 if __name__ == '__main__': unittest.main()

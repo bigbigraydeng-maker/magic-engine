@@ -20,7 +20,7 @@
    "target_per_week": 6,
    "standard_status": "decided",
    "standard_source": "docs/clients/cts/2026-11-05-cts-facebook-execution-plan-nov-dec.md L45-47: Reel 3/week (Mon/Wed/Fri 18:00) + 图文 3/week; Story 3/day (08:30/12:00/20:00) is tracked separately by cts-story-result-checker. Newer than docs/clients/cts/2026-10-14-four-week-content-calendar-1026-1122.md (Post 2/day baseline), so 11-05 wins",
-   "standard_note": "ACTUAL MISMATCH (unverified cause): daily-plan auto publish shows 4 posts/day at 08:00/12:30/16:00/19:30 since 12-13, about 28/week vs the 6/week standard. No document found that sets 4/day."
+   "standard_note": "实际每天 4 条的原因（老版库读到）：是 4 份单日计划（campaign_daily_v1），每份 1 条图文（post 位），发布时间 08:00/12:30/16:00/19:30，依据写的是 PM 12-11 回「开」和「三类都放」；与 11-05 周卡（Reel 周一三五 + 图文每周 3）是两条线，没有文档把两者合成一个标准。我只读了 4 份里的 2 份的依据，另 2 份时间点的依据未核。"
   },
   {
    "id": "cts-instagram",
