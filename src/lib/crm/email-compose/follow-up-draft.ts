@@ -39,6 +39,8 @@ import {
 import { readFollowUpWriterConfig, type FollowUpWriterConfig } from './follow-up-config'
 import { runFollowUpChecks, type CheckLine } from './follow-up-checks'
 import { namesTour, shortTourName } from './tour-name'
+import { buildStaffMailSystemPrompt, compactStaffMailChecks, renderStaffMailBlock, resolveStaffMailBasis, staffMailChecks, type StaffMailBasis } from './staff-mail-basis'
+import { fetchFullEmailBody } from '@/lib/crm/email-full-body'
 import { callReach, isSystemCall as isPhoneSystemCall, noteSaysReached, type PhoneTouch } from '@/lib/crm/ai-takeover/call-reach'
 
 export { runFollowUpChecks, type CheckLine } from './follow-up-checks'
@@ -63,6 +65,8 @@ export interface FollowUpDraft {
   body: string
   read: ReadLine[]
   checks: CheckLine[]
+  /** Set when the letter follows up a personal staff mail the guest has not answered (staff-mail-basis.ts): that mail's time. */
+  staffMailAt?: string
 }
 
 export type FollowUpResult =
@@ -76,6 +80,8 @@ export interface FollowUpDeps extends DraftDeps {
    * call's points may be written before anyone marked them checked: reading the letter is the check.
    */
   postCall?: boolean
+  /** Reads the whole text of one mail from the mailbox (the sync keeps a preview). Null = could not: the preview is used. */
+  fetchMailBody?: (clientId: string, messageId: string) => Promise<string | null>
 }
 
 export interface FollowUpLink {
@@ -92,6 +98,7 @@ export interface FollowUpTouch {
   summary: string | null
   raw: string | null
   metadata: Record<string, unknown> | null
+  source_ref?: string | null
 }
 
 const MAX_TOUCHES = 80
@@ -481,7 +488,7 @@ export function summariseReading(a: {
 async function loadFollowUpTouches(clientId: string, contactId: string): Promise<FollowUpTouch[] | 'read_failed'> {
   const { data, error } = await supabaseAdmin
     .from('contact_touchpoints')
-    .select('channel, source, direction, occurred_at, summary, raw, metadata')
+    .select('channel, source, direction, occurred_at, summary, raw, metadata, source_ref')
     .eq('client_id', clientId)
     .eq('contact_id', contactId)
     .order('occurred_at', { ascending: false })
@@ -614,12 +621,13 @@ async function askForDraft(
   subjects: readonly string[],
   deps: FollowUpDeps,
   tours: readonly PublishedTourFact[],
+  basis: StaffMailBasis | null = null,
 ): Promise<{ subject: string; body: string } | null> {
   const known = renderFollowUpContext({ contactName: ctx.person.display_name, touches: ctx.touches, messages: ctx.messages, calls: ctx.calls, business: ctx.identity.name })
   try {
     const answer = await askJson(
       {
-        system: buildFollowUpSystemPrompt({
+        system: basis ? buildStaffMailSystemPrompt({ business: ctx.identity.name, config: ctx.config, previousSubjects: subjects }) : buildFollowUpSystemPrompt({
           business: ctx.identity.name,
           country: ctx.identity.country,
           factsBlock: ctx.factsBlock,
@@ -629,7 +637,8 @@ async function askForDraft(
           postCall: deps.postCall === true,
         }),
         // The model sees call records as "we spoke"; when no call reached the guest it is told so in plain words.
-        user: `Known situation:\n${known}${spokeOnRecord(ctx) ? '' : NO_CONVERSATION_NOTE}${onSaleNote(tours, picks)}`,
+        // Staff-mail mode: the model sees that one mail and the guest's message before it, nothing else to draw on.
+        user: basis ? renderStaffMailBlock(basis, ctx.person.display_name, deps.now ? deps.now() : new Date()) : `Known situation:\n${known}${spokeOnRecord(ctx) ? '' : NO_CONVERSATION_NOTE}${onSaleNote(tours, picks)}`,
         schema: EmailDraftSchema,
         jsonSchema: { name: 'follow_up_email_draft', schema: FOLLOW_UP_JSON_SCHEMA },
         totalBudgetMs: 25_000,
@@ -683,21 +692,32 @@ function checksForLetter(ctx: WriterContext, catalogue: { tours: PublishedTourFa
   })
 }
 
+/** The personal staff mail this guest has not answered (staff-mail-basis.ts), or null = the ordinary follow-up. */
+function staffMailBasisFor(clientId: string, ctx: WriterContext, now: Date, deps: Pick<FollowUpDeps, 'fetchMailBody'>): Promise<StaffMailBasis | null> {
+  return resolveStaffMailBasis({ touches: ctx.touches, messages: ctx.messages, now, readMail: (id) => (deps.fetchMailBody ?? fetchFullEmailBody)(clientId, id) })
+}
+
 export async function generateFollowUpDraft(clientId: string, contactId: string, deps: FollowUpDeps = {}): Promise<FollowUpResult> {
   const ctx = await loadWriterContext(clientId, contactId, deps.now ? deps.now() : new Date())
   if ('ok' in ctx) return ctx
   const catalogue = await loadCatalogue(clientId, ctx.today)
   const providerSettings = ctx.settings.providers.publishedTours ?? null
-  const picks = picksFor(ctx, catalogue.tours, providerSettings !== null)
+  const now = deps.now ? deps.now() : new Date()
+  const basis = deps.postCall === true ? null : await staffMailBasisFor(clientId, ctx, now, deps)
+  const picks = basis ? [] : picksFor(ctx, catalogue.tours, providerSettings !== null)
   const subjects = previousSubjects(ctx.touches)
-  const draft = await askForDraft(ctx, picks, subjects, deps, catalogue.tours)
+  const draft = await askForDraft(ctx, picks, subjects, deps, catalogue.tours, basis)
   if (!draft) return fail('no_ai', 'AI 暂时写不出来，请自己写或稍后再试。')
 
   const framing = stripFraming(draft.body)
-  const links = buildLinks({ picks, tours: catalogue.tours, providerSettings, config: ctx.config, aiText: framing.body })
+  // Following up a staff mail: no link is added (the mail carries its own; a general link would not fit every mail).
+  const links = basis ? [] : buildLinks({ picks, tours: catalogue.tours, providerSettings, config: ctx.config, aiText: framing.body })
   const letter = composeFollowUpLetter({ firstName: resolveFirstName(ctx.person.display_name), config: ctx.config, aiBody: framing.body, links })
-  const checks = checksForLetter(ctx, catalogue, picks, { subject: draft.subject, aiBody: framing.body, letter, strippedFraming: framing.stripped })
-  const read = summariseReading({
+  const checks = [
+    ...checksForLetter(ctx, catalogue, picks, { subject: draft.subject, aiBody: framing.body, letter, strippedFraming: framing.stripped }),
+    ...(basis ? compactStaffMailChecks(staffMailChecks({ aiBody: framing.body, subject: draft.subject, basis, tourNames: catalogue.tours.map((t) => t.name), business: ctx.identity.name, now })) : []),
+  ]
+  const read = basis ? [{ kind: 'system' as const, text: `员工 ${basis.at.slice(0, 10)} 亲自发的信「${basis.subject ?? '没有主题'}」，客人还没回：这封只跟进它，不复述里面的价格和日期，不加别的团` }] : summariseReading({
     touches: ctx.touches,
     calls: ctx.calls,
     picks,
@@ -705,7 +725,7 @@ export async function generateFollowUpDraft(clientId: string, contactId: string,
     catalogReadable: catalogue.readable,
     hasTourLinks: providerSettings !== null,
   })
-  return { ok: true, draft: { subject: draft.subject, body: letter, read, checks } }
+  return { ok: true, draft: { subject: draft.subject, body: letter, read, checks, ...(basis ? { staffMailAt: basis.at } : {}) } }
 }
 
 /**
@@ -753,7 +773,7 @@ export type LetterCheckResult = { ok: true; checks: CheckLine[] } | { ok: false;
  * The same checks, run again on the text a person is about to send (the AI's draft, or the draft after their edits).
  * No model is called. The whole letter is checked as it stands: greeting, body, links and sign-off together.
  */
-export async function checkFollowUpLetter(clientId: string, contactId: string, text: { subject: string; body: string }, deps: Pick<FollowUpDeps, 'now'> = {}): Promise<LetterCheckResult> {
+export async function checkFollowUpLetter(clientId: string, contactId: string, text: { subject: string; body: string }, deps: Pick<FollowUpDeps, 'now' | 'fetchMailBody'> = {}): Promise<LetterCheckResult> {
   const ctx = await loadWriterContext(clientId, contactId, deps.now ? deps.now() : new Date())
   if ('ok' in ctx) return ctx.ok ? { ok: false, reason: 'facts_unreadable', message: UNREADABLE } : { ok: false, reason: ctx.reason, message: ctx.message }
   const catalogue = await loadCatalogue(clientId, ctx.today)
@@ -763,5 +783,9 @@ export async function checkFollowUpLetter(clientId: string, contactId: string, t
   // The body checks (spelling, length, "we spoke", off-sale tours…) read what was written, not what the system put
   // around it: a guest's name in the greeting may be in any script, and the sign-off is the client's own.
   const aiBody = withoutSystemFraming(text.body, { firstName: resolveFirstName(ctx.person.display_name), config: ctx.config, systemUrls })
-  return { ok: true, checks: checksForLetter(ctx, catalogue, picks, { subject: text.subject, aiBody, letter: text.body, strippedFraming: false, systemUrls }) }
+  // Following up a staff mail: its checks hold for the released text too (a number a person adds is theirs: a warning).
+  const now = deps.now ? deps.now() : new Date()
+  const basis = await staffMailBasisFor(clientId, ctx, now, deps)
+  const extra = basis ? compactStaffMailChecks(staffMailChecks({ aiBody, subject: text.subject, basis, tourNames: catalogue.tours.map((t) => t.name), business: ctx.identity.name, now, recheck: true })) : []
+  return { ok: true, checks: [...checksForLetter(ctx, catalogue, picks, { subject: text.subject, aiBody, letter: text.body, strippedFraming: false, systemUrls }), ...extra] }
 }

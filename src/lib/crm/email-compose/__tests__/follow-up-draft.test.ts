@@ -478,4 +478,143 @@ describe('generateFollowUpDraft', () => {
     askJson.mockRejectedValueOnce(new Error('timeout'))
     expect(await generateFollowUpDraft('c1', 'p1')).toMatchObject({ ok: false, reason: 'no_ai' })
   })
+
+  describe('following up a personal staff mail the guest has not answered (PM 2026-12-15)', () => {
+    const MAIL = 'Hi Nerita, thank you for your enquiry. It is great that you are interested in our Best of China tour. Please find the day by day itinerary attached and feel free to ask us anything. Best regards'
+    const NUDGE = 'We wanted to check whether the itinerary we sent you recently reached you.\n\nJust reply to this email and we will be glad to help.'
+    const at = { now: () => new Date('2026-11-10T00:00:00Z') }
+    const mailTouch = (raw: string) => ({ channel: 'email', source: 'microsoft_mail', direction: 'outbound', occurred_at: '2026-11-04T00:00:00Z', summary: 'Re: Tour enquiry', raw, metadata: { counterparty: 'guest@example.test', subject: 'Re: Tour enquiry' }, source_ref: 'msg-9' })
+    const form = { channel: 'meta_lead_form', source: 'meta_lead_form', direction: 'inbound', occurred_at: '2026-09-14T00:00:00Z', summary: 'FB 表单', raw: null, metadata: { tour_interest_raw: 'best_of_china_15_days' } }
+
+    beforeEach(() => {
+      tables.contact_touchpoints = [mailTouch(MAIL), form]
+      askJson.mockResolvedValue({ data: { subject: 'Following up on the itinerary', body: NUDGE } })
+    })
+
+    it('the model sees that mail and nothing from the catalogue; the letter carries no link and says which mail it follows', async () => {
+      const r = await generateFollowUpDraft('c1', 'p1', at)
+      if (!r.ok) throw new Error(r.message)
+      const asked = askJson.mock.calls[0][0] as { system: string; user: string }
+      expect(asked.system).toContain('OUR LAST EMAIL')
+      expect(asked.system).not.toContain('TOUR FACTS')
+      expect(asked.system).not.toContain('next departure')
+      expect(asked.user).toContain(MAIL)
+      expect(asked.user).toContain('sent 6 days ago')
+      expect(asked.user).not.toContain('TOURS ON SALE TODAY')
+      expect(r.draft.body).toBe(`Kia ora Nerita,\n\n${NUDGE}\n\nWarm regards,\nAlex`)
+      expect(r.draft.staffMailAt).toBe('2026-11-04T00:00:00Z')
+      expect(r.draft.read).toHaveLength(1)
+      expect(r.draft.read[0].text).toContain('2026-11-04')
+      // All of the staff-mail checks passed: a person is shown one line, not a dozen.
+      expect(r.draft.checks.filter((c) => c.id.startsWith('staff_mail_')).map((c) => `${c.id}:${c.status}`)).toEqual(['staff_mail_ok:pass'])
+    })
+
+    it('🔴 a draft that restates a price, or names a tour the mail does not, is refused', async () => {
+      askJson.mockResolvedValue({ data: { subject: 'Following up', body: 'We sent the price of $4999 and you may also like China Panorama.\n\nJust reply to this email.' } })
+      const r = await generateFollowUpDraft('c1', 'p1', at)
+      if (!r.ok) throw new Error(r.message)
+      expect(statusOf(r.draft.checks, 'staff_mail_numbers')).toBe('fail')
+      expect(statusOf(r.draft.checks, 'staff_mail_tours')).toBe('fail')
+    })
+
+    it('🔴 nothing from the tour catalogue backs this letter: a catalogue price in it is not "a known price"', async () => {
+      const priced = 'Best of China is from NZD $4,080 per person twin share.\n\nJust reply to this email.'
+      askJson.mockResolvedValue({ data: { subject: 'Following up', body: priced } })
+      const r = await generateFollowUpDraft('c1', 'p1', at)
+      if (!r.ok) throw new Error(r.message)
+      expect(statusOf(r.draft.checks, 'prices')).toBe('fail')
+      // The same sentence in an ordinary follow-up is a price from the catalogue.
+      tables.contact_touchpoints = [form]
+      const ordinary = await generateFollowUpDraft('c1', 'p1', at)
+      if (!ordinary.ok) throw new Error(ordinary.message)
+      expect(statusOf(ordinary.draft.checks, 'prices')).toBe('pass')
+    })
+
+    it('reads the whole mail when the sync kept only its start; says so when it cannot', async () => {
+      tables.contact_touchpoints = [mailTouch(`${MAIL} ${'more words '.repeat(20)}`.slice(0, 255)), form]
+      const fetchMailBody = vi.fn(async () => `${MAIL} The fully inclusive price is $4999 per person.`)
+      const whole = await generateFollowUpDraft('c1', 'p1', { ...at, fetchMailBody })
+      if (!whole.ok) throw new Error(whole.message)
+      expect(fetchMailBody).toHaveBeenCalledWith('c1', 'msg-9')
+      expect((askJson.mock.calls[0][0] as { user: string }).user).toContain('$4999 per person')
+      expect(statusOf(whole.draft.checks, 'staff_mail_read')).toBeUndefined()
+      expect(statusOf(whole.draft.checks, 'staff_mail_quote')).toBe('warn')
+      expect(statusOf(whole.draft.checks, 'staff_mail_ok')).toBeUndefined()
+
+      for (const failing of [vi.fn(async () => null), vi.fn(async () => { throw new Error('graph down') })]) {
+        const part = await generateFollowUpDraft('c1', 'p1', { ...at, fetchMailBody: failing })
+        if (!part.ok) throw new Error(part.message)
+        expect(statusOf(part.draft.checks, 'staff_mail_read')).toBe('warn')
+      }
+    })
+
+    it('a short mail is whole already: the mailbox is not asked', async () => {
+      const fetchMailBody = vi.fn(async () => null)
+      await generateFollowUpDraft('c1', 'p1', { ...at, fetchMailBody })
+      expect(fetchMailBody).not.toHaveBeenCalled()
+    })
+
+    it('🔴 the guest wrote in another channel after the mail → the ordinary follow-up', async () => {
+      tables.conversations = [{ id: 'cv1' }]
+      tables.conversation_messages = [{ direction: 'inbound', sender_name: 'Nerita', body: 'Hello?', sent_at: '2026-11-05T00:00:00Z' }]
+      const r = await generateFollowUpDraft('c1', 'p1', at)
+      if (!r.ok) throw new Error(r.message)
+      expect((askJson.mock.calls[0][0] as { system: string }).system).not.toContain('OUR LAST EMAIL')
+      expect(r.draft.staffMailAt).toBeUndefined()
+      expect(r.draft.checks.some((c) => c.id.startsWith('staff_mail_'))).toBe(false)
+    })
+
+    it('the mail\'s own copy in the thread does not end it; a message with an unreadable time does', async () => {
+      tables.conversations = [{ id: 'cv1' }]
+      tables.conversation_messages = [{ direction: 'outbound', sender_name: 'Staff', body: MAIL, sent_at: '2026-11-04T00:00:20Z' }]
+      const same = await generateFollowUpDraft('c1', 'p1', at)
+      expect(same.ok && same.draft.staffMailAt).toBe('2026-11-04T00:00:00Z')
+      tables.conversation_messages = [{ direction: 'inbound', sender_name: 'N', body: 'x', sent_at: 'unknown' }]
+      const unknown = await generateFollowUpDraft('c1', 'p1', at)
+      expect(unknown.ok && unknown.draft.staffMailAt).toBeUndefined()
+    })
+
+    it('🔴 staff noted a call after the mail → the ordinary follow-up', async () => {
+      tables.contact_touchpoints = [{ channel: 'phone', source: 'me_manual', direction: 'outbound', occurred_at: '2026-11-06T00:00:00Z', summary: 'left a message', raw: null, metadata: null }, mailTouch(MAIL), form]
+      const r = await generateFollowUpDraft('c1', 'p1', at)
+      expect(r.ok && r.draft.staffMailAt).toBeUndefined()
+    })
+
+    it('🔴 the letter after a phone call is never the staff-mail follow-up', async () => {
+      const r = await generateFollowUpDraft('c1', 'p1', { ...at, postCall: true })
+      if (!r.ok) throw new Error(r.message)
+      expect((askJson.mock.calls[0][0] as { system: string }).system).toContain('right after a phone call')
+      expect(r.draft.staffMailAt).toBeUndefined()
+    })
+
+    it('release re-check: the same checks on the text a person sends — a number is theirs (warning), a new tour still fails', async () => {
+      const letter = (middle: string) => ({ subject: 'Following up on the itinerary', body: `Kia ora Nerita,\n\n${middle}\n\nWarm regards,\nAlex` })
+      const clean = await checkFollowUpLetter('c1', 'p1', letter(NUDGE), at)
+      if (!clean.ok) throw new Error(clean.message)
+      expect(clean.checks.filter((c) => c.status === 'fail')).toEqual([])
+      expect(clean.checks.filter((c) => c.id.startsWith('staff_mail_')).map((c) => `${c.id}:${c.status}`)).toEqual(['staff_mail_ok:pass'])
+
+      const edited = await checkFollowUpLetter('c1', 'p1', letter(`${NUDGE}\n\nThe tour runs for two weeks from the 11th.`), at)
+      if (!edited.ok) throw new Error(edited.message)
+      expect(statusOf(edited.checks, 'staff_mail_numbers')).toBe('warn')
+
+      const other = await checkFollowUpLetter('c1', 'p1', letter(`${NUDGE}\n\nYou may also like China Panorama.`), at)
+      if (!other.ok) throw new Error(other.message)
+      expect(statusOf(other.checks, 'staff_mail_tours')).toBe('fail')
+    })
+
+    it('release re-check reads the whole mail too: a tour named only past the preview is not "a new tour"', async () => {
+      tables.contact_touchpoints = [mailTouch(`Hi Nerita, ${'thank you for your enquiry and for your patience. '.repeat(6)}`.slice(0, 255)), form]
+      const text = { subject: 'Following up', body: 'Kia ora Nerita,\n\nWe wanted to check whether our email about China Panorama reached you.\n\nWarm regards,\nAlex' }
+      const blind = await checkFollowUpLetter('c1', 'p1', text, { ...at, fetchMailBody: async () => null })
+      if (!blind.ok) throw new Error(blind.message)
+      expect(statusOf(blind.checks, 'staff_mail_tours')).toBe('fail')
+      expect(blind.checks.find((c) => c.id === 'staff_mail_tours')?.detail).toContain('只读到开头')
+      const seen = await checkFollowUpLetter('c1', 'p1', text, { ...at, fetchMailBody: async () => `${MAIL} We also recommend China Panorama for a longer journey.` })
+      if (!seen.ok) throw new Error(seen.message)
+      expect(statusOf(seen.checks, 'staff_mail_tours')).toBeUndefined()
+      expect(statusOf(seen.checks, 'staff_mail_ok')).toBe('pass')
+    })
+  })
+
 })

@@ -56,7 +56,7 @@
  */
 
 import type { ComposePreview } from '@/lib/microsoft/mail-send-new'
-import { isAutomatedTouch } from '@/lib/crm/automated-touch'
+import { isStaffPersonalMail } from '@/lib/crm/staff-personal-mail'
 import { buildContactModel, type ContactRowLike, type StageMetaLike, type TouchpointRowLike } from '@/lib/crm/contact-model'
 import { localDayStartMs } from '@/lib/crm/day-list'
 import { contactCardTitle } from '@/lib/crm/display-name'
@@ -182,15 +182,11 @@ function isHumanSide(t: TouchpointLike): boolean {
   return !t.automated && !t.engagement && !t.action
 }
 
-const FORWARD_SUBJECT = /^\s*(fw|fwd|转发|轉發|轉寄|转寄)\s*[:：]/i
-
 /** The latest personal mail staff wrote from the mailbox (see the file header), or null. Exported for tests. */
 export function latestStaffMailAt(rows: readonly TouchpointRowLike[]): string | null {
   let best: string | null = null
   for (const r of rows) {
-    if (r.channel !== 'email' || r.direction !== 'outbound') continue
-    if (isAutomatedTouch(r.source, r.metadata ?? {}) || typeof r.metadata?.counterparty !== 'string') continue
-    if (FORWARD_SUBJECT.test(typeof r.metadata.subject === 'string' ? r.metadata.subject : '')) continue
+    if (!isStaffPersonalMail(r)) continue
     const when = ms(r.occurred_at)
     if (when !== null && (best === null || when > (ms(best) ?? 0))) best = r.occurred_at
   }
