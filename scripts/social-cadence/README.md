@@ -44,3 +44,7 @@
 
 ## Reuse Statement
 复用：既有定时任务/技能（chinaexpress 发布、dari 数据与好作品、teardown 技能）、待办大屏的 routine 登记、台账。新增的只是本机运营层编排（登记表+核对脚本+4 个只读任务），不是 ME 平台能力，没有客户名写进共享运行时代码（客户差异全在 registry.json 配置里）。
+
+## 阶段诊断（skill `social-stage-diagnosis`，2026-12-16 加）
+`stages.json` = 平台共享的阶段规则（冷启动 / 找方向 / 放量 / 稳定守成 / 暂停 / 样本不足）；账号差异只进 `registry.json`（已定标准、授权）和 `~/.claude/social-cadence/profiles.json`（实测数字，null=未知）。`python3 cadence.py diagnose` 出每个账号的阶段、依据、未知项和建议；每天的核对任务把阶段写进大屏「发布节奏」，每周拆解任务按阶段决定拆什么。已定标准是底线，阶段数字只是建议，高于标准的部分要 PM 点头，不自动改发布量。
+Tier gate（Inline）：阶段判定规则属平台共享的运营层配置，无客户名；客户差异只在 registry/profiles；不新增 ME 能力线，不 Build 新服务。
