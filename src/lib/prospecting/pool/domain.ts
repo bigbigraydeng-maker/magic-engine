@@ -4,7 +4,7 @@
  */
 
 import { vetUrl } from '@/lib/tools-lab/site-check/guards'
-import type { Candidate, PoolProfile, SearchHit } from './types'
+import type { Candidate, PoolProfile, SearchDropReason, SearchHit } from './types'
 
 /** Lower-case host without a leading "www.", or null if the input is not a public http(s) address. */
 export function hostOf(input: string): string | null {
@@ -31,7 +31,7 @@ export function homepageUrl(host: string): string {
 /**
  * Turn raw hits into candidates: homepage domains only, exclusions applied, deduplicated against
  * `known` (pool rows, do-not-contact list, outbound_prospects domains) and within the batch.
- * Mutates nothing; returns the dropped count per reason so the receipt can show it.
+ * Mutates only `seenInBatch`; returns every dropped hit with its reason so the run record can show it.
  */
 export function toCandidates(
   hits: SearchHit[],
@@ -39,25 +39,36 @@ export function toCandidates(
   profile: PoolProfile,
   known: ReadonlySet<string>,
   seenInBatch: Set<string>,
-): { candidates: Candidate[]; excluded: number; duplicates: number } {
+): {
+  candidates: Candidate[]
+  excluded: number
+  duplicates: number
+  dropped: Array<{ url: string; reason: SearchDropReason }>
+} {
   const candidates: Candidate[] = []
+  const dropped: Array<{ url: string; reason: SearchDropReason }> = []
   let excluded = 0
   let duplicates = 0
   for (const hit of hits) {
     const host = hostOf(hit.domain ? `https://${hit.domain}` : hit.url) ?? hostOf(hit.url)
-    if (!host) continue
+    if (!host) {
+      dropped.push({ url: hit.url || hit.domain, reason: 'invalid_url' })
+      continue
+    }
     if (isExcludedHost(host, profile)) {
       excluded++
+      dropped.push({ url: hit.url || host, reason: 'excluded_host' })
       continue
     }
     if (known.has(host) || seenInBatch.has(host)) {
       duplicates++
+      dropped.push({ url: hit.url || host, reason: known.has(host) ? 'already_known' : 'duplicate_in_run' })
       continue
     }
     seenInBatch.add(host)
     candidates.push({ domain: host, homepage: homepageUrl(host), sourceQuery: query, sourceUrl: hit.url, title: hit.title })
   }
-  return { candidates, excluded, duplicates }
+  return { candidates, excluded, duplicates, dropped }
 }
 
 /** One item from each list in turn, so a truncated result still draws on every list. */

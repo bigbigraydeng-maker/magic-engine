@@ -294,3 +294,51 @@ describe('reading one site', () => {
     expect(res).toEqual({ ok: false, reason: 'timeout' })
   })
 })
+
+describe('dropped candidates in the run record', () => {
+  it('lists search-stage drops (platform, already known, duplicate, over the site limit) with URL, query and reason', async () => {
+    const many = Array.from({ length: 6 }, (_, i) => hit(`site-${i}.example`))
+    const hits = [hit('1688.com'), hit('known.example'), hit('site-0.example'), ...many]
+    const { store } = makeStore({ known: new Set(['known.example']) })
+    const { deps } = makeDeps({ store, fetchText: makeFetch({}).fetchText, hits: once(hits) })
+    const receipt = await runPoolCollect(deps, DRY)
+    const search = receipt.dropped.filter((d) => d.stage === 'search')
+    expect(search.map((d) => [d.url, d.reason])).toEqual([
+      ['https://1688.com/', 'excluded_host'],
+      ['https://known.example/', 'already_known'],
+      ['https://site-0.example/', 'duplicate_in_run'],
+      ['https://site-5.example/', 'over_site_limit'],
+    ])
+    expect(search.every((d) => typeof d.query === 'string' && d.query.length > 0)).toBe(true)
+    expect(receipt.candidates).toBe(5)
+  })
+
+  it('lists site-stage drops (unreadable, screened out, rejected, do-not-contact) but not qualified sites', async () => {
+    const good = 'good.example'
+    const dnc = 'dnc.example'
+    const { store } = makeStore({ dnc: new Set([dnc]) })
+    const net = makeFetch({ ...siteUrls(good, { body: companyPage() }), ...siteUrls(D, { status: 500, body: '' }) })
+    const { deps } = makeDeps({ store, fetchText: net.fetchText, hits: once([hit(good), hit(D)]) })
+    const receipt = await runPoolCollect(deps, DRY)
+    const site = receipt.dropped.filter((d) => d.stage === 'site')
+    expect(site.map((d) => d.url)).toEqual([`https://${D}/`])
+    expect(site[0]!.reason).toBe(receipt.sample.find((s) => s.domain === D)!.reason)
+
+    const skippedOut = await processCandidate(deps, LIVE, cand(dnc))
+    expect(skippedOut.doNotContact).toBe(true)
+  })
+
+  it('a rejected site is listed with the AI reason; the list stops at 200 but the total keeps counting', async () => {
+    const { store } = makeStore()
+    const net = makeFetch(siteUrls(D, { body: companyPage() }))
+    const { deps } = makeDeps({ store, fetchText: net.fetchText, hits: once([hit(D)]), judge: () => judgeJson({ verdict: 'rejected', reason: 'not_own_site', is_own_site: false }) })
+    const receipt = await runPoolCollect(deps, DRY)
+    expect(receipt.dropped).toContainEqual({ url: `https://${D}/`, query: null, stage: 'site', reason: 'not_own_site' })
+
+    const flood = Array.from({ length: 230 }, (_, i) => hit(`flood-${i}.example`))
+    const big = makeDeps({ store: makeStore().store, fetchText: makeFetch({}).fetchText, hits: once(flood) })
+    const r2 = await runPoolCollect(big.deps, DRY)
+    expect(r2.dropped).toHaveLength(200)
+    expect(r2.dropped_total).toBeGreaterThan(200)
+  })
+})
