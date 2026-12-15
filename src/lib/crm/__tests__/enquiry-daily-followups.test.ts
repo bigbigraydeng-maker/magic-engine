@@ -30,6 +30,10 @@ describe('followupsToday（PM 2026-12-11：早报里提示今天要跟的人）'
   it('邮件发了两周以上的不进早报（名单上照旧有）', () => {
     const r = followupsToday([person('b')], [form('b', '2026-10-01T02:00:00Z'), spoke('b', '2026-10-02T03:00:00Z'), mail('b', '2026-11-20T03:00:00Z')], new Map(), NOW)
     expect(r.emailNoReply).toEqual([])
+    // …but they are counted, so the email can say how many more there are (PM 2026-12-15).
+    expect(r.emailNoReplyOlder).toBe(1)
+    const fresh = followupsToday([person('b')], [form('b', '2026-11-28T02:00:00Z'), spoke('b'), mail('b')], new Map(), NOW)
+    expect(fresh.emailNoReplyOlder).toBe(0)
   })
 
   it('AI 已经在跟的、客人回了信的，不列', () => {
@@ -98,5 +102,17 @@ describe('早报里的「Follow up today」一段', () => {
     expect(html).not.toContain('@example.com')
     expect(buildEnquiryBody({ ...base, followups: null })).toContain('could not be loaded')
     expect(buildEnquiryBody({ ...base })).not.toContain('Follow up today')
+  })
+  it('超过两周没回的只合成一行人数，不列名字；一个都没有就不出这一行', () => {
+    const none = { firstCall: [], secondCall: [], emailNoReply: [], aiChanges: [] }
+    const html = buildEnquiryBody({ ...base, nowMs: NOW.getTime(), followups: { ...none, emailNoReplyOlder: 7 } })
+    expect(html).toContain('7 more guests were emailed more than 14 days ago')
+    expect(html).not.toContain('Nobody is waiting')
+    expect(buildEnquiryBody({ ...base, nowMs: NOW.getTime(), followups: { ...none, emailNoReplyOlder: 1 } })).toContain('1 more guest was emailed more than 14 days ago and has not answered')
+    expect(html).toContain('and have not answered (guests with some activity in the last 30 days only)')
+    const quiet = buildEnquiryBody({ ...base, nowMs: NOW.getTime(), followups: { ...none, emailNoReplyOlder: 0 } })
+    expect(quiet).toContain('Nobody is waiting')
+    expect(quiet).not.toContain('more than 14 days ago')
+    expect(buildEnquiryBody({ ...base, nowMs: NOW.getTime(), followups: none })).not.toContain('more than 14 days ago')
   })
 })

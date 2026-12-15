@@ -22,7 +22,7 @@ import {
   type EnquiryEntry,
 } from './enquiry-daily-digest'
 import type { CallbackToday } from './enquiry-daily-callbacks'
-import { FIRST_CALL_HOURS, type FirstCallRow, type FollowupRow, type FollowupsToday } from './enquiry-daily-followups'
+import { EMAIL_NO_REPLY_EMAIL_DAYS, FIRST_CALL_HOURS, FOLLOWUP_LOOKBACK_DAYS, type FirstCallRow, type FollowupRow, type FollowupsToday } from './enquiry-daily-followups'
 
 /** 「Tue 24 Nov」—— 按客户所在地的日历日显示。 */
 export function dayLabel(dayStartMs: number, timeZone: string): string {
@@ -128,7 +128,8 @@ function renderFollowups(f: FollowupsToday | null, clientId: string, nowMs: numb
   const box = (inner: string) => `<div style="background:#f0f9ff;border:1px solid #bae6fd;border-radius:8px;padding:12px 14px;margin:0 0 18px">${inner}</div>`
   const title = '<p style="font-size:15px;font-weight:600;margin:0 0 4px">Follow up today</p>'
   if (f === null) return box(`${title}<p style="font-size:14px;margin:0">This list could not be loaded this morning. Please check today's list in the CRM.</p>`)
-  if (f.firstCall.length === 0 && f.secondCall.length === 0 && f.emailNoReply.length === 0 && f.aiChanges.length === 0) {
+  const older = f.emailNoReplyOlder ?? 0
+  if (f.firstCall.length === 0 && f.secondCall.length === 0 && f.emailNoReply.length === 0 && older === 0 && f.aiChanges.length === 0) {
     return box(`${title}<p style="font-size:14px;margin:0">Nobody is waiting for a first call, a second call or a reply to our email.</p>`)
   }
   const parts: string[] = []
@@ -143,6 +144,9 @@ function renderFollowups(f: FollowupsToday | null, clientId: string, nowMs: numb
   if (f.emailNoReply.length > 0) {
     parts.push(`<p style="font-size:14px;font-weight:600;margin:12px 0 2px">Our email, no reply — ${f.emailNoReply.length}</p><p style="font-size:12px;color:#64748b;margin:0 0 2px">A quote or itinerary went out and the guest has not answered. A quick call to ask if they have any questions.</p>`
       + followupList(f.emailNoReply, clientId, nowMs, () => 'we emailed'))
+  }
+  if (older > 0) {
+    parts.push(`<p style="font-size:13px;color:#475569;margin:10px 0 2px">${plural(older, 'more guest was', 'more guests were')} emailed more than ${EMAIL_NO_REPLY_EMAIL_DAYS} days ago and ${older === 1 ? 'has' : 'have'} not answered (guests with some activity in the last ${FOLLOWUP_LOOKBACK_DAYS} days only). They are not listed here by name: find them on today's list in the CRM.</p>`)
   }
   if (f.aiChanges.length > 0) {
     const rows = f.aiChanges.map((a) => `
