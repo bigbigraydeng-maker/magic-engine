@@ -16,6 +16,8 @@ export const ITEM_BEATS = 2;
 export const MIN_TOTAL_FRAMES = 60;
 /** Number of beats consumed by the price reveal (target ≤3 s with typical beat grids). */
 export const REVEAL_BEATS = 6;
+/** Hard cap on list price + end-card tail length in frames (3 s at 30 fps). */
+export const LIST_PRICE_TAIL_MAX_FRAMES = 90;
 /** Number of final beats during which the brand logo is shown. */
 export const LOGO_BEATS = 2;
 
@@ -86,15 +88,22 @@ export function computeTiming(
     throw new Error(`成片太短：只有 ${totalFrames} 帧，至少需要 ${MIN_TOTAL_FRAMES} 帧（节拍间隔太近）`);
   }
 
-  const logoFrom =
+  let cappedTotal = totalFrames;
+  const tailFrames = totalFrames - revealFrom;
+  if (tailFrames > LIST_PRICE_TAIL_MAX_FRAMES) {
+    cappedTotal = revealFrom + LIST_PRICE_TAIL_MAX_FRAMES;
+  }
+
+  let logoFrom =
     logoMode === 'always'
       ? 0
       : fb(
           beats,
           HOOK_BEATS + ITEM_BEATS * itemCount + REVEAL_BEATS - LOGO_BEATS,
         );
+  logoFrom = Math.min(logoFrom, Math.max(0, cappedTotal - 1));
 
-  return { hookFrames, itemFrom, itemDur, revealFrom, logoFrom, totalFrames };
+  return { hookFrames, itemFrom, itemDur, revealFrom, logoFrom, totalFrames: cappedTotal };
 }
 
 /** Compute the frame timing layout directly from validated props. */

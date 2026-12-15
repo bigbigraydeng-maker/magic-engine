@@ -13,10 +13,23 @@ const PERSON_MAX_BEATS = 4;
 const BROLL_BEATS = 2;
 const PERSON_CHUNK_BEATS = 3;
 
-/** True when every shot uses the only person clip in the pool (口碑 / interview style). */
+function isPersonClip(props: MontageReelProps, clipIndex: number): boolean {
+  return props.clips[clipIndex]?.kind === 'person';
+}
+
+/**
+ * Interview / 口碑: every shot is a person clip, and either the pool is all person
+ * (multi-take same talent) or the pool has one person clip used for every shot.
+ */
 export function isSinglePersonTestimonial(props: MontageReelProps): boolean {
   if (!isNarrated(props) || props.shots === undefined || props.shots.length === 0) {
     return false;
+  }
+  if (!props.shots.every((s) => isPersonClip(props, s.clip))) {
+    return false;
+  }
+  if (props.clips.every((c) => c.kind === 'person')) {
+    return true;
   }
   const personIndexes = props.clips
     .map((c, i) => (c.kind === 'person' ? i : -1))
@@ -24,8 +37,8 @@ export function isSinglePersonTestimonial(props: MontageReelProps): boolean {
   if (personIndexes.length !== 1) {
     return false;
   }
-  const personClip = personIndexes[0];
-  return props.shots.every((s) => s.clip === personClip);
+  const onlyPerson = personIndexes[0];
+  return props.shots.every((s) => s.clip === onlyPerson);
 }
 
 /** Pick a punchy caption line for the opening hook; skips name intros. */
@@ -50,10 +63,10 @@ export function pickTestimonialHookLine(words: readonly MontageWord[]): string |
   return best?.text ?? null;
 }
 
-function brollCandidates(props: MontageReelProps, personClip: number): number[] {
+function brollCandidates(props: MontageReelProps): number[] {
   const out: number[] = [];
   props.clips.forEach((c, i) => {
-    if (i !== personClip && c.kind !== 'person') {
+    if (c.kind !== 'person') {
       out.push(i);
     }
   });
@@ -67,7 +80,6 @@ function beatSpanFrames(props: MontageReelProps, beatStart: number, beatLen: num
 function interleaveBrollShots(
   props: MontageReelProps,
   shots: MontageShot[],
-  personClip: number,
   broll: number[],
 ): MontageShot[] {
   if (broll.length === 0) {
@@ -77,9 +89,10 @@ function interleaveBrollShots(
   let brollRot = 0;
   let timelineBeat = 0;
   for (const shot of shots) {
-    if (shot.clip !== personClip || shot.beats <= PERSON_MAX_BEATS) {
+    const personClip = shot.clip;
+    if (!isPersonClip(props, personClip) || shot.beats <= PERSON_MAX_BEATS) {
       out.push(shot);
-      if (shot.clip === personClip) {
+      if (isPersonClip(props, personClip)) {
         timelineBeat += shot.beats;
       }
       continue;
@@ -115,14 +128,13 @@ function interleaveBrollShots(
   return out;
 }
 
-/** Split long single-person shots with b-roll; set opening hook when applicable. */
+/** Split long person shots with b-roll; set opening hook when applicable. */
 export function enrichTestimonialMontage(props: MontageReelProps): MontageReelProps {
   if (!isSinglePersonTestimonial(props) || props.shots === undefined) {
     return props;
   }
-  const personClip = props.shots[0].clip;
-  const broll = brollCandidates(props, personClip);
-  const shots = interleaveBrollShots(props, props.shots, personClip, broll);
+  const broll = brollCandidates(props);
+  const shots = interleaveBrollShots(props, props.shots, broll);
   const hookLine = pickTestimonialHookLine(props.words);
   const frame: FrameConfig = { ...(props.frame ?? {}) };
   if (hookLine && frame.hook !== false) {

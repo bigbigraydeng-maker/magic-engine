@@ -12,7 +12,8 @@ export const FrameOverlay: React.FC<{
   endCard: ResolvedEndCard | null
   brandColor: string
   endWindowFrames?: number
-}> = ({ totalFrames, hook, endCard, brandColor, endWindowFrames = END_WINDOW_FRAMES }) => {
+  endCardSolid?: boolean
+}> = ({ totalFrames, hook, endCard, brandColor, endWindowFrames = END_WINDOW_FRAMES, endCardSolid = true }) => {
   if (!hook && !endCard) return null
   const windows = overlayWindows(totalFrames, endWindowFrames)
   return (
@@ -24,7 +25,7 @@ export const FrameOverlay: React.FC<{
       ) : null}
       {endCard && windows.endFrames > 0 ? (
         <Sequence from={windows.endFrom} durationInFrames={windows.endFrames}>
-          <BrandEndCard card={endCard} brandColor={brandColor} solid />
+          <BrandEndCard card={endCard} brandColor={brandColor} solid={endCardSolid} />
         </Sequence>
       ) : null}
     </>

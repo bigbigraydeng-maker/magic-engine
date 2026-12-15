@@ -18,6 +18,7 @@ import {
   HOOK_BEATS,
   ITEM_BEATS,
   LOGO_BEATS,
+  LIST_PRICE_TAIL_MAX_FRAMES,
   REVEAL_BEATS,
   SYNC_SHIFT_FRAMES,
 } from '../src/timing.ts'
@@ -544,6 +545,12 @@ describe('timing', () => {
     assert.equal(timing.revealFrom, 187)
     assert.equal(timing.totalFrames, 277)
     assert.equal(timing.logoFrom, 247)
+  })
+
+  test('list price tail never exceeds three seconds on the beat grid', () => {
+    const beats = Array.from({ length: 40 }, (_, i) => i * 2)
+    const timing = computeTiming(beats, 4)
+    assert.ok(timing.totalFrames - timing.revealFrom <= LIST_PRICE_TAIL_MAX_FRAMES)
   })
 
   test('the logo appears only during the last LOGO_BEATS beats', () => {

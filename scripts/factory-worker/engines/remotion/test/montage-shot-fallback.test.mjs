@@ -6,6 +6,7 @@ import {
   buildMontageSegments,
   montageFrameOf,
   MONTAGE_MAX_HOLD_FRAMES,
+  MONTAGE_MIN_SUPPLEMENT_FRAMES,
 } from '../src/montage.ts'
 import { FPS } from '../src/timing.ts'
 
@@ -60,9 +61,21 @@ describe('narrated shot length fallback', () => {
     assert.ok(segs.some((s) => s.playbackRate !== undefined && s.playbackRate < 1))
   })
 
+  test('skips supplement shorter than minimum and uses slowdown instead', () => {
+    const raw = narratedBase()
+    raw.clips[0].lenFrames = 200
+    raw.clips[1].lenFrames = 30
+    raw.shots = [{ clip: 0, beats: 16, startSec: 0 }]
+    const props = parseMontageReelProps(raw)
+    const segs = buildMontageSegments(props)
+    assert.ok(segs.every((s) => s.clip === 0))
+    assert.ok(!segs.some((s) => s.clip === 1))
+    assert.ok(MONTAGE_MIN_SUPPLEMENT_FRAMES >= 15)
+  })
+
   test('extends a slightly short clip with supplement from the same kind', () => {
     const raw = narratedBase()
-    raw.clips[0].lenFrames = 100
+    raw.clips[0].lenFrames = 200
     const props = parseMontageReelProps(raw)
     const segs = buildMontageSegments(props)
     assert.ok(segs.length >= 2)
@@ -79,6 +92,32 @@ describe('narrated shot length fallback', () => {
 })
 
 describe('testimonial montage enrich', () => {
+  test('all-person pool with multiple person shots gets hook without b-roll', () => {
+    const raw = narratedBase()
+    raw.clips = [
+      { file: 'p0.mp4', tag: 'a', kind: 'person', source: 'own', lenFrames: 400 },
+      { file: 'p1.mp4', tag: 'b', kind: 'person', source: 'own', lenFrames: 400 },
+      { file: 'p2.mp4', tag: 'c', kind: 'person', source: 'own', lenFrames: 400 },
+      { file: 'p3.mp4', tag: 'd', kind: 'person', source: 'own', lenFrames: 400 },
+    ]
+    raw.words = [
+      { at: 0, beats: 4, text: "Hi, I'm Helen.", bg: 'black', rot: 0 },
+      { at: 4, beats: 12, text: 'I really enjoy my stay here.', bg: 'black', rot: 0 },
+    ]
+    raw.shots = [
+      { clip: 0, beats: 4 },
+      { clip: 1, beats: 4 },
+      { clip: 2, beats: 4 },
+      { clip: 3, beats: 4 },
+    ]
+    raw.totalBeats = 16
+    const props = parseMontageReelProps(raw)
+    assert.equal(isSinglePersonTestimonial(props), true)
+    const enriched = enrichTestimonialMontage(props)
+    assert.equal(enriched.shots.length, 4)
+    assert.equal(enriched.frame?.hook?.text, 'I really enjoy my stay here.')
+  })
+
   test('detects single-person layout and adds hook + b-roll shots', () => {
     const raw = narratedBase()
     raw.clips = raw.clips.slice(0, 4)

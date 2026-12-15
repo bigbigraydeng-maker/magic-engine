@@ -15,8 +15,10 @@ export const DEFAULT_BRAND = '#14364A'
 export const HOOK_WINDOW_FRAMES = 60
 /** End-card overlay length at 30 fps (2.5 seconds) — postcard and other legacy templates. */
 export const END_WINDOW_FRAMES = 75
-/** Shorter end card for narrated montage and list price endings (2 seconds). */
+/** Shorter end card for narrated montage endings (2 seconds). */
 export const END_WINDOW_FRAMES_SHORT = 60
+/** List price + CTA tail: end overlay within the capped 3 s tail. */
+export const LIST_END_WINDOW_FRAMES = 50
 
 export type HookStyle = 'kinetic' | 'stat' | 'question'
 export type CardZone = 'upper' | 'lower' | 'alternate'

@@ -58,6 +58,8 @@ export const MONTAGE_SHOT_BUFFER_FRAMES = 2;
 export const MONTAGE_MIN_PLAYBACK_RATE = 0.8;
 /** Max hold (freeze + push-in) extension when a shot is still short. */
 export const MONTAGE_MAX_HOLD_FRAMES = Math.round(1.5 * FPS);
+/** Minimum supplement segment length; shorter flashes fall through to slowdown/hold. */
+export const MONTAGE_MIN_SUPPLEMENT_FRAMES = Math.round(0.5 * FPS);
 
 const SLUG = z
   .string()
@@ -804,10 +806,19 @@ function buildNarratedShotSegments(
   const supplement = pickSupplementClip(props, clipIdx, prevClip, shotIndex);
   if (supplement !== null) {
     const avail1 = len - start - MONTAGE_SHOT_BUFFER_FRAMES;
-    const dur1 = Math.max(1, Math.min(dur - 1, avail1));
-    const dur2 = dur - dur1;
     const supLen = props.clips[supplement].lenFrames;
-    if (dur1 + dur2 === dur && dur2 + MONTAGE_SHOT_BUFFER_FRAMES <= supLen) {
+    let dur1 = Math.max(1, Math.min(dur - 1, avail1));
+    let dur2 = dur - dur1;
+    if (dur2 > MONTAGE_MAX_HOLD_FRAMES) {
+      dur1 = Math.max(1, Math.min(dur - MONTAGE_MAX_HOLD_FRAMES, avail1));
+      dur2 = dur - dur1;
+    }
+    if (
+      dur2 >= MONTAGE_MIN_SUPPLEMENT_FRAMES &&
+      dur2 <= MONTAGE_MAX_HOLD_FRAMES &&
+      dur1 + dur2 === dur &&
+      dur2 + MONTAGE_SHOT_BUFFER_FRAMES <= supLen
+    ) {
       return [
         { from, dur: dur1, clip: clipIdx, start, bw: false, down: false },
         {

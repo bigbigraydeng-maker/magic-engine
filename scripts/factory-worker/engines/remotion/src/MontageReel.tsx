@@ -153,7 +153,7 @@ export const MontageReel: React.FC<Record<string, unknown>> = (rawProps) => {
       {narrated ? null : <Grain />}
       {!narrated && logoSeq}
       <AbsoluteFill style={{ background: '#000', opacity: 1 - fade }} />
-      {narrated && plan.endCard === null ? logoSeq : null}
+      {narrated ? logoSeq : null}
       <FrameOverlay totalFrames={timing.totalFrames} hook={plan.hook} endCard={plan.endCard} brandColor={props.brandColor} endWindowFrames={endWindow} />
       {narrated && voiceover !== undefined ? (
         <>
