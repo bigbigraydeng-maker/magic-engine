@@ -35,3 +35,7 @@ test('footnote: the flights line fits one row, a very long one keeps wrapping', 
   assert.deepEqual(footnoteFontSizeFor('SUBJECT TO AVAILABILITY', 36, 920), { fontSize: 36, oneRow: true })
   assert.deepEqual(footnoteFontSizeFor('X'.repeat(80), 36, 920), { fontSize: 36, oneRow: false })
 })
+
+test('footnote: an empty footnote keeps the base size', () => {
+  assert.deepEqual(footnoteFontSizeFor('', 36, 920), { fontSize: 36, oneRow: true })
+})

@@ -137,7 +137,7 @@ export function buildRemotionText(props) {
     clean(`${p.currencyPrefix}${p.amount.toLocaleString('en-US')}`),
     clean(p.qualifier),
     ...(p.dateLine === undefined || p.dateLine === null ? [] : [clean(p.dateLine)]),
-    clean(p.footnote),
+    clean(p.footnote ?? ''),
   ].join(' ')
   return { hook, items, reveal }
 }
@@ -379,7 +379,7 @@ export function buildPostcardText(props) {
       clean(`${p.currencyPrefix}${p.amount.toLocaleString('en-US')}`),
       clean(p.qualifier),
       ...(p.dateLine === undefined || p.dateLine === null ? [] : [clean(p.dateLine)]),
-      clean(p.footnote),
+      clean(p.footnote ?? ''),
     ].join(' ')
   return { hook, scenes, price }
 }
