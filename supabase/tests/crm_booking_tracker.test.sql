@@ -813,8 +813,10 @@ insert into aresults
      and p.prorettype <> 'trigger'::regtype;
 
 -- 17 from 20261012200000_crm_booking_tracker.sql + 2 from 20261013100000_crm_booking_origin_evidence.sql
--- (crm_booking_create_with_origin, crm_booking_origin_immutable). Any further function must be added here on purpose.
-insert into aresults select 'G94d exactly 19 functions named crm_booking_% exist', count(*) = 19, count(*)::text
+-- (crm_booking_create_with_origin, crm_booking_origin_immutable) + 7 from 20261216100000_crm_booking_passengers.sql
+-- (crm_booking_passenger_enforce_client / _audit / _normalise / _check_input / _create / _update / _delete).
+-- Any further function must be added here on purpose.
+insert into aresults select 'G94d exactly 26 functions named crm_booking_% exist', count(*) = 26, count(*)::text
   from pg_proc where pronamespace = 'public'::regnamespace and proname like 'crm\_booking\_%';
 
 set role anon;

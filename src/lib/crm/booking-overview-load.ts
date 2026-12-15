@@ -75,7 +75,7 @@ function milestoneRank(kind: MilestoneRow['kind']): number {
  * Milestones whose booking is not in `bookings` are ignored. Each booking's
  * milestones are sorted deposit first, then balance.
  */
-function groupMilestones(
+export function groupMilestones(
   bookings: BookingRow[],
   milestones: MilestoneRow[],
 ): BookingWithMilestones[] {
