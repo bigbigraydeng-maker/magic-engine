@@ -42,8 +42,15 @@ class T(unittest.TestCase):
 class W(unittest.TestCase):
     def test_weekly_gap_and_over(self):
         facts = {'accounts': {'dari-youtube': {'daily': {'2026-12-12': 1, '2026-12-13': 2}, 'since': '2026-12-09'}}}
-        r = {x['id']: x for x in c.check(c.load_registry(), facts, datetime.date(2026, 12, 15), None)}['dari-youtube']
+        reg = c.load_registry()
+        for a in reg['accounts']:
+            if a['id'] == 'dari-youtube': a['target_per_week'] = 3
+        r = {x['id']: x for x in c.check(reg, facts, datetime.date(2026, 12, 15), None)}['dari-youtube']
         self.assertEqual((r['actual_7d'], r['gap_7d']), (3, 0))
+        for a in reg['accounts']:
+            if a['id'] == 'dari-youtube': a['target_per_week'] = 5
+        r = {x['id']: x for x in c.check(reg, facts, datetime.date(2026, 12, 15), None)}['dari-youtube']
+        self.assertEqual((r['actual_7d'], r['gap_7d']), (3, 2))
         facts = {'accounts': {'cts-facebook': {'daily': {'2026-12-%02d' % d: 4 for d in range(9, 16)}, 'since': '2026-12-09'}}}
         r = {x['id']: x for x in c.check(c.load_registry(), facts, datetime.date(2026, 12, 15), None)}['cts-facebook']
         self.assertTrue(r['over_std'])
