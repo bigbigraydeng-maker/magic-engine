@@ -2,7 +2,7 @@ import React from 'react'
 import { AbsoluteFill, spring, useCurrentFrame, useVideoConfig } from 'remotion'
 import { Footage, Reveal } from './components'
 import { fontFamily } from './theme'
-import { dateLineFontSizeFor, footnoteFontSizeFor, priceFontSizeFor } from './priceSize'
+import { dateLineFontSizeFor, footnoteFontSizeFor, priceFontSizeFor, priceFontSizeForWidth } from './priceSize'
 import { SAFE_RIGHT } from './safeZone'
 import { useStage } from './stage'
 
@@ -38,8 +38,14 @@ export const PriceScene: React.FC<{ backdrop: string; brandColor: string; fromLa
   const placed = stage.place({ left: designLeft, top: blockTop, width: designWidth, fontSize: priceFontSize, lines: 5, lineHeight: 1.1, blockPx: 80 })
   const sz = (n: number) => stage.fit(n, placed, priceFontSize)
   const qualPx = sideRail ? Math.min(qualifierSize ?? 40, 34) : (qualifierSize ?? 40)
-  const pricePx = narrow ? Math.floor(priceFontSize * (sideRail && !corner ? 0.46 : 0.62)) : priceFontSize
+  const sideSkyPricePx = priceFontSizeForWidth(currencyPrefix, amount, designWidth)
+  const pricePx = sideRail
+    ? sideSkyPricePx
+    : narrow
+      ? Math.floor(priceFontSize * 0.62)
+      : priceFontSize
   const priceScale = Math.min(1, 0.7 + 0.3 * pop)
+  const priceLabel = `${currencyPrefix}${amount.toLocaleString('en-US')}`
   const containerStyle: React.CSSProperties = {
     position: 'absolute',
     left: placed.left,
@@ -48,7 +54,7 @@ export const PriceScene: React.FC<{ backdrop: string; brandColor: string; fromLa
     top: placed.top,
     display: sideRail ? 'flex' : undefined,
     flexDirection: sideRail ? 'column' : undefined,
-    alignItems: sideRail ? (cornerSide === 'left' ? 'flex-start' : 'flex-end') : undefined,
+    alignItems: sideRail ? 'stretch' : undefined,
     textAlign: sideRail ? (cornerSide === 'left' ? 'left' : 'right') : corner ? (cornerSide === 'left' ? 'left' : 'right') : 'center',
     fontFamily,
     color: '#fff',
@@ -66,8 +72,8 @@ export const PriceScene: React.FC<{ backdrop: string; brandColor: string; fromLa
       {showContent ? (
       <div style={containerStyle}>
         <Reveal delay={0}><div style={{ fontSize: sz(narrow ? (fastReveal ? 40 : 34) : 46), fontWeight: 800, letterSpacing: narrow ? 6 : 10 }}>{fromLabel}</div></Reveal>
-        <div style={{ background: brandColor, padding: sideRail ? '7px 14px' : '8px 34px', borderRadius: 14, display: 'inline-block', margin: '6px 0', maxWidth: '100%', fontSize: sz(pricePx), fontWeight: 900, lineHeight: 1.05, opacity: Math.min(1, pop * 2), transform: priceScale === 1 ? undefined : `scale(${priceScale})`, transformOrigin: sideRail ? (cornerSide === 'right' ? '100% 50%' : '0% 50%') : '50% 50%', boxSizing: 'border-box' }}>{currencyPrefix}{amount.toLocaleString('en-US')}</div>
-        <Reveal delay={fastReveal ? 4 : 14}><div style={{ display: 'inline-block', background: '#fff', color: brandColor, padding: sideRail ? '8px 14px' : '10px 28px', borderRadius: 8, fontSize: sz(qualPx), fontWeight: 800, letterSpacing: sideRail ? 1 : 2, textWrap: 'balance', maxWidth: '100%', boxSizing: 'border-box' }}>{qualifier}</div></Reveal>
+        <div style={{ background: brandColor, padding: sideRail ? '7px 14px' : '8px 34px', borderRadius: 14, display: sideRail ? 'block' : 'inline-block', margin: '6px 0', width: sideRail ? '100%' : undefined, maxWidth: '100%', fontSize: sz(pricePx), fontWeight: 900, lineHeight: 1.05, textAlign: sideRail ? 'center' : undefined, whiteSpace: 'nowrap', overflow: sideRail ? 'hidden' : undefined, opacity: Math.min(1, pop * 2), transform: sideRail || priceScale === 1 ? undefined : `scale(${priceScale})`, transformOrigin: sideRail ? undefined : '50% 50%', boxSizing: 'border-box' }}>{priceLabel}</div>
+        <Reveal delay={fastReveal ? 4 : 14}><div style={{ display: sideRail ? 'block' : 'inline-block', background: '#fff', color: brandColor, padding: sideRail ? '8px 14px' : '10px 28px', borderRadius: 8, fontSize: sz(qualPx), fontWeight: 800, letterSpacing: sideRail ? 1 : 2, textWrap: 'balance', width: sideRail ? '100%' : undefined, maxWidth: '100%', textAlign: sideRail ? 'center' : undefined, boxSizing: 'border-box' }}>{qualifier}</div></Reveal>
         {typeof dateLine === 'string' ? <Reveal delay={fastReveal ? 7 : 22} style={{ marginTop: 34 }}><div style={{ fontSize: sz(dateLineFontSizeFor(dateLine, narrow ? 44 : 62, designWidth - 40)), fontWeight: 900, whiteSpace: sideRail ? 'normal' : 'nowrap', textWrap: sideRail ? 'balance' : undefined }}>{dateLine}</div></Reveal> : null}
         {footnote ? <Reveal delay={fastReveal ? 10 : 28}><div style={note.oneRow ? { ...footnoteStyle, whiteSpace: 'nowrap' } : footnoteStyle}>{footnote}</div></Reveal> : null}
       </div>
