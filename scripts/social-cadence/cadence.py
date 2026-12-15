@@ -3,6 +3,7 @@
 
 Commands
   validate                    sanity-check registry.json
+  diagnose [--json]           stage diagnosis per account (stages.json rules, facts profile)
   check [--facts F] [--json]  per account: target vs actual today vs 14d average vs stock
   board [--write] [--learning F]   write board rows `cadence-gap` (and `cadence-learning`) into the todo board
   render-tasks [--out DIR]    render task prompt files from templates (+ registry) into DIR
@@ -11,7 +12,7 @@ Commands
 Facts file: ~/.claude/social-cadence/facts/YYYY-MM-DD.json written by the daily facts task.
 A missing number is reported as unknown, never as 0 (lesson L22).
 """
-import argparse, datetime, glob, hashlib, json, os, re, shutil, sys
+import argparse, datetime, glob, hashlib, json, os, re, shutil, statistics, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser('~')
@@ -132,6 +133,69 @@ def check(reg, facts, today, ce_text=None):
     return rows
 
 
+def load_stages(path=None):
+    with open(path or os.path.join(HERE, 'stages.json'), encoding='utf-8') as f: return json.load(f)
+
+
+def diagnose(a, row, prof, st):
+    """Stage diagnosis for one account. prof = facts profile dict (may be empty). Unknown stays unknown."""
+    t, stages = st['thresholds'], st['stages']
+    ev, missing = [], []
+    fol, med, best, meas = prof.get('followers'), prof.get('median_views'), prof.get('best_views'), prof.get('measured_posts')
+    for k, v in (('粉丝数', fol), ('逐条播放中位数', med), ('最好一条播放', best), ('有读数的条数', meas)):
+        if v is None: missing.append(k)
+    if prof.get('throttle') is None: missing.append('限流迹象')
+    if row.get('stock_days') is None: missing.append('存货')
+    ratio = round(best / med, 1) if med and best else None
+    wins = prof.get('wins_2x')
+    key = None
+    if row['mode'] == 'paused' or row.get('std') == 'paused': key = 'paused'
+    elif meas is None or meas < t['min_measured_posts'] or (fol is None and med is None): key = 'insufficient'
+    else:
+        low = (fol is not None and fol < t['followers_cold']) or (fol is None and med is not None and med < t['reach_low_views'])
+        if low and (ratio is None or ratio < t['spike_ratio']): key = 'cold_start'
+        elif wins is not None and wins >= t['wins_needed_for_scaling'] and (row.get('stock_days') or 0) >= t['stock_days_scaling'] and prof.get('throttle') == 'none_seen': key = 'scaling'
+        elif ratio is not None and ratio >= t['spike_ratio']: key = 'finding_direction'
+        else: key = 'insufficient'
+    if fol is not None: ev.append(f'粉丝 {fol}')
+    if med is not None: ev.append(f'逐条播放中位 {med}')
+    if best is not None: ev.append(f'最好一条 {best}' + (f'（{ratio} 倍中位）' if ratio else ''))
+    if meas is not None: ev.append(f'有读数 {meas} 条')
+    if row.get('actual_7d') is not None: ev.append(f"近7天发 {row['actual_7d']} 条")
+    if row.get('stock_days') is not None: ev.append(f"存货 {row['stock_days']} 天")
+    if prof.get('src'): ev.append('来源：' + prof['src'])
+    s = stages[key]
+    std_week = (row['target'] * 7) if row.get('target') else row.get('target_week')
+    sugg, note = s['per_week'], ''
+    if key == 'insufficient' or key == 'paused': sugg = None
+    elif s['per_week'] == 'standard': sugg = [std_week, std_week] if std_week else None
+    if sugg and std_week and row.get('std') in ('decided', 'draft_wait_PM'):
+        if sugg[1] < std_week: sugg, note = [std_week, std_week], f'已定标准每周 {std_week} 条高于该阶段建议，保持标准，不降'
+        elif sugg[0] < std_week: sugg, note = [std_week, sugg[1]], f'下限抬到已定标准每周 {std_week} 条'
+    if sugg and std_week and sugg[1] > std_week: note = (note + '；' if note else '') + '上限高于已定标准，只是建议，要 PM 点头才改'
+    if sugg and not std_week: note = (note + '；' if note else '') + '该账号没有已定标准，建议数字只供参考'
+    return {'id': a['id'], 'stage': key, 'stage_name': s['name'], 'evidence': ev, 'missing': missing, 'suggest_per_week': sugg, 'suggest_note': note,
+            'mix': s['mix'], 'time_test': s['time_test'], 'learn': s['learn'], 'do': s['do'], 'dont': s['dont'], 'upgrade': s['upgrade'], 'teardown_focus': st['teardown_focus'][key]}
+
+
+def stage_line(d):
+    rng = '' if not d['suggest_per_week'] else f"，建议每周 {d['suggest_per_week'][0]}–{d['suggest_per_week'][1]} 条（建议，非定案）"
+    return f"阶段：{d['stage_name']}{rng}｜{d['mix']}"
+
+
+def load_profiles(path=None):
+    p = path or os.path.join(STATE, 'profiles.json')
+    if not os.path.exists(p): return {}
+    with open(p, encoding='utf-8') as f: return json.load(f).get('accounts', {})
+
+
+def diag_all(reg, rows, facts, st, profiles=None):
+    """profiles.json holds measured numbers per account with as_of and src; written by the daily facts task and the weekly teardown task."""
+    by = {r['id']: r for r in rows}
+    pf = load_profiles() if profiles is None else profiles
+    return [diagnose(a, by[a['id']], pf.get(a['id'], {}), st) for a in reg['accounts']]
+
+
 def fmt(v, unit=''):
     return '未知' if v is None else f'{v}{unit}'
 
@@ -157,7 +221,7 @@ def render_check(rows, today):
     return '\n'.join(lines)
 
 
-def board_item(rows, today, facts_path):
+def board_item(rows, today, facts_path, diags=None):
     low = [r for r in rows if r['stock_days'] is not None and r['stock_days'] < 3 and r['mode'] in ('scheduled_task', 'grok_order', 'server_auto')]
     notfound = [r for r in rows if r['std'] == 'not_found']
     draft = [r for r in rows if r['std'] == 'draft_wait_PM']
@@ -166,6 +230,9 @@ def board_item(rows, today, facts_path):
     unknown = [r for r in rows if r['actual_today'] is None and r['mode'] != 'paused']
     body = '；'.join(f"{r['client']} {r['platform']}（{std_text(r)}）今日{fmt(r['actual_today'])}/{gap_text(r)}/存货{fmt(r['stock_days'], '天')}" for r in rows if r['mode'] != 'paused')
     how = f'{today} 核对：{body}。'
+    if diags:
+        by = {d['id']: d for d in diags}
+        how += ' 阶段诊断：' + '；'.join(f"{r['client']} {r['platform']}【{by[r['id']]['stage_name']}】" for r in rows if r['mode'] != 'paused') + '（阶段建议数字只供参考，要 PM 点头才改发布量）。'
     if low: how += ' 存货不足 3 天：' + '、'.join(f"{r['client']} {r['platform']}" for r in low) + '（要补片）。'
     if unknown: how += ' 没读到：' + '、'.join(f"{r['client']} {r['platform']}" for r in unknown) + '。'
     if over: how += ' 实际远高于文档标准：' + '、'.join(f"{r['client']} {r['platform']}" for r in over) + '（' + over[0]['std_note'] + '）。'
@@ -216,9 +283,11 @@ def sync_check(reg, apply=False):
 def install():
     dst = os.path.join(HOME, '.claude/skills/social-cadence')
     os.makedirs(dst, exist_ok=True)
-    for f in ('cadence.py', 'registry.json', 'README.md'):
+    for f in ('cadence.py', 'registry.json', 'stages.json', 'README.md'):
         if os.path.exists(os.path.join(HERE, f)): shutil.copy(os.path.join(HERE, f), dst)
     shutil.copytree(os.path.join(HERE, 'tasks'), os.path.join(dst, 'tasks'), dirs_exist_ok=True)
+    sd = os.path.join(HOME, '.claude/skills/social-stage-diagnosis'); os.makedirs(sd, exist_ok=True)
+    shutil.copy(os.path.join(HERE, 'skills/social-stage-diagnosis/SKILL.md'), sd)
     skill = os.path.join(dst, 'SKILL.md')
     open(skill, 'w', encoding='utf-8').write('---\nname: social-cadence\ndescription: 社媒发布节奏流水线：登记表（账号×平台×每天条数×授权依据×负责任务）、每天核对缺口写进待办大屏、每周爆款拆解和学习写回。用户说「发布频次」「每天发几条」「社媒流水线」「爆款学习」时使用。源码在仓库 scripts/social-cadence/。\n---\n读 README.md；命令：python3 ~/.claude/skills/social-cadence/cadence.py validate|check|board|sync-check。对外发布只用登记表里写明授权依据的账号。\n')
     return dst
@@ -226,7 +295,7 @@ def install():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('cmd', choices=['validate', 'check', 'board', 'render-tasks', 'sync-check', 'install'])
+    ap.add_argument('cmd', choices=['validate', 'check', 'diagnose', 'board', 'render-tasks', 'sync-check', 'install'])
     ap.add_argument('--facts'); ap.add_argument('--registry'); ap.add_argument('--json', action='store_true')
     ap.add_argument('--write', action='store_true'); ap.add_argument('--apply', action='store_true')
     ap.add_argument('--out'); ap.add_argument('--learning'); ap.add_argument('--today'); ap.add_argument('--queue', default=CE_QUEUE)
@@ -235,13 +304,19 @@ def main():
     today = datetime.date.fromisoformat(a.today) if a.today else today_nz()
     if a.cmd == 'validate':
         e = validate(reg); print('\n'.join(e) if e else f"OK {len(reg['accounts'])} accounts, {len(reg['tasks'])} tasks"); sys.exit(1 if e else 0)
-    if a.cmd in ('check', 'board'):
+    if a.cmd in ('check', 'board', 'diagnose'):
         facts, fpath = latest_facts(a.facts)
         ce_text = open(a.queue, encoding='utf-8').read() if os.path.exists(a.queue) else None
         rows = check(reg, facts, today, ce_text)
+        if a.cmd == 'diagnose':
+            ds = diag_all(reg, rows, facts, load_stages())
+            if a.json: print(json.dumps(ds, ensure_ascii=False, indent=1)); return
+            for d, r in zip(ds, rows):
+                print(f"- {r['client']} {r['platform']}：{stage_line(d)}\n  依据：{'；'.join(d['evidence']) or '无'}\n  未知：{'、'.join(d['missing']) or '无'}｜{d['suggest_note']}")
+            return
         if a.cmd == 'check':
             print(json.dumps(rows, ensure_ascii=False, indent=1) if a.json else render_check(rows, today)); print(f'facts: {fpath or "没有 facts 文件"}'); return
-        items = [board_item(rows, today, fpath)]
+        items = [board_item(rows, today, fpath, diag_all(reg, rows, facts, load_stages()))]
         if a.learning:
             txt = open(a.learning, encoding='utf-8').read().strip()
             items.append({'id': 'cadence-learning', 'pri': 'P2', 'client': '各客户', 'area': '社媒', 'who': 'AI 窗口', 'what': '本周爆款学习结论（自动写回选题和脚本模板）',
