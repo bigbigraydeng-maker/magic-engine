@@ -587,7 +587,7 @@ describe('generateFollowUpDraft', () => {
       expect(r.draft.staffMailAt).toBeUndefined()
     })
 
-    it('release re-check: the same checks on the text a person sends — a number is theirs (warning), a new tour still fails', async () => {
+    it('release re-check of a text a person wrote or changed: a number is theirs (warning), a new tour still fails', async () => {
       const letter = (middle: string) => ({ subject: 'Following up on the itinerary', body: `Kia ora Nerita,\n\n${middle}\n\nWarm regards,\nAlex` })
       const clean = await checkFollowUpLetter('c1', 'p1', letter(NUDGE), at)
       if (!clean.ok) throw new Error(clean.message)
@@ -601,6 +601,111 @@ describe('generateFollowUpDraft', () => {
       const other = await checkFollowUpLetter('c1', 'p1', letter(`${NUDGE}\n\nYou may also like China Panorama.`), at)
       if (!other.ok) throw new Error(other.message)
       expect(statusOf(other.checks, 'staff_mail_tours')).toBe('fail')
+    })
+
+    it('🔴 the AI\'s own text released unchanged is held to the draft\'s rules: what was refused as a draft is refused at release', async () => {
+      const letter = (middle: string) => ({ subject: 'Following up', body: `Kia ora Nerita,\n\n${middle}\n\nWarm regards,\nAlex` })
+      const priced = letter('Best of China is from NZD $4,080 per person twin share.\n\nJust reply to this email.')
+      tables.crm_ai_letters = { ai_subject: priced.subject, ai_body: priced.body, ai_checks: [{ id: 'staff_mail_numbers' }] }
+      const asWritten = await checkFollowUpLetter('c1', 'p1', priced, { ...at, aiLetterId: 'ai-1' })
+      if (!asWritten.ok) throw new Error(asWritten.message)
+      expect(statusOf(asWritten.checks, 'staff_mail_numbers')).toBe('fail')
+      expect(statusOf(asWritten.checks, 'prices')).toBe('fail')
+
+      // A space added is not "a person changed it".
+      const spaced = await checkFollowUpLetter('c1', 'p1', { subject: priced.subject, body: `${priced.body} \n` }, { ...at, aiLetterId: 'ai-1' })
+      expect(spaced.ok && statusOf(spaced.checks, 'prices')).toBe('fail')
+
+      // A person changed another word and left the AI's price in: the price is still the AI's.
+      const edited = await checkFollowUpLetter('c1', 'p1', letter('Best of China is from NZD $4,080 per person twin share.\n\nDo reply to this email.'), { ...at, aiLetterId: 'ai-1' })
+      expect(edited.ok && statusOf(edited.checks, 'staff_mail_numbers')).toBe('fail')
+
+      // The AI's text had no price; the person wrote one in: theirs to send, shown as a warning, and a catalogue price is a known price.
+      tables.crm_ai_letters = { ai_subject: 'Following up', ai_body: letter('Did our email reach you?').body, ai_checks: [] }
+      const own = await checkFollowUpLetter('c1', 'p1', priced, { ...at, aiLetterId: 'ai-1' })
+      if (!own.ok) throw new Error(own.message)
+      expect(statusOf(own.checks, 'staff_mail_numbers')).toBe('warn')
+      expect(statusOf(own.checks, 'prices')).toBe('pass')
+
+      // No AI draft behind the text (a person wrote it): a warning.
+      const written = await checkFollowUpLetter('c1', 'p1', priced, at)
+      expect(written.ok && statusOf(written.checks, 'staff_mail_numbers')).toBe('warn')
+
+      // The AI draft cannot be read: judged as unchanged.
+      for (const readAiDraft of [async () => null, async () => { throw new Error('db down') }]) {
+        const blind = await checkFollowUpLetter('c1', 'p1', priced, { ...at, aiLetterId: 'ai-1', readAiDraft })
+        expect(blind.ok && statusOf(blind.checks, 'staff_mail_numbers')).toBe('fail')
+      }
+    })
+
+    it('🔴 at release, a staff mail may be behind the letter and the send log cannot be read → no check on a guess', async () => {
+      const text = { subject: 'Following up', body: 'Kia ora Nerita,\n\nDid our email reach you?\n\nWarm regards,\nAlex' }
+      const blind = await checkFollowUpLetter('c1', 'p1', text, { ...at, loadStaffMailEvidence: async () => 'read_failed' })
+      expect(blind).toMatchObject({ ok: false, reason: 'facts_unreadable' })
+      // The letter after a call does not depend on it.
+      expect((await checkFollowUpLetter('c1', 'p1', text, { ...at, postCall: true, loadStaffMailEvidence: async () => 'read_failed' })).ok).toBe(true)
+    })
+
+    it('🔴 the AI wrote the letter about a staff mail that no longer stands (the CRM sent something since) → unchanged, it is refused', async () => {
+      const text = { subject: 'Following up', body: 'Kia ora Nerita,\n\nBest of China is from NZD $4,080.\n\nWarm regards,\nAlex' }
+      const gone = { loadStaffMailEvidence: async () => ({ sendTimes: ['2026-11-04T00:00:03Z'], messages: [] }) }
+      const draft = (staffMode: boolean) => async () => ({ ...text, staffMode })
+      const stale = await checkFollowUpLetter('c1', 'p1', text, { ...at, ...gone, aiLetterId: 'ai-1', readAiDraft: draft(true) })
+      if (!stale.ok) throw new Error(stale.message)
+      expect(stale.checks.find((c) => c.id === 'staff_mail_read')).toMatchObject({ status: 'fail' })
+      // Changed by a person, or never a staff-mail draft: an ordinary letter, as before.
+      const changed = await checkFollowUpLetter('c1', 'p1', { ...text, body: `${text.body}\nPS thanks` }, { ...at, ...gone, aiLetterId: 'ai-1', readAiDraft: draft(true) })
+      expect(changed.ok && changed.checks.some((c) => c.id.startsWith('staff_mail_'))).toBe(false)
+      const ordinary = await checkFollowUpLetter('c1', 'p1', text, { ...at, ...gone, aiLetterId: 'ai-1', readAiDraft: draft(false) })
+      expect(ordinary.ok && ordinary.checks.some((c) => c.id.startsWith('staff_mail_'))).toBe(false)
+      // Read from the draft's own record: its checks say which kind of draft it was.
+      for (const [ai_checks, isStale] of [[[{ id: 'prices' }, { id: 'staff_mail_ok' }], true], [[{ id: 'prices' }], false], [null, false]] as const) {
+        tables.crm_ai_letters = { ai_subject: text.subject, ai_body: text.body, ai_checks }
+        const r = await checkFollowUpLetter('c1', 'p1', text, { ...at, ...gone, aiLetterId: 'ai-1' })
+        expect(r.ok && r.checks.some((c) => c.id === 'staff_mail_read' && c.status === 'fail')).toBe(isStale)
+      }
+    })
+
+    it('🔴 "the China Discovery tour" as the AI wrote it is refused at release too', async () => {
+      const text = { subject: 'Following up', body: 'Kia ora Nerita,\n\nWe sent you details about the China Discovery tour.\n\nJust reply to this email.\n\nWarm regards,\nAlex' }
+      const strict = await checkFollowUpLetter('c1', 'p1', text, { ...at, aiLetterId: 'ai-1', readAiDraft: async () => ({ ...text, staffMode: true }) })
+      expect(strict.ok && statusOf(strict.checks, 'staff_mail_details')).toBe('fail')
+    })
+
+    it('🔴 the release of a letter after a call is never judged as a staff-mail follow-up', async () => {
+      const text = { subject: 'Thank you for the call', body: 'Kia ora Nerita,\n\nThank you for the call. As we said, China Panorama may suit you too.\n\nWarm regards,\nAlex' }
+      const afterCall = await checkFollowUpLetter('c1', 'p1', text, { ...at, postCall: true })
+      if (!afterCall.ok) throw new Error(afterCall.message)
+      expect(afterCall.checks.some((c) => c.id.startsWith('staff_mail_'))).toBe(false)
+      const other = await checkFollowUpLetter('c1', 'p1', text, at)
+      expect(other.ok && statusOf(other.checks, 'staff_mail_tours')).toBe('fail')
+    })
+
+    it('🔴 the "staff mail" is a letter the CRM itself sent (the send log knows it) → the ordinary follow-up', async () => {
+      tables.conversations = [{ id: 'cv1', channel: 'email' }]
+      tables.conversation_outbound_log = [{ created_at: '2026-11-04T00:00:03Z' }]
+      const r = await generateFollowUpDraft('c1', 'p1', at)
+      if (!r.ok) throw new Error(r.message)
+      expect(r.draft.staffMailAt).toBeUndefined()
+      expect((askJson.mock.calls[0][0] as { system: string }).system).not.toContain('OUR LAST EMAIL')
+    })
+
+    it('🔴 the send log or the message thread cannot be read → the ordinary follow-up', async () => {
+      tables.conversations = [{ id: 'cv1', channel: 'email' }]
+      for (const table of ['conversations', 'conversation_messages', 'conversation_outbound_log']) {
+        tables[`${table}:error`] = true
+        const blind = await generateFollowUpDraft('c1', 'p1', at)
+        expect(blind.ok && blind.draft.staffMailAt, table).toBeUndefined()
+        delete tables[`${table}:error`]
+      }
+      const readable = await generateFollowUpDraft('c1', 'p1', at)
+      expect(readable.ok && readable.draft.staffMailAt).toBe('2026-11-04T00:00:00Z')
+      // More conversations than one read takes: later messages may be out of sight, so not a guess either.
+      tables.conversations = Array.from({ length: 50 }, (_, i) => ({ id: `cv${i}`, channel: 'email' }))
+      const tooMany = await generateFollowUpDraft('c1', 'p1', at)
+      expect(tooMany.ok && tooMany.draft.staffMailAt).toBeUndefined()
+      const failing = await generateFollowUpDraft('c1', 'p1', { ...at, loadStaffMailEvidence: async () => 'read_failed' })
+      expect(failing.ok && failing.draft.staffMailAt).toBeUndefined()
     })
 
     it('release re-check reads the whole mail too: a tour named only past the preview is not "a new tour"', async () => {

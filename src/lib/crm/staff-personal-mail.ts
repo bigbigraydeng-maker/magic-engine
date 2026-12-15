@@ -17,10 +17,27 @@ export interface MailRowLike {
   metadata: Record<string, unknown> | null
 }
 
-const FORWARD_SUBJECT = /^\s*(fw|fwd|转发|轉發|轉寄|转寄)\s*[:：]/i
+const FORWARD_SUBJECT = /^\s*(?:re\s*[:：]\s*)*(?:fw|fwd|转发|轉發|轉寄|转寄)\s*[:：]/i
 
 export function isStaffPersonalMail(r: MailRowLike): boolean {
   if (r.channel !== 'email' || r.direction !== 'outbound') return false
   if (isAutomatedTouch(r.source, r.metadata ?? {}) || typeof r.metadata?.counterparty !== 'string') return false
   return !FORWARD_SUBJECT.test(typeof r.metadata.subject === 'string' ? r.metadata.subject : '')
+}
+
+/** A send-log row this close AFTER a "staff mail" means that mail is the CRM's own letter, synced back from the mailbox. */
+export const SAME_MAIL_SLACK_MS = 30 * 60 * 1000
+/** …and a row up to this long BEFORE it too: a send that timed out can leave the outbox late. */
+export const SAME_MAIL_BEFORE_MS = 6 * 60 * 60 * 1000
+
+/**
+ * Is the mailbox mail at `mailMs` one the CRM itself sent (a template or an AI letter a person released)? The send
+ * log (`conversation_outbound_log`) knows those. A send time that cannot be read counts as "this one".
+ */
+export function sentByCrm(mailMs: number, sendTimes: readonly string[]): boolean {
+  return sendTimes.some((s) => {
+    const at = Date.parse(s)
+    const d = (Number.isFinite(at) ? at : mailMs) - mailMs
+    return d <= SAME_MAIL_SLACK_MS && d >= -SAME_MAIL_BEFORE_MS
+  })
 }

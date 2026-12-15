@@ -56,7 +56,7 @@
  */
 
 import type { ComposePreview } from '@/lib/microsoft/mail-send-new'
-import { isStaffPersonalMail } from '@/lib/crm/staff-personal-mail'
+import { isStaffPersonalMail, sentByCrm } from '@/lib/crm/staff-personal-mail'
 import { buildContactModel, type ContactRowLike, type StageMetaLike, type TouchpointRowLike } from '@/lib/crm/contact-model'
 import { localDayStartMs } from '@/lib/crm/day-list'
 import { contactCardTitle } from '@/lib/crm/display-name'
@@ -82,10 +82,6 @@ export const DEFAULT_LETTER_RULES: LetterRules = { quietDays: 14, onePerDays: 30
 /** Why a guest is on the list: the long quiet, or a personal mail of ours that got no answer. */
 export type LetterReason = 'quiet' | 'staff_mail'
 
-/** A send-log row this close to a "staff mail", either side, means that mail is the CRM's own letter (see the header). */
-const SAME_MAIL_SLACK_MS = 30 * 60 * 1000
-/** …and a row up to this long BEFORE it too: a send that timed out can leave the outbox late. Costs only a listing. */
-const SAME_MAIL_BEFORE_MS = 6 * 60 * 60 * 1000
 
 export type LetterStatus =
   | 'due'
@@ -147,7 +143,7 @@ export function staffMailWaiting(f: Pick<LetterFacts, 'staffMailAt' | 'lastActiv
   const activity = ms(f.lastActivityAt)
   if (mail === null || activity === null || activity > mail) return false
   // The send log knows this mail (or cannot be read): it is the CRM's own letter, not one staff wrote in the mailbox.
-  if ((f.sendTimes ?? []).some((s) => { const d = (ms(s) ?? mail) - mail; return d <= SAME_MAIL_SLACK_MS && d >= -SAME_MAIL_BEFORE_MS })) return false
+  if (sentByCrm(mail, f.sendTimes ?? [])) return false
   const age = now.getTime() - mail
   return age >= rules.staffMailDays * DAY_MS && age <= rules.staffMailMaxDays * DAY_MS
 }

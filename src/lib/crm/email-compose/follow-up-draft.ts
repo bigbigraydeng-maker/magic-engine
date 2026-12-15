@@ -39,8 +39,8 @@ import {
 import { readFollowUpWriterConfig, type FollowUpWriterConfig } from './follow-up-config'
 import { runFollowUpChecks, type CheckLine } from './follow-up-checks'
 import { namesTour, shortTourName } from './tour-name'
-import { buildStaffMailSystemPrompt, compactStaffMailChecks, renderStaffMailBlock, resolveStaffMailBasis, staffMailChecks, type StaffMailBasis } from './staff-mail-basis'
-import { fetchFullEmailBody } from '@/lib/crm/email-full-body'
+import { buildStaffMailSystemPrompt, compactStaffMailChecks, renderStaffMailBlock, staffMailChecks, STALE_STAFF_DRAFT, type StaffMailBasis } from './staff-mail-basis'
+import { judgeRelease, staffMailBasisFor, type StaffMailDeps } from './staff-mail-read'
 import { callReach, isSystemCall as isPhoneSystemCall, noteSaysReached, type PhoneTouch } from '@/lib/crm/ai-takeover/call-reach'
 
 export { runFollowUpChecks, type CheckLine } from './follow-up-checks'
@@ -73,15 +73,13 @@ export type FollowUpResult =
   | { ok: true; draft: FollowUpDraft }
   | { ok: false; reason: FollowUpFailure; message: string }
 
-export interface FollowUpDeps extends DraftDeps {
+export interface FollowUpDeps extends DraftDeps, StaffMailDeps {
   now?: () => Date
   /**
    * The letter that follows a phone call we just had (PM 2026-12-08). The person who made the call releases it, so the
    * call's points may be written before anyone marked them checked: reading the letter is the check.
    */
   postCall?: boolean
-  /** Reads the whole text of one mail from the mailbox (the sync keeps a preview). Null = could not: the preview is used. */
-  fetchMailBody?: (clientId: string, messageId: string) => Promise<string | null>
 }
 
 export interface FollowUpLink {
@@ -692,18 +690,13 @@ function checksForLetter(ctx: WriterContext, catalogue: { tours: PublishedTourFa
   })
 }
 
-/** The personal staff mail this guest has not answered (staff-mail-basis.ts), or null = the ordinary follow-up. */
-function staffMailBasisFor(clientId: string, ctx: WriterContext, now: Date, deps: Pick<FollowUpDeps, 'fetchMailBody'>): Promise<StaffMailBasis | null> {
-  return resolveStaffMailBasis({ touches: ctx.touches, messages: ctx.messages, now, readMail: (id) => (deps.fetchMailBody ?? fetchFullEmailBody)(clientId, id) })
-}
-
 export async function generateFollowUpDraft(clientId: string, contactId: string, deps: FollowUpDeps = {}): Promise<FollowUpResult> {
   const ctx = await loadWriterContext(clientId, contactId, deps.now ? deps.now() : new Date())
   if ('ok' in ctx) return ctx
   const catalogue = await loadCatalogue(clientId, ctx.today)
   const providerSettings = ctx.settings.providers.publishedTours ?? null
   const now = deps.now ? deps.now() : new Date()
-  const basis = deps.postCall === true ? null : await staffMailBasisFor(clientId, ctx, now, deps)
+  const basis = deps.postCall === true ? null : await staffMailBasisFor(clientId, contactId, ctx.touches, now, deps)
   const picks = basis ? [] : picksFor(ctx, catalogue.tours, providerSettings !== null)
   const subjects = previousSubjects(ctx.touches)
   const draft = await askForDraft(ctx, picks, subjects, deps, catalogue.tours, basis)
@@ -768,24 +761,29 @@ export function withoutSystemFraming(letter: string, a: { firstName: string | nu
 }
 
 export type LetterCheckResult = { ok: true; checks: CheckLine[] } | { ok: false; reason: FollowUpFailure; message: string }
+/** `aiLetterId`: the recorded AI draft this text was released from, if any (tells "as the AI wrote it" from "a person changed it"). */
+export type LetterCheckDeps = Pick<FollowUpDeps, 'now' | 'postCall'> & StaffMailDeps & { aiLetterId?: string | null }
 
 /**
  * The same checks, run again on the text a person is about to send (the AI's draft, or the draft after their edits).
  * No model is called. The whole letter is checked as it stands: greeting, body, links and sign-off together.
  */
-export async function checkFollowUpLetter(clientId: string, contactId: string, text: { subject: string; body: string }, deps: Pick<FollowUpDeps, 'now' | 'fetchMailBody'> = {}): Promise<LetterCheckResult> {
-  const ctx = await loadWriterContext(clientId, contactId, deps.now ? deps.now() : new Date())
+export async function checkFollowUpLetter(clientId: string, contactId: string, text: { subject: string; body: string }, deps: LetterCheckDeps = {}): Promise<LetterCheckResult> {
+  const now = deps.now ? deps.now() : new Date()
+  const ctx = await loadWriterContext(clientId, contactId, now)
   if ('ok' in ctx) return ctx.ok ? { ok: false, reason: 'facts_unreadable', message: UNREADABLE } : { ok: false, reason: ctx.reason, message: ctx.message }
   const catalogue = await loadCatalogue(clientId, ctx.today)
   if (!catalogue.readable) return { ok: false, reason: 'facts_unreadable', message: '暂时读不到团目录，没法检查这封信。稍后再试。' }
-  const picks = picksFor(ctx, catalogue.tours, (ctx.settings.providers.publishedTours ?? null) !== null)
-  const systemUrls = systemUrlsFor(ctx, catalogue.tours)
+  // Following up a staff mail (never the letter after a call): its checks hold for the released text too. The AI's
+  // own text, released unchanged, is held to the draft's rules: nothing from the catalogue backs it.
+  const j = await judgeRelease(clientId, contactId, ctx.touches, now, text, deps)
+  if (j.kind === 'unreadable') return { ok: false, reason: 'facts_unreadable', message: '暂时读不到这位客人的发信记录，没法检查这封信。稍后再试。' }
+  const strict = j.kind === 'staff' && j.unchanged
+  const picks = strict ? [] : picksFor(ctx, catalogue.tours, (ctx.settings.providers.publishedTours ?? null) !== null)
+  const systemUrls = strict ? [] : systemUrlsFor(ctx, catalogue.tours)
   // The body checks (spelling, length, "we spoke", off-sale tours…) read what was written, not what the system put
   // around it: a guest's name in the greeting may be in any script, and the sign-off is the client's own.
   const aiBody = withoutSystemFraming(text.body, { firstName: resolveFirstName(ctx.person.display_name), config: ctx.config, systemUrls })
-  // Following up a staff mail: its checks hold for the released text too (a number a person adds is theirs: a warning).
-  const now = deps.now ? deps.now() : new Date()
-  const basis = await staffMailBasisFor(clientId, ctx, now, deps)
-  const extra = basis ? compactStaffMailChecks(staffMailChecks({ aiBody, subject: text.subject, basis, tourNames: catalogue.tours.map((t) => t.name), business: ctx.identity.name, now, recheck: true })) : []
+  const extra = j.kind === 'staff' ? compactStaffMailChecks(staffMailChecks({ aiBody, subject: text.subject, basis: j.basis, tourNames: catalogue.tours.map((t) => t.name), business: ctx.identity.name, now, recheck: !j.unchanged, aiText: j.aiText })) : j.stale ? [STALE_STAFF_DRAFT] : []
   return { ok: true, checks: [...checksForLetter(ctx, catalogue, picks, { subject: text.subject, aiBody, letter: text.body, strippedFraming: false, systemUrls }), ...extra] }
 }

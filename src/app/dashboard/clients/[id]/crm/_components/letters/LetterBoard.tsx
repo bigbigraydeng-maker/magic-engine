@@ -45,7 +45,7 @@ function canTick(d: Draft): boolean {
 async function requestChecks(clientId: string, contactId: string, d: Draft): Promise<{ ok: true; checks: CheckLine[] } | { ok: false; message: string }> {
   try {
     const res = await fetch(`/api/clients/${clientId}/crm/contacts/${contactId}/email/compose/check`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ subject: d.subject, body: d.body }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ subject: d.subject, body: d.body, ...(d.aiLetterId ? { aiLetterId: d.aiLetterId } : {}) }),
     })
     const json = (await res.json().catch(() => ({}))) as { checks?: CheckLine[]; error?: string }
     if (!res.ok || !json.checks) return { ok: false, message: json.error ?? '暂时没法检查，稍后再试。' }
