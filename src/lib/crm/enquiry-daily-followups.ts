@@ -50,6 +50,9 @@ export interface FollowupsToday {
   firstCall: FirstCallRow[]
   secondCall: FollowupRow[]
   emailNoReply: FollowupRow[]
+  /** How many more guests our personal email got no reply from, emailed longer ago than the email lists by name
+   *  (within the activity window). One line with the number: names stay on the CRM list. Absent = not counted. */
+  emailNoReplyOlder?: number
   aiChanges: AiChangeRow[]
 }
 
@@ -77,12 +80,13 @@ export function followupsToday(
   touches: readonly TouchpointRowLike[],
   stageMeta: Map<string, StageMetaLike>,
   now: Date,
-): Pick<FollowupsToday, 'firstCall' | 'secondCall' | 'emailNoReply'> {
+): Pick<FollowupsToday, 'firstCall' | 'secondCall' | 'emailNoReply' | 'emailNoReplyOlder'> {
   const byContact = new Map<string, TouchpointRowLike[]>()
   for (const t of touches) byContact.set(t.contact_id, [...(byContact.get(t.contact_id) ?? []), t])
   const firstCall: FirstCallRow[] = []
   const secondCall: FollowupRow[] = []
   const emailNoReply: FollowupRow[] = []
+  let emailNoReplyOlder = 0
   for (const c of contacts) {
     if (c.ai_takeover_since) continue
     const own = byContact.get(c.id) ?? []
@@ -103,13 +107,16 @@ export function followupsToday(
       // CRM sent from a template or an AI draft are follow-ups themselves; the dry run listed dozens of those.
       if (lastMail === undefined || typeof lastMail.metadata?.counterparty !== 'string') continue
       const sinceMs = Date.parse(lastMail.occurred_at)
-      if (now.getTime() - sinceMs > EMAIL_NO_REPLY_EMAIL_DAYS * DAY_MS) continue
+      if (now.getTime() - sinceMs > EMAIL_NO_REPLY_EMAIL_DAYS * DAY_MS) {
+        emailNoReplyOlder += 1
+        continue
+      }
       emailNoReply.push({ contactId: c.id, name: digestName(c.display_name), sinceMs, calls: 0 })
     }
   }
   const byOldest = (a: FollowupRow, b: FollowupRow) => a.sinceMs - b.sinceMs || a.name.localeCompare(b.name)
   firstCall.sort((a, b) => a.sinceMs - b.sinceMs || a.name.localeCompare(b.name))
-  return { firstCall, secondCall: secondCall.sort(byOldest), emailNoReply: emailNoReply.sort(byOldest) }
+  return { firstCall, secondCall: secondCall.sort(byOldest), emailNoReply: emailNoReply.sort(byOldest), emailNoReplyOlder }
 }
 
 type RawTouch = Omit<TouchpointRowLike, 'direction'> & { direction: string | null }
