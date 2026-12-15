@@ -433,7 +433,8 @@ export function resolveEndCard(input: {
 }): ResolvedEndCard {
   const spec = input.spec ?? {}
   const fallback = fallbackCtaLine(input.chinese === true)
-  const cta = trimmed(spec.cta) || fallback
+  const endTitle = trimmed(input.title)
+  const cta = trimmed(spec.cta) || endTitle || fallback
   const contact = trimmed(spec.contact)
   const brandName = trimmed(spec.brandName)
   const logoFile = trimmed(input.logoFile)
@@ -443,7 +444,7 @@ export function resolveEndCard(input: {
     brandName,
     logoFile,
     monogram: firstGlyph(brandName || cta),
-    fallbackCta: cta === fallback && !trimmed(spec.cta),
+    fallbackCta: cta === fallback && !trimmed(spec.cta) && !endTitle,
   }
 }
 
@@ -453,11 +454,10 @@ function endingOf(props: Record<string, unknown>): EndingKind {
   return 'none'
 }
 
-function endTitleOf(props: Record<string, unknown>): string | null {
+/** Postcard end.title for the action button; list revealTitle is not used here. */
+function endButtonTitleOf(props: Record<string, unknown>): string | null {
   const end = asRecord(props.end)
-  const title = end ? trimmed(end.title) : null
-  if (title) return title
-  return trimmed(props.revealTitle)
+  return end ? trimmed(end.title) : null
 }
 
 function isSpec<T extends object>(value: false | T | undefined): value is T {
@@ -497,7 +497,7 @@ export function resolveFramePlan(template: string, props: Record<string, unknown
   const endCard = endCardActive(template, frame, ending, props)
     ? resolveEndCard({
         spec: specOfEnd(frame),
-        title: endTitleOf(props),
+        title: endButtonTitleOf(props),
         logoFile: typeof props.logoFile === 'string' ? props.logoFile : null,
         chinese,
       })
@@ -530,7 +530,7 @@ export function extraCaptionLines(template: string, props: Record<string, unknow
     const spec = specOfEnd(frame)
     const resolved = resolveEndCard({
       spec,
-      title: endTitleOf(props),
+      title: endButtonTitleOf(props),
       logoFile: typeof props.logoFile === 'string' ? props.logoFile : null,
       chinese,
     })

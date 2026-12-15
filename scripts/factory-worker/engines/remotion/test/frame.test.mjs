@@ -222,10 +222,10 @@ describe('end card fallbacks', () => {
     assert.equal(card.monogram, 'L')
   })
 
-  test('reveal or end title does not replace the action button copy', () => {
+  test('an end title is the action, and a missing logo uses the brand initial', () => {
     const card = resolveEndCard({ title: 'See the route', spec: { brandName: '示例客户' } })
-    assert.equal(card.cta, FALLBACK_CTA)
-    assert.equal(card.fallbackCta, true)
+    assert.equal(card.cta, 'See the route')
+    assert.equal(card.fallbackCta, false)
     assert.equal(card.brandName, '示例客户')
     assert.equal(card.logoFile, null)
     assert.equal(card.monogram, '示')
@@ -290,9 +290,9 @@ describe('template switches', () => {
     const props = postcardBase()
     const plan = resolveFramePlan('postcard', props)
     assert.deepEqual(plan.hook?.lines.map((line) => line.text), ['QUIET', 'HARBOUR'])
-    assert.equal(plan.endCard?.cta, FALLBACK_CTA)
+    assert.equal(plan.endCard?.cta, 'See the route')
     assert.equal(plan.endCard?.logoFile, 'logo.png')
-    assert.deepEqual(extraCaptionLines('postcard', props), [FALLBACK_CTA])
+    assert.deepEqual(extraCaptionLines('postcard', props), [])
   })
 
   test('caption extras match the worker copy of the same rules', () => {
