@@ -10,7 +10,7 @@ description: 每天只读收集 CTS、ChinaExpress、大瑞各账号近 14 天�
 2. cts-youtube：同库 youtube_publish_receipts 近 14 天，只数 stage='public_step' 且 status 不是 blocked 的；全是 blocked 就 daily 写 {今天:0}，note 写「只有 staging，没有公开发布」。
 3. cts-instagram：目前没有可读来源，不写 daily，note 写「未读」。
 4. chinaexpress-facebook：新版库 thecxfwmqgmcopkiqrsm，`core.content_publications` 里 customer 名为 ChinaExpress、channel='facebook'、status='published'，按 published_at 的新西兰日期数，近 14 天。
-5. dari-youtube：同新版库 `core.creator_stats_snapshots` 取 source='auto' 最新一行，payload->'items'->'YouTube' 里 at 按新西兰日期数；快照窗口之前的日期不当 0，用 since 标出窗口起点。dari-tiktok：快照里没有 TikTok 条目或写着未登录 → 不写 daily，note 写「TikTok Studio 未登录，未读」。
+5. dari-youtube：同新版库 `core.creator_stats_snapshots` 取 source='auto' 最新一行，payload->'items'->'YouTube' 里 at 按新西兰日期数；快照窗口之前的日期不当 0，用 since 标出窗口起点。dari-tiktok（@bigbigray923）：不登录、不用 TikTok Studio。用 Apify 读公开主页：call-actor `clockworks/tiktok-profile-scraper`，input `{"profiles":["bigbigray923"],"resultsPerPage":30,"shouldDownloadVideos":false,"shouldDownloadCovers":false}`，callOptions `maxTotalChargeUsd: 0.5`（与仓库 `src/lib/apify/social-scraper.ts` 的 scrapeTiktokProfile 同一个读取方式）。从结果里按 createTimeISO 换算新西兰日期数每天几条，逐条播放取 playCount，粉丝取 authorMeta.fans。读不到（报错、0 条、账号名对不上）→ 不写 daily，note 写原因，算「未知」，不算 0。不要再让 PM 扫码。
 5b. 顺手更新 `~/.claude/social-cadence/profiles.json`：dari-youtube 的粉丝、逐条播放中位数、最好一条、有读数条数、≥2 倍中位数条数（来自同一份快照）；chinaexpress-facebook 用 ME 连接器 get_post_performance(customer=chinaexpress, days=14) 取有回读的条数、中位数、最好一条。读不到的字段保持原值不动并写 as_of，不估。
 6. chinaexpress-tiktok / chinaexpress-youtube：不用你读，脚本直接读队列文件。
 7. 写完跑 `python3 ~/.claude/skills/social-cadence/cadence.py check --facts <刚写的文件>` 读回，核对能读进去、数字和你查到的一致。
