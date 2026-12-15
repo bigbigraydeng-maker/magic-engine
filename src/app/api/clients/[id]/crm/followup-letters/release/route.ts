@@ -58,7 +58,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     const still = await checkLetterRelease(await createLetterListDeps(supabaseAdmin, params.id, now), { contactId, requestId }, now)
     // `final`: editing the letter cannot change this answer, so the page does not offer "fix and send again".
     if (!still.ok) return NextResponse.json({ error: still.message, reason: still.reason, final: still.reason !== 'mail_check' }, { status: 409 })
-    const checked = await checkFollowUpLetter(params.id, contactId, { subject, body })
+    const checked = await checkFollowUpLetter(params.id, contactId, { subject, body }, { aiLetterId: ai.id })
     if (!checked.ok) return NextResponse.json({ error: `这封信现在没法检查，没有发：${checked.message}`, reason: checked.reason }, { status: 409 })
     const failed = checked.checks.filter((c) => c.status === 'fail')
     if (failed.length > 0) {

@@ -56,6 +56,8 @@ describe('PostCallLetterBoard', () => {
     expect(release.disabled).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: '重新检查' }))
     expect(await screen.findByText(/价格：对不上/)).toBeTruthy()
+    // Checked as the letter after a call, as its release will be: never as the follow-up to a staff mail.
+    expect(posts.find((p) => p.url.endsWith('/email/compose/check'))?.body).toMatchObject({ body: 'New text NZ$1', postCall: true })
     expect(release.disabled).toBe(true)
     expect(posts.every((p) => !p.url.endsWith('/release'))).toBe(true)
   })
