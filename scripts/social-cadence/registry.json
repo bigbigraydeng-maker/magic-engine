@@ -1,0 +1,201 @@
+{
+ "_doc": "Single source of truth for social cadence. account x platform x daily target x authorization x owner task. Targets come only from documented standards: standard_source says where; standard_status = decided | draft_wait_PM (draft, needs PM to reply 定) | not_found (no standard found; never invent one) | paused. Edit here, then run cadence.py validate / sync-check.",
+ "tz": "Pacific/Auckland",
+ "accounts": [
+  {
+   "id": "cts-facebook",
+   "client": "CTS",
+   "platform": "Facebook",
+   "handle": "CTS Tours NZ page",
+   "mode": "server_auto",
+   "target_per_day": null,
+   "authorization": "PM 2026-12-11 standing: CTS scheduled and reviewed image/short-video posts publish without asking (Facebook and Instagram pages only)",
+   "owner_task": "server:daily_plan_auto_publish (old ME)",
+   "actual_reader": "sql:old_me:daily_plan_auto_publish_attempts",
+   "stock_reader": "sql:old_me:daily_plan_auto_publish_auth",
+   "peers": [
+    "search:china tour new zealand",
+    "search:china travel from new zealand"
+   ],
+   "target_per_week": 6,
+   "standard_status": "decided",
+   "standard_source": "docs/clients/cts/2026-11-05-cts-facebook-execution-plan-nov-dec.md L45-47: Reel 3/week (Mon/Wed/Fri 18:00) + 图文 3/week; Story 3/day (08:30/12:00/20:00) is tracked separately by cts-story-result-checker. Newer than docs/clients/cts/2026-10-14-four-week-content-calendar-1026-1122.md (Post 2/day baseline), so 11-05 wins",
+   "standard_note": "ACTUAL MISMATCH (unverified cause): daily-plan auto publish shows 4 posts/day at 08:00/12:30/16:00/19:30 since 12-13, about 28/week vs the 6/week standard. No document found that sets 4/day."
+  },
+  {
+   "id": "cts-instagram",
+   "client": "CTS",
+   "platform": "Instagram",
+   "handle": "CTS IG page",
+   "mode": "server_auto",
+   "target_per_day": null,
+   "authorization": "PM 2026-12-11 standing (same as cts-facebook)",
+   "owner_task": "server:daily_plan_auto_publish (old ME)",
+   "actual_reader": "unknown",
+   "stock_reader": "unknown",
+   "peers": [],
+   "target_per_week": null,
+   "standard_status": "not_found",
+   "standard_source": "none found: 11-05 plan says Instagram/TikTok/YouTube out of scope; 10-15 one-pager says reuse files only, no publishing",
+   "standard_note": ""
+  },
+  {
+   "id": "cts-youtube",
+   "client": "CTS",
+   "platform": "YouTube",
+   "handle": "CTS YouTube",
+   "mode": "draft_only",
+   "target_per_day": null,
+   "authorization": "none for public publish: receipts show staging only; cts-youtube-documentary-link only links private uploads",
+   "owner_task": "cts-youtube-documentary-link",
+   "actual_reader": "sql:old_me:youtube_publish_receipts",
+   "stock_reader": "unknown",
+   "peers": [],
+   "target_per_week": null,
+   "standard_status": "not_found",
+   "standard_source": "none found: 10-15 one-pager says file only, not published; project-cts-youtube-plan-2026-11-20 is an ad-promotion plan, not a posting cadence",
+   "standard_note": ""
+  },
+  {
+   "id": "chinaexpress-facebook",
+   "client": "ChinaExpress",
+   "platform": "Facebook",
+   "handle": "ChinaExpress page 1388312787706877",
+   "mode": "server_auto",
+   "target_per_day": 6,
+   "authorization": "existing ChinaExpress new-ME flow (review then ME publish)",
+   "owner_task": "server:new_me_publish",
+   "actual_reader": "sql:new_me:content_publications",
+   "stock_reader": "unknown",
+   "peers": [],
+   "target_per_week": null,
+   "standard_status": "decided",
+   "standard_source": "PM 2026-12-06: at least 6/day = 1 image post + 2 Reel + 3 Story (memory project-chinaexpress-six-per-day-definition-2026-12-06); supersedes 12-01 setting of 1/day",
+   "standard_note": ""
+  },
+  {
+   "id": "chinaexpress-tiktok",
+   "client": "ChinaExpress",
+   "platform": "TikTok",
+   "handle": "@china.express95",
+   "mode": "scheduled_task",
+   "target_per_day": 1,
+   "authorization": "PM 2026-12-10 social daily publishing + 2026-12-06 standing, via chinaexpress-tiktok-youtube-daily; only videos already public on Facebook",
+   "owner_task": "chinaexpress-tiktok-youtube-daily",
+   "actual_reader": "file:ce_queue",
+   "stock_reader": "file:ce_queue",
+   "peers": [
+    "@loadlast",
+    "@forrestinchina",
+    "@china_logistics_wendy"
+   ],
+   "target_per_week": null,
+   "standard_status": "decided",
+   "standard_source": "scheduled task chinaexpress-tiktok-youtube-daily + queue.md rules: 1 per platform per day",
+   "standard_note": ""
+  },
+  {
+   "id": "chinaexpress-youtube",
+   "client": "ChinaExpress",
+   "platform": "YouTube",
+   "handle": "@chinaexpressnz",
+   "mode": "scheduled_task",
+   "target_per_day": 1,
+   "authorization": "same as chinaexpress-tiktok",
+   "owner_task": "chinaexpress-tiktok-youtube-daily",
+   "actual_reader": "file:ce_queue",
+   "stock_reader": "file:ce_queue",
+   "peers": [],
+   "target_per_week": null,
+   "standard_status": "decided",
+   "standard_source": "same as chinaexpress-tiktok",
+   "standard_note": ""
+  },
+  {
+   "id": "dari-youtube",
+   "client": "Dari",
+   "platform": "YouTube",
+   "handle": "Dari personal channel",
+   "mode": "grok_order",
+   "target_per_day": null,
+   "authorization": "PM 2026-12-12 standing: Dari personal account, edited + self-checked + logo, publish when Grok opens a publish order",
+   "owner_task": "Grok publish order (no scheduled task publishes)",
+   "actual_reader": "sql:new_me:creator_stats_snapshots.auto",
+   "stock_reader": "dir:dari_cut",
+   "peers": [],
+   "target_per_week": 3,
+   "standard_status": "decided",
+   "standard_source": "~/.claude/skills/dari-platform-cut/platform-playbook.md section 4 table: YouTube Shorts 3/week; PM replied 定 on 2026-12-15 (scope: that playbook only); review on 2026-12-29",
+   "standard_note": "weekly figure is the playbook author assumption, not measured",
+   "standard_review_on": "2026-12-29"
+  },
+  {
+   "id": "dari-tiktok",
+   "client": "Dari",
+   "platform": "TikTok",
+   "handle": "Dari personal TikTok",
+   "mode": "grok_order",
+   "target_per_day": null,
+   "authorization": "PM 2026-12-12 standing (same as dari-youtube)",
+   "owner_task": "Grok publish order",
+   "actual_reader": "unknown: TikTok Studio logged out at last snapshot",
+   "stock_reader": "dir:dari_cut",
+   "peers": [],
+   "target_per_week": null,
+   "standard_status": "not_found",
+   "standard_source": "platform-playbook.md has no TikTok cadence row (only cover/hook rule at L98)",
+   "standard_note": ""
+  },
+  {
+   "id": "dari-xhs",
+   "client": "Dari",
+   "platform": "Xiaohongshu",
+   "handle": "Dari XHS",
+   "mode": "paused",
+   "paused_until": "2026-12-21",
+   "target_per_day": 0,
+   "authorization": "PM 2026-12-14 paused one week; only PM saying so resumes it",
+   "owner_task": "none",
+   "actual_reader": "unknown",
+   "stock_reader": "unknown",
+   "peers": [],
+   "target_per_week": null,
+   "standard_status": "paused",
+   "standard_source": "PM 2026-12-14 paused one week",
+   "standard_note": ""
+  }
+ ],
+ "tasks": [
+  {
+   "id": "social-cadence-facts-daily",
+   "cron": "20 8 * * *",
+   "what": "read-only: collect per-account 14-day actual posts into facts json",
+   "template": "tasks/facts-daily.md"
+  },
+  {
+   "id": "social-cadence-stock-daily",
+   "cron": "40 8 * * *",
+   "what": "read-only: compute target vs actual vs stock, write board gap row and restock reminders",
+   "template": "tasks/stock-daily.md"
+  },
+  {
+   "id": "social-viral-teardown-weekly",
+   "cron": "0 10 * * 1",
+   "what": "read-only: tear down own top posts (14d) plus peer viral posts per account",
+   "template": "tasks/teardown-weekly.md"
+  },
+  {
+   "id": "social-learning-writeback-weekly",
+   "cron": "30 14 * * 1",
+   "what": "write learned rules back to topic/script templates and one board page",
+   "template": "tasks/writeback-weekly.md"
+  }
+ ],
+ "reused_tasks": [
+  "chinaexpress-tiktok-youtube-daily",
+  "dari-channels-daily-data",
+  "dari-good-posts-weekly",
+  "daily-youtube-ads-learning",
+  "cts-youtube-documentary-link"
+ ]
+}
