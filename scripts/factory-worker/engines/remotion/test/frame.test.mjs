@@ -222,10 +222,10 @@ describe('end card fallbacks', () => {
     assert.equal(card.monogram, 'L')
   })
 
-  test('an end title is the action, and a missing logo uses the brand initial', () => {
+  test('reveal or end title does not replace the action button copy', () => {
     const card = resolveEndCard({ title: 'See the route', spec: { brandName: '示例客户' } })
-    assert.equal(card.cta, 'See the route')
-    assert.equal(card.fallbackCta, false)
+    assert.equal(card.cta, FALLBACK_CTA)
+    assert.equal(card.fallbackCta, true)
     assert.equal(card.brandName, '示例客户')
     assert.equal(card.logoFile, null)
     assert.equal(card.monogram, '示')
@@ -260,6 +260,18 @@ describe('template switches', () => {
     assert.equal(endCardActive('postcard', { endCard: { cta: '了解更多' } }, 'price'), true)
   })
 
+  test('list price tail end card uses channel cta or Learn more, not revealTitle', () => {
+    const list = JSON.parse(fs.readFileSync(new URL('../examples/sydney-apartment.props.json', import.meta.url), 'utf8'))
+    const plan = resolveFramePlan('list', list)
+    assert.equal(plan.endCard?.cta, FALLBACK_CTA)
+    assert.notEqual(plan.endCard?.cta, list.revealTitle)
+    const withChannel = resolveFramePlan('list', {
+      ...list,
+      frame: { endCard: { cta: 'Book now' } },
+    })
+    assert.equal(withChannel.endCard?.cta, 'Book now')
+  })
+
   test('list, montage, datacard and atmosphere stay off until a frame object opts in', () => {
     for (const template of ['datacard', 'atmosphere']) {
       assert.equal(hookActive(template, undefined), false)
@@ -278,9 +290,9 @@ describe('template switches', () => {
     const props = postcardBase()
     const plan = resolveFramePlan('postcard', props)
     assert.deepEqual(plan.hook?.lines.map((line) => line.text), ['QUIET', 'HARBOUR'])
-    assert.equal(plan.endCard?.cta, 'See the route')
+    assert.equal(plan.endCard?.cta, FALLBACK_CTA)
     assert.equal(plan.endCard?.logoFile, 'logo.png')
-    assert.deepEqual(extraCaptionLines('postcard', props), [])
+    assert.deepEqual(extraCaptionLines('postcard', props), [FALLBACK_CTA])
   })
 
   test('caption extras match the worker copy of the same rules', () => {

@@ -97,7 +97,9 @@ function interleaveBrollShots(
       beatsLeft -= PERSON_CHUNK_BEATS;
       const br = broll[brollRot % broll.length];
       brollRot += 1;
+      const brollBeatStart = timelineBeat;
       out.push({ clip: br, beats: BROLL_BEATS });
+      personSourceFrame += beatSpanFrames(props, brollBeatStart, BROLL_BEATS);
       timelineBeat += BROLL_BEATS;
       beatsLeft -= BROLL_BEATS;
     }

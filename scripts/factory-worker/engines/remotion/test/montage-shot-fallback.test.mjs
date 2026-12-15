@@ -4,8 +4,10 @@ import assert from 'node:assert/strict'
 import {
   parseMontageReelProps,
   buildMontageSegments,
+  montageFrameOf,
   MONTAGE_MAX_HOLD_FRAMES,
 } from '../src/montage.ts'
+import { FPS } from '../src/timing.ts'
 
 import {
   enrichTestimonialMontage,
@@ -44,6 +46,20 @@ const narratedBase = () => {
 }
 
 describe('narrated shot length fallback', () => {
+  test('does not supplement from a different kind; slows down instead', () => {
+    const raw = narratedBase()
+    raw.clips = [
+      { file: 'a.mp4', tag: 'x', kind: 'street', source: 'stock', lenFrames: 200 },
+      { file: 'b.mp4', tag: 'y', kind: 'aerial', source: 'stock', lenFrames: 300 },
+      { file: 'c.mp4', tag: 'z', kind: 'detail', source: 'stock', lenFrames: 300 },
+      { file: 'd.mp4', tag: 'p', kind: 'person', source: 'own', lenFrames: 400 },
+    ]
+    raw.shots = [{ clip: 0, beats: 16, startSec: 0 }]
+    const segs = buildMontageSegments(parseMontageReelProps(raw))
+    assert.ok(segs.every((s) => s.clip === 0))
+    assert.ok(segs.some((s) => s.playbackRate !== undefined && s.playbackRate < 1))
+  })
+
   test('extends a slightly short clip with supplement from the same kind', () => {
     const raw = narratedBase()
     raw.clips[0].lenFrames = 100
@@ -106,6 +122,9 @@ describe('testimonial person startSec', () => {
     const personShots = enriched.shots.filter((s) => s.clip === 3)
     assert.ok(personShots.length >= 2)
     assert.equal(personShots[0].startSec, 2)
-    assert.ok((personShots[1].startSec ?? 0) > 2)
+    const beatSpan = (beatStart, beatLen) =>
+      montageFrameOf(props.beats, beatStart + beatLen) - montageFrameOf(props.beats, beatStart)
+    const expectedSecond = 2 + (beatSpan(0, 3) + beatSpan(3, 2)) / FPS
+    assert.equal(personShots[1].startSec ?? 0, expectedSecond)
   })
 })

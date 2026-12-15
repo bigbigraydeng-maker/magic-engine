@@ -273,10 +273,9 @@ export function frameCaptionParts(template, props) {
   }
   if (endCardIsActive(template, frame, ending, props ?? {})) {
     const spec = frame?.endCard && frame.endCard !== false ? frame.endCard : undefined
-    const title = endTitle(props ?? {})
     const ctaFallback = workOrderLooksChinese(props ?? {}) ? FALLBACK_CTA_ZH : FALLBACK_CTA
-    const cta = frameTrimmed(spec?.cta) || title || ctaFallback
-    if (cta === ctaFallback && !frameTrimmed(spec?.cta) && !title) pushExtra(end, ctaFallback)
+    const cta = frameTrimmed(spec?.cta) || ctaFallback
+    if (cta === ctaFallback && !frameTrimmed(spec?.cta)) pushExtra(end, ctaFallback)
     pushExtra(end, spec?.cta)
     pushExtra(end, spec?.contact)
     pushExtra(end, spec?.brandName)

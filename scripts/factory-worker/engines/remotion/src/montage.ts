@@ -776,20 +776,13 @@ function pickSupplementClip(
   shotIndex: number,
 ): number | null {
   const base = props.clips[shotClip];
-  const sameKind = indicesOf(props.clips, (c) => c.kind === base.kind);
-  const sameTag = indicesOf(props.clips, (c) => c.tag === base.tag);
-  const pools = [
-    sameKind.filter((i) => i !== shotClip && i !== prevClip),
-    sameTag.filter((i) => i !== shotClip && i !== prevClip),
-    props.clips.map((_, i) => i).filter((i) => i !== shotClip && i !== prevClip),
-  ];
-  for (const pool of pools) {
-    if (pool.length === 0) {
-      continue;
-    }
-    return pool[shotIndex % pool.length];
+  const pool = indicesOf(props.clips, (c) => c.kind === base.kind).filter(
+    (i) => i !== shotClip && i !== prevClip,
+  );
+  if (pool.length === 0) {
+    return null;
   }
-  return null;
+  return pool[shotIndex % pool.length];
 }
 
 function buildNarratedShotSegments(

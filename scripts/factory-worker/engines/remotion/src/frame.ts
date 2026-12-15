@@ -433,7 +433,7 @@ export function resolveEndCard(input: {
 }): ResolvedEndCard {
   const spec = input.spec ?? {}
   const fallback = fallbackCtaLine(input.chinese === true)
-  const cta = trimmed(spec.cta) || trimmed(input.title) || fallback
+  const cta = trimmed(spec.cta) || fallback
   const contact = trimmed(spec.contact)
   const brandName = trimmed(spec.brandName)
   const logoFile = trimmed(input.logoFile)
@@ -443,7 +443,7 @@ export function resolveEndCard(input: {
     brandName,
     logoFile,
     monogram: firstGlyph(brandName || cta),
-    fallbackCta: cta === fallback && !trimmed(spec.cta) && !trimmed(input.title),
+    fallbackCta: cta === fallback && !trimmed(spec.cta),
   }
 }
 
