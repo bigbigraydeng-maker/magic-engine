@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { dateLineFontSizeFor, priceFontSizeFor } from '../src/priceSize.ts'
+import { captionFontSizeFor, dateLineFontSizeFor, priceFontSizeFor } from '../src/priceSize.ts'
 
 test('legacy (non-fit) sizing is unchanged: 9 chars or fewer keep the base size', () => {
   assert.equal(priceFontSizeFor('AB$', 3480, false), 170)
@@ -19,4 +19,11 @@ test('date line: short lines keep the base size, long ones shrink to one row', (
   assert.equal(dateLineFontSizeFor('DEPARTS 22 MARCH 2027', 62, 860), 62)
   const long = dateLineFontSizeFor('DEPARTURE 11 MARCH 2027', 62, 860)
   assert.ok(long < 62 && long >= 52, String(long))
+})
+
+test('caption: a phone call to action fits one row, long sentences keep the base size', () => {
+  const cta = captionFontSizeFor('CTS Tours. Call 0800 CTS 888.', 60, 960)
+  assert.ok(cta >= 48 && cta < 60, String(cta))
+  assert.equal(captionFontSizeFor('Hi, my name is Dave.', 60, 960), 60)
+  assert.equal(captionFontSizeFor('and all the fantastic sightseeing and snacks.', 60, 960), 60)
 })

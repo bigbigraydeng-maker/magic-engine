@@ -1,4 +1,5 @@
 import React from 'react'
+import { captionFontSizeFor } from './priceSize'
 import { AbsoluteFill, Audio, interpolate, OffthreadVideo, Sequence, staticFile, useCurrentFrame, useVideoConfig } from 'remotion'
 import { Logo } from './components'
 import { FrameOverlay } from './FrameOverlay'
@@ -75,13 +76,13 @@ const Caption: React.FC<{ word: MontageWord; dur: number }> = ({ word, dur }) =>
   const frame = useCurrentFrame()
   const stage = useStage()
   const placed = stage.place({ left: 60, top: 1000, width: 960, fontSize: 60, lines: 3, lineHeight: 1.2 })
-  const fs = stage.fit(60, placed, 60)
+  const fs = stage.fit(captionFontSizeFor(word.text, 60, placed.width), placed, 60)
   const fadeIn = word.at === 0 ? 1 : interpolate(frame, [0, 6], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })
   const fadeOut = interpolate(frame, [dur - 6, dur], [1, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })
   const opacity = Math.min(fadeIn, fadeOut)
   return (
     <div style={{ position: 'absolute', left: placed.left, width: placed.width, top: placed.top, display: 'flex', justifyContent: 'center', opacity }}>
-      <div style={{ fontFamily, fontWeight: 800, fontSize: fs, color: '#fff', background: 'rgba(0,0,0,0.55)', borderRadius: 18, padding: `${fs * 0.3}px ${fs * 0.5}px`, lineHeight: 1.2, textAlign: 'center', textShadow: '0 2px 8px rgba(0,0,0,0.6)', maxWidth: placed.width }}>{word.text}</div>
+      <div style={{ fontFamily, fontWeight: 800, fontSize: fs, color: '#fff', background: 'rgba(0,0,0,0.55)', borderRadius: 18, padding: `${fs * 0.3}px ${fs * 0.5}px`, lineHeight: 1.2, textAlign: 'center', textShadow: '0 2px 8px rgba(0,0,0,0.6)', maxWidth: placed.width, textWrap: 'balance' }}>{word.text}</div>
     </div>
   )
 }
