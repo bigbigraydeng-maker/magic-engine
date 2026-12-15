@@ -61,6 +61,17 @@ describe('domains, exclusions and dedupe', () => {
     expect(r.excluded).toBe(1)
     expect(r.duplicates).toBe(2)
   })
+  it('names every dropped hit with its reason, so a run record can show which sites were let go', () => {
+    const known = new Set(['known.example'])
+    const hits = [hit('alpha.example'), hit('alpha.example'), hit('known.example'), hit('1688.com'), { url: 'not a url', domain: '', title: 'x' }]
+    const r = toCandidates(hits, 'q', P, known, new Set<string>())
+    expect(r.dropped).toEqual([
+      { url: 'https://alpha.example/', reason: 'duplicate_in_run' },
+      { url: 'https://known.example/', reason: 'already_known' },
+      { url: 'https://1688.com/', reason: 'excluded_host' },
+      { url: 'not a url', reason: 'invalid_url' },
+    ])
+  })
   it('picks the least recently run queries first, never-run ones before any run one', () => {
     const all = buildQueries(P, {}, 3)
     expect(all).toHaveLength(3)
