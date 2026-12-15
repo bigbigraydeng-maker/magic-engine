@@ -13,8 +13,8 @@ export const FALLBACK_CTA_ZH = '了解更多'
 export const DEFAULT_BRAND = '#14364A'
 /** Opening overlay length at 30 fps (2 seconds). */
 export const HOOK_WINDOW_FRAMES = 60
-/** End-card overlay length at 30 fps (2.5 seconds). */
-export const END_WINDOW_FRAMES = 75
+/** End-card overlay length at 30 fps (2 seconds). */
+export const END_WINDOW_FRAMES = 60
 
 export type HookStyle = 'kinetic' | 'stat' | 'question'
 export type CardZone = 'upper' | 'lower' | 'alternate'
@@ -235,11 +235,23 @@ export function hookActive(template: string, frame: FrameConfig | undefined): bo
   return HOOK_DEFAULT_ON.has(template)
 }
 
+function voiceoverActive(props?: Record<string, unknown>): boolean {
+  return props?.voiceover !== undefined && props?.voiceover !== null
+}
+
 /** True when the shared end card should play. Postcard defaults on only for a title ending, not a price card. */
-export function endCardActive(template: string, frame: FrameConfig | undefined, ending: EndingKind): boolean {
+export function endCardActive(
+  template: string,
+  frame: FrameConfig | undefined,
+  ending: EndingKind,
+  props?: Record<string, unknown>,
+): boolean {
   if (frame?.endCard === false) return false
   if (frame?.endCard && typeof frame.endCard === 'object') return true
-  return template === 'postcard' && ending === 'end'
+  if (template === 'postcard' && ending === 'end') return true
+  if (template === 'montage' && voiceoverActive(props)) return true
+  if (template === 'list' && ending === 'price') return true
+  return false
 }
 
 /** Pick a style from an explicit switch, else a question mark, else a number, else kinetic type. */
@@ -480,7 +492,7 @@ export function resolveFramePlan(template: string, props: Record<string, unknown
   const hook = hookActive(template, frame)
     ? resolveHook({ lines: sourceLines(template, props), spec: specOfHook(frame), chinese })
     : null
-  const endCard = endCardActive(template, frame, ending)
+  const endCard = endCardActive(template, frame, ending, props)
     ? resolveEndCard({
         spec: specOfEnd(frame),
         title: endTitleOf(props),
@@ -512,7 +524,7 @@ export function extraCaptionLines(template: string, props: Record<string, unknow
     pushSpec(bits, spec?.stat)
     pushSpec(bits, spec?.question)
   }
-  if (endCardActive(template, frame, ending)) {
+  if (endCardActive(template, frame, ending, props)) {
     const spec = specOfEnd(frame)
     const resolved = resolveEndCard({
       spec,

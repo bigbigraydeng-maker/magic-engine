@@ -1,0 +1,91 @@
+import { test, describe } from 'node:test'
+import assert from 'node:assert/strict'
+
+import {
+  parseMontageReelProps,
+  buildMontageSegments,
+  MONTAGE_MAX_HOLD_FRAMES,
+} from '../src/montage.ts'
+
+import {
+  enrichTestimonialMontage,
+  isSinglePersonTestimonial,
+  pickTestimonialHookLine,
+} from '../src/montage-testimonial.ts'
+
+import { computeMontageTiming } from '../src/montage.ts'
+import { endCardActive } from '../src/frame.ts'
+
+const narratedBase = () => {
+  const beats = []
+  for (let i = 0; i < 100; i++) {
+    beats.push(Math.round((0.07 + i * 0.488) * 1000) / 1000)
+  }
+  const clips = [
+    { file: 'a.mp4', tag: 'city', kind: 'street', source: 'stock', lenFrames: 140 },
+    { file: 'b.mp4', tag: 'city', kind: 'street', source: 'stock', lenFrames: 300 },
+    { file: 'c.mp4', tag: 'park', kind: 'detail', source: 'stock', lenFrames: 300 },
+    { file: 'd.mp4', tag: 'talk', kind: 'person', source: 'own', lenFrames: 400 },
+  ]
+  return {
+    brandColor: '#C8102E',
+    logoFile: 'logo.png',
+    musicFile: 'music/track.mp3',
+    beats,
+    totalBeats: 16,
+    fastBars: [],
+    placeTerms: [],
+    words: [{ at: 0, beats: 16, text: 'Short clip test line for fallback.', bg: 'black', rot: 0 }],
+    clips,
+    voiceover: { file: 'vo/n.mp3', gain: 1, duckMusicTo: 0.25 },
+    shots: [{ clip: 0, beats: 16, startSec: 0 }],
+  }
+}
+
+describe('narrated shot length fallback', () => {
+  test('extends a slightly short clip with supplement from the same kind', () => {
+    const raw = narratedBase()
+    raw.clips[0].lenFrames = 100
+    const props = parseMontageReelProps(raw)
+    const segs = buildMontageSegments(props)
+    assert.ok(segs.length >= 2)
+    assert.equal(segs[0].clip, 0)
+    assert.ok(segs.some((s) => s.clip === 1))
+  })
+
+  test('narrated montage defaults the end card on', () => {
+    const props = parseMontageReelProps(narratedBase())
+    assert.equal(endCardActive('montage', undefined, 'none', props), true)
+    const timing = computeMontageTiming(props)
+    assert.ok(timing.totalFrames - timing.contentFrames >= 60)
+  })
+})
+
+describe('testimonial montage enrich', () => {
+  test('detects single-person layout and adds hook + b-roll shots', () => {
+    const raw = narratedBase()
+    raw.clips = raw.clips.slice(0, 4)
+    raw.totalBeats = 16
+    raw.words = [
+      { at: 0, beats: 8, text: "Hi, I'm Helen from the desk.", bg: 'black', rot: 0 },
+      { at: 8, beats: 8, text: 'I really enjoy my stay here.', bg: 'black', rot: 0 },
+    ]
+    raw.shots = [{ clip: 3, beats: 16 }]
+    const props = parseMontageReelProps(raw)
+    assert.equal(isSinglePersonTestimonial(props), true)
+    assert.equal(pickTestimonialHookLine(props.words), 'I really enjoy my stay here.')
+    const enriched = enrichTestimonialMontage(props)
+    assert.ok(enriched.shots.length > 1)
+    assert.equal(enriched.frame?.hook?.text, 'I really enjoy my stay here.')
+  })
+})
+
+describe('narrated shot playback stretch', () => {
+  test('speeds up slightly when one clip is a few frames short', () => {
+    const raw = narratedBase()
+    raw.clips[1].lenFrames = 30
+    const props = parseMontageReelProps(raw)
+    const segs = buildMontageSegments(props)
+    assert.ok(segs.some((s) => s.playbackRate !== undefined && s.playbackRate > 1))
+  })
+})

@@ -217,10 +217,13 @@ function endingKind(props) {
   return 'none'
 }
 
-function endCardIsActive(template, frame, ending) {
+function endCardIsActive(template, frame, ending, props) {
   if (frame?.endCard === false) return false
   if (frame?.endCard && typeof frame.endCard === 'object') return true
-  return template === 'postcard' && ending === 'end'
+  if (template === 'postcard' && ending === 'end') return true
+  if (template === 'montage' && props?.voiceover !== undefined) return true
+  if (template === 'list' && ending === 'price') return true
+  return false
 }
 
 function sourceHookLines(template, props) {
@@ -268,7 +271,7 @@ export function frameCaptionParts(template, props) {
     pushExtra(bits, spec?.stat)
     pushExtra(bits, spec?.question)
   }
-  if (endCardIsActive(template, frame, ending)) {
+  if (endCardIsActive(template, frame, ending, props ?? {})) {
     const spec = frame?.endCard && frame.endCard !== false ? frame.endCard : undefined
     const title = endTitle(props ?? {})
     const ctaFallback = workOrderLooksChinese(props ?? {}) ? FALLBACK_CTA_ZH : FALLBACK_CTA

@@ -261,12 +261,17 @@ describe('template switches', () => {
   })
 
   test('list, montage, datacard and atmosphere stay off until a frame object opts in', () => {
-    for (const template of ['list', 'montage', 'datacard', 'atmosphere']) {
+    for (const template of ['datacard', 'atmosphere']) {
       assert.equal(hookActive(template, undefined), false)
       assert.equal(hookActive(template, { hook: {} }), true)
       assert.equal(endCardActive(template, undefined, 'none'), false)
       assert.equal(endCardActive(template, { endCard: {} }, 'price'), true)
     }
+    assert.equal(hookActive('montage', undefined), false)
+    assert.equal(endCardActive('montage', undefined, 'none'), false)
+    assert.equal(endCardActive('montage', undefined, 'none', { voiceover: { file: 'vo/x.mp3' } }), true)
+    assert.equal(endCardActive('list', undefined, 'price'), true)
+    assert.equal(endCardActive('list', { endCard: false }, 'price'), false)
   })
 
   test('a postcard plan uses the hook lines and the end title, with no invented caption lines', () => {
@@ -328,10 +333,10 @@ describe('postcard card position', () => {
 })
 
 describe('overlay windows', () => {
-  test('a normal reel gets 2s of hook and 2.5s of end card without overlap', () => {
+  test('a normal reel gets 2s of hook and 2s of end card without overlap', () => {
     const windows = overlayWindows(30 * 15)
     assert.equal(windows.hookFrames, 60)
-    assert.equal(windows.endFrames, 75)
+    assert.equal(windows.endFrames, 60)
     assert.ok(windows.endFrom >= windows.hookFrames)
   })
 })

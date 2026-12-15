@@ -1,5 +1,9 @@
 import { z } from 'zod';
+import { resolveFramePlan } from './frame.ts';
 import { FPS } from './timing.ts';
+import { enrichTestimonialMontage } from './montage-testimonial.ts';
+
+export { enrichTestimonialMontage, isSinglePersonTestimonial, pickTestimonialHookLine } from './montage-testimonial.ts';
 import {
   HEX_COLOR,
   CLIP_EXTS,
@@ -46,6 +50,14 @@ export const MONTAGE_NARRATED_MIN_CLIPS = 4;
 export const MONTAGE_CAPTION_MAX_CHARS = 64;
 /** Max beats a caption can span. */
 export const MONTAGE_CAPTION_MAX_BEATS = 16;
+/** Extra tail after content beats for narrated end cards (2 s at 30 fps). */
+export const MONTAGE_NARRATED_END_PAD_FRAMES = 60;
+/** Buffer frames reserved when checking clip length against a shot. */
+export const MONTAGE_SHOT_BUFFER_FRAMES = 2;
+/** Slowest allowed playback rate when stretching a short clip. */
+export const MONTAGE_MIN_PLAYBACK_RATE = 0.8;
+/** Max hold (freeze + push-in) extension when a shot is still short. */
+export const MONTAGE_MAX_HOLD_FRAMES = Math.round(1.5 * FPS);
 
 const SLUG = z
   .string()
@@ -547,11 +559,22 @@ export function montageFrameOf(beats: readonly number[], i: number): number {
   return Math.round(Math.max(0, beats[i]) * FPS) + MONTAGE_SYNC_SHIFT_FRAMES;
 }
 
+function narratedEndPadFrames(props: MontageReelProps): number {
+  if (!isNarrated(props)) {
+    return 0;
+  }
+  const plan = resolveFramePlan('montage', props as Record<string, unknown>);
+  return plan.endCard ? MONTAGE_NARRATED_END_PAD_FRAMES : 0;
+}
+
 /** Compute total frames and the logo start frame for a montage. */
 export function computeMontageTiming(
-  props: Pick<MontageReelProps, 'beats' | 'totalBeats' | 'logoMode'>,
-): { totalFrames: number; logoFrom: number } {
-  const totalFrames = montageFrameOf(props.beats, props.totalBeats);
+  props: Pick<MontageReelProps, 'beats' | 'totalBeats' | 'logoMode'> &
+    Partial<Pick<MontageReelProps, 'voiceover' | 'frame'>>,
+): { totalFrames: number; logoFrom: number; contentFrames: number } {
+  const contentFrames = montageFrameOf(props.beats, props.totalBeats);
+  const pad = narratedEndPadFrames(props as MontageReelProps);
+  const totalFrames = contentFrames + pad;
   if (totalFrames < MONTAGE_MIN_TOTAL_FRAMES) {
     throw new Error(
       `成片太短：只有 ${totalFrames} 帧，至少需要 ${MONTAGE_MIN_TOTAL_FRAMES} 帧`,
@@ -569,7 +592,7 @@ export function computeMontageTiming(
     props.logoMode === 'always'
       ? 0
       : montageFrameOf(props.beats, props.totalBeats - MONTAGE_LOGO_BEATS);
-  return { totalFrames, logoFrom };
+  return { totalFrames, logoFrom, contentFrames };
 }
 
 /** One rendered montage segment. */
@@ -580,6 +603,10 @@ export interface MontageSegment {
   start: number;
   bw: boolean;
   down: boolean;
+  /** Video speed; values below 1 stretch the clip (Remotion playbackRate). */
+  playbackRate?: number;
+  /** Hold the last source frame with a light push-in. */
+  freezeZoom?: boolean;
 }
 
 /** Deterministic pseudo-random number in [0, 1) from an integer seed. */
@@ -742,26 +769,150 @@ export function narrationDuckIntervals(props: MontageReelProps, totalFrames: num
   return out;
 }
 
+function pickSupplementClip(
+  props: MontageReelProps,
+  shotClip: number,
+  prevClip: number,
+  shotIndex: number,
+): number | null {
+  const base = props.clips[shotClip];
+  const sameKind = indicesOf(props.clips, (c) => c.kind === base.kind);
+  const sameTag = indicesOf(props.clips, (c) => c.tag === base.tag);
+  const pools = [
+    sameKind.filter((i) => i !== shotClip && i !== prevClip),
+    sameTag.filter((i) => i !== shotClip && i !== prevClip),
+    props.clips.map((_, i) => i).filter((i) => i !== shotClip && i !== prevClip),
+  ];
+  for (const pool of pools) {
+    if (pool.length === 0) {
+      continue;
+    }
+    return pool[shotIndex % pool.length];
+  }
+  return null;
+}
+
+function buildNarratedShotSegments(
+  props: MontageReelProps,
+  shot: MontageShot,
+  shotIndex: number,
+  from: number,
+  dur: number,
+  prevClip: number,
+): MontageSegment[] {
+  const start = Math.round((shot.startSec ?? 0) * FPS);
+  const clipIdx = shot.clip;
+  const len = props.clips[clipIdx].lenFrames;
+  const need = start + dur + MONTAGE_SHOT_BUFFER_FRAMES;
+  if (need <= len) {
+    return [{ from, dur, clip: clipIdx, start, bw: false, down: false }];
+  }
+
+  const supplement = pickSupplementClip(props, clipIdx, prevClip, shotIndex);
+  if (supplement !== null) {
+    const avail1 = len - start - MONTAGE_SHOT_BUFFER_FRAMES;
+    const dur1 = Math.max(1, Math.min(dur - 1, avail1));
+    const dur2 = dur - dur1;
+    const supLen = props.clips[supplement].lenFrames;
+    if (dur1 + dur2 === dur && dur2 + MONTAGE_SHOT_BUFFER_FRAMES <= supLen) {
+      return [
+        { from, dur: dur1, clip: clipIdx, start, bw: false, down: false },
+        {
+          from: from + dur1,
+          dur: dur2,
+          clip: supplement,
+          start: 0,
+          bw: false,
+          down: false,
+        },
+      ];
+    }
+  }
+
+  const sourceAvail = Math.max(0, len - start - MONTAGE_SHOT_BUFFER_FRAMES);
+  const rate = Math.max(
+    MONTAGE_MIN_PLAYBACK_RATE,
+    dur / Math.max(1, sourceAvail),
+  );
+  if (start + dur / rate + MONTAGE_SHOT_BUFFER_FRAMES <= len) {
+    return [
+      {
+        from,
+        dur,
+        clip: clipIdx,
+        start,
+        bw: false,
+        down: false,
+        playbackRate: Math.abs(rate - 1) < 0.01 ? undefined : rate,
+      },
+    ];
+  }
+
+  const videoDur = Math.min(
+    dur,
+    Math.floor(sourceAvail * MONTAGE_MIN_PLAYBACK_RATE),
+  );
+  const holdDur = dur - videoDur;
+  if (holdDur > MONTAGE_MAX_HOLD_FRAMES) {
+    const shortBy = holdDur - MONTAGE_MAX_HOLD_FRAMES;
+    throw new Error(
+      `第 ${shotIndex + 1} 个镜头素材不够长：还差 ${shortBy} 帧（已用同类型补镜、变速、定格最多 ${MONTAGE_MAX_HOLD_FRAMES} 帧）`,
+    );
+  }
+  const segments: MontageSegment[] = [];
+  if (videoDur > 0) {
+    segments.push({
+      from,
+      dur: videoDur,
+      clip: clipIdx,
+      start,
+      bw: false,
+      down: false,
+      playbackRate:
+        videoDur < dur ? MONTAGE_MIN_PLAYBACK_RATE : undefined,
+    });
+  }
+  if (holdDur > 0) {
+    const freezeAt = Math.max(0, len - MONTAGE_SHOT_BUFFER_FRAMES - 1);
+    segments.push({
+      from: from + videoDur,
+      dur: holdDur,
+      clip: clipIdx,
+      start: freezeAt,
+      bw: false,
+      down: false,
+      freezeZoom: true,
+    });
+  }
+  return segments;
+}
+
 /** Build the deterministic list of montage segments. */
 export function buildMontageSegments(props: MontageReelProps): MontageSegment[] {
+  const enriched = enrichTestimonialMontage(props);
   const out: MontageSegment[] = [];
-  if (isNarrated(props) && props.shots !== undefined) {
+  if (isNarrated(enriched) && enriched.shots !== undefined) {
     let beat = 0;
-    props.shots.forEach((shot, i) => {
-      const from = montageFrameOf(props.beats, beat);
-      const to = montageFrameOf(props.beats, beat + shot.beats);
+    let prevClip = -1;
+    enriched.shots.forEach((shot, i) => {
+      const from = montageFrameOf(enriched.beats, beat);
+      const to = montageFrameOf(enriched.beats, beat + shot.beats);
       const dur = to - from;
       if (dur < 1) {
         throw new Error(`第 ${i + 1} 个镜头太短`);
       }
-      const start = Math.round((shot.startSec ?? 0) * FPS);
-      const len = props.clips[shot.clip].lenFrames;
-      if (start + dur + 2 > len) {
-        throw new Error(
-          `第 ${i + 1} 个镜头素材不够长：要 ${start + dur + 2} 帧，素材只有 ${len} 帧`,
-        );
+      const parts = buildNarratedShotSegments(
+        enriched,
+        shot,
+        i,
+        from,
+        dur,
+        prevClip,
+      );
+      for (const part of parts) {
+        out.push(part);
+        prevClip = part.clip;
       }
-      out.push({ from, dur, clip: shot.clip, start, bw: false, down: false });
       beat += shot.beats;
     });
     return out;

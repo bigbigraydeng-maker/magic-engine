@@ -14,8 +14,8 @@ export const HOOK_BEATS = 4;
 export const ITEM_BEATS = 2;
 /** Shortest video length accepted (2 seconds), keeps the audio fade envelope valid. */
 export const MIN_TOTAL_FRAMES = 60;
-/** Number of beats consumed by the price reveal. */
-export const REVEAL_BEATS = 8;
+/** Number of beats consumed by the price reveal (target ≤3 s with typical beat grids). */
+export const REVEAL_BEATS = 6;
 /** Number of final beats during which the brand logo is shown. */
 export const LOGO_BEATS = 2;
 

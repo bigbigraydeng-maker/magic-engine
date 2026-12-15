@@ -5,7 +5,7 @@ import { fontFamily } from './theme'
 import { dateLineFontSizeFor, footnoteFontSizeFor, priceFontSizeFor } from './priceSize'
 import { useStage } from './stage'
 
-export const PriceScene: React.FC<{ backdrop: string; brandColor: string; fromLabel: string; currencyPrefix: string; amount: number; qualifier: string; dateLine?: string; footnote: string; footnoteSize?: number; top: number; scrim?: number; layout?: 'center' | 'corner'; qualifierSize?: number; footnoteBackdrop?: boolean; left?: number; fastReveal?: boolean }> = ({ backdrop, brandColor, fromLabel, currencyPrefix, amount, qualifier, dateLine, footnote, footnoteSize, top, scrim, layout, qualifierSize, footnoteBackdrop, left, fastReveal }) => {
+export const PriceScene: React.FC<{ backdrop: string; brandColor: string; fromLabel: string; currencyPrefix: string; amount: number; qualifier: string; dateLine?: string; footnote: string; footnoteSize?: number; top: number; scrim?: number; layout?: 'center' | 'corner'; qualifierSize?: number; footnoteBackdrop?: boolean; left?: number; fastReveal?: boolean; zoomTo?: number }> = ({ backdrop, brandColor, fromLabel, currencyPrefix, amount, qualifier, dateLine, footnote, footnoteSize, top, scrim, layout, qualifierSize, footnoteBackdrop, left, fastReveal, zoomTo }) => {
   const frame = useCurrentFrame()
   const { fps } = useVideoConfig()
   const stage = useStage()
@@ -33,7 +33,7 @@ export const PriceScene: React.FC<{ backdrop: string; brandColor: string; fromLa
     : { fontSize: noteSize, fontWeight: 600, opacity: 0.92, letterSpacing: 1 }
   return (
     <AbsoluteFill>
-      <Footage src={backdrop} zoomTo={1.05} scrim={scrim} />
+      <Footage src={backdrop} zoomTo={zoomTo ?? 1.05} scrim={scrim} />
       <AbsoluteFill style={{ background: 'rgba(5,10,18,0.22)' }} />
       <div style={containerStyle}>
         <Reveal delay={0}><div style={{ fontSize: sz(corner ? (fastReveal ? 40 : 34) : 46), fontWeight: 800, letterSpacing: corner ? 6 : 10 }}>{fromLabel}</div></Reveal>
