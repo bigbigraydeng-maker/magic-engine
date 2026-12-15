@@ -1,0 +1,33 @@
+{
+  "_doc": "Single source of truth for social cadence. account x platform x daily target x authorization x owner task. target_per_day=null means PM has not decided (never invent one). Edit here, then run cadence.py validate / sync-check.",
+  "tz": "Pacific/Auckland",
+  "accounts": [
+    {"id": "cts-facebook", "client": "CTS", "platform": "Facebook", "handle": "CTS Tours NZ page", "mode": "server_auto", "target_per_day": null,
+     "authorization": "PM 2026-12-11 standing: CTS scheduled and reviewed image/short-video posts publish without asking (Facebook and Instagram pages only)",
+     "owner_task": "server:daily_plan_auto_publish (old ME)", "actual_reader": "sql:old_me:daily_plan_auto_publish_attempts", "stock_reader": "sql:old_me:daily_plan_auto_publish_auth", "peers": ["search:china tour new zealand", "search:china travel from new zealand"]},
+    {"id": "cts-instagram", "client": "CTS", "platform": "Instagram", "handle": "CTS IG page", "mode": "server_auto", "target_per_day": null,
+     "authorization": "PM 2026-12-11 standing (same as cts-facebook)", "owner_task": "server:daily_plan_auto_publish (old ME)", "actual_reader": "unknown", "stock_reader": "unknown", "peers": []},
+    {"id": "cts-youtube", "client": "CTS", "platform": "YouTube", "handle": "CTS YouTube", "mode": "draft_only", "target_per_day": null,
+     "authorization": "none for public publish: receipts show staging only; cts-youtube-documentary-link only links private uploads", "owner_task": "cts-youtube-documentary-link", "actual_reader": "sql:old_me:youtube_publish_receipts", "stock_reader": "unknown", "peers": []},
+    {"id": "chinaexpress-facebook", "client": "ChinaExpress", "platform": "Facebook", "handle": "ChinaExpress page 1388312787706877", "mode": "server_auto", "target_per_day": null,
+     "authorization": "existing ChinaExpress new-ME flow (review then ME publish)", "owner_task": "server:new_me_publish", "actual_reader": "sql:new_me:content_publications", "stock_reader": "unknown", "peers": []},
+    {"id": "chinaexpress-tiktok", "client": "ChinaExpress", "platform": "TikTok", "handle": "@china.express95", "mode": "scheduled_task", "target_per_day": 1,
+     "authorization": "PM 2026-12-10 social daily publishing + 2026-12-06 standing, via chinaexpress-tiktok-youtube-daily; only videos already public on Facebook", "owner_task": "chinaexpress-tiktok-youtube-daily", "actual_reader": "file:ce_queue", "stock_reader": "file:ce_queue",
+     "peers": ["@loadlast", "@forrestinchina", "@china_logistics_wendy"]},
+    {"id": "chinaexpress-youtube", "client": "ChinaExpress", "platform": "YouTube", "handle": "@chinaexpressnz", "mode": "scheduled_task", "target_per_day": 1,
+     "authorization": "same as chinaexpress-tiktok", "owner_task": "chinaexpress-tiktok-youtube-daily", "actual_reader": "file:ce_queue", "stock_reader": "file:ce_queue", "peers": []},
+    {"id": "dari-youtube", "client": "Dari", "platform": "YouTube", "handle": "Dari personal channel", "mode": "grok_order", "target_per_day": null,
+     "authorization": "PM 2026-12-12 standing: Dari personal account, edited + self-checked + logo, publish when Grok opens a publish order", "owner_task": "Grok publish order (no scheduled task publishes)", "actual_reader": "sql:new_me:creator_stats_snapshots.auto", "stock_reader": "dir:dari_cut", "peers": []},
+    {"id": "dari-tiktok", "client": "Dari", "platform": "TikTok", "handle": "Dari personal TikTok", "mode": "grok_order", "target_per_day": null,
+     "authorization": "PM 2026-12-12 standing (same as dari-youtube)", "owner_task": "Grok publish order", "actual_reader": "unknown: TikTok Studio logged out at last snapshot", "stock_reader": "dir:dari_cut", "peers": []},
+    {"id": "dari-xhs", "client": "Dari", "platform": "Xiaohongshu", "handle": "Dari XHS", "mode": "paused", "paused_until": "2026-12-21", "target_per_day": 0,
+     "authorization": "PM 2026-12-14 paused one week; only PM saying so resumes it", "owner_task": "none", "actual_reader": "unknown", "stock_reader": "unknown", "peers": []}
+  ],
+  "tasks": [
+    {"id": "social-cadence-facts-daily", "cron": "20 8 * * *", "what": "read-only: collect per-account 14-day actual posts into facts json", "template": "tasks/facts-daily.md"},
+    {"id": "social-cadence-stock-daily", "cron": "40 8 * * *", "what": "read-only: compute target vs actual vs stock, write board gap row and restock reminders", "template": "tasks/stock-daily.md"},
+    {"id": "social-viral-teardown-weekly", "cron": "0 10 * * 1", "what": "read-only: tear down own top posts (14d) plus peer viral posts per account", "template": "tasks/teardown-weekly.md"},
+    {"id": "social-learning-writeback-weekly", "cron": "30 14 * * 1", "what": "write learned rules back to topic/script templates and one board page", "template": "tasks/writeback-weekly.md"}
+  ],
+  "reused_tasks": ["chinaexpress-tiktok-youtube-daily", "dari-channels-daily-data", "dari-good-posts-weekly", "daily-youtube-ads-learning", "cts-youtube-documentary-link"]
+}
