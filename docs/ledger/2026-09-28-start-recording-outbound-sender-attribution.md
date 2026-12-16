@@ -1,12 +1,14 @@
 ---
 id: 2026-09-28-start-recording-outbound-sender-attribution
 title: PM 拍板——往来记录从现在开始记「这通电话/邮件/私信是谁发的」
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-09-28
 source: session:5b9407a2
 verify_by: 2026-10-12
 verify_how: 挑一周内新产生的电话/邮件/私信出站记录，抽 20 条查 `contact_touchpoints` 或对应表里「谁发的」字段是不是非空——若还是空，说明写入侧改动没落地
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 
 ## 背景

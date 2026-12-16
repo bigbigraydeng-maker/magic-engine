@@ -9,6 +9,8 @@ verify_by: 2026-12-16
 verify_how: "①查 PM 回了「修」没有，没回就保持 decided；②查 contact_touchpoints（source=mailchimp、出站）里 11-22 之后有没有同一位客人 24 小时内收到同一标题的两个活动，应为 0；③看 Mailchimp 12-14 到 12-16 每天早上 8 点的欢迎信批次（名称 auto_e1_batch_ 开头）有没有照常发出，哪天有新客人却没批次，先查 Mailchimp 是不是又扣款失败；不成第一步：把不对的那一项用一句话告诉 PM"
 done_on: 2026-11-28
 done_ref: doc:docs/ledger/evidence/2026-11-28-cts-welcome-letter-sent-twice-on-1122--fix.md
+last_checked: 2026-12-16
+check_note: 只读查了 Supabase 连接器能看到的 5 个库（ChinaTravel、rh-control-room、CrazyContent、magic-engine-platform-prod、magic-network），都没有 cron_run_logs 表，生产运行记录读不到，判不了（不是不成）；Mailchimp/contact_touchpoints 也未读到，第②③项未核
 ---
 经过：Mailchimp 扣款失败，11-15 到 11-21 每天早上的欢迎信只建了草稿、没发出去。11-21 夜 PM 付费恢复并回「补发」，126 号窗口把最新一份草稿（活动 47b427cfe1，72 人）排到 11-22 07:30 发；08:03 每天那个表格脚本照常跑，又发了一份（活动 4b915c7aac）给同样的 71 人。
 为什么没拦住：表格脚本只认它自己发完才在表格里写的「E1 已发」那一格，别人直接在 Mailchimp 里发的它不知道；Mailchimp 不拦同一人收两个活动；ME 的「7 天 2 封」只管 ME 自己发的信。

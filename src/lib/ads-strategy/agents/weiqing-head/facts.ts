@@ -10,7 +10,9 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { autoFetchMetricValue } from '@/lib/strategy/auto-fetch'
-import { loadAdFollowup } from '@/lib/ads-strategy/war-map/followup-load'
+import { loadAdFollowupDetail } from '@/lib/ads-strategy/war-map/followup-load'
+import { fetchSpendByChannelResult, loadGoogleAdsCreds } from '@/lib/google-ads/client'
+import { resolveCustomerId } from '@/lib/google-ads/creds-loader'
 import type { FollowupInput } from '@/lib/ads-strategy/war-map/types'
 import { loadClientAdsFrame, type ClientAdsFrame } from '../../frame/client-frame'
 import { nzToday } from '../../promo-window'
@@ -20,7 +22,8 @@ import type { QualifiedBlock } from '../../portfolio/qualified-leads'
 import type { ScorecardUnit } from '../../portfolio/scorecard'
 import { resolveCoreMetric } from '../../rules/core-metric'
 import type { PatrolCostVerdict } from '../patrol-cost'
-import { addDays, beforeGoalStartReason, type AdsetSpendFacts, type AdsetType, type SpendFacts } from './progress'
+import { isPageLikesGoal, pageLikesOf } from '../../rules/page-likes-result'
+import { addDays, beforeGoalStartReason, type AdsetSpendFacts, type AdsetType, type GoogleChannelSpendFacts, type PageLikesFacts, type SpendFacts } from './progress'
 import type { GoalCard, Measured } from './types'
 
 const PAGE = 1000
@@ -53,6 +56,8 @@ export interface HeadFacts {
   adsetSpend: Measured<AdsetSpendFacts>
   /** 花过钱的组、合格客人那块里的组，各是哪种广告 */
   adsetTypes: Measured<Record<string, AdsetType>>
+  /** 涨粉组的每天花费和新增粉丝；没有涨粉组（或考试不读）= null / 不写 */
+  pageLikes?: Measured<PageLikesFacts> | null
   /** 这家客户的框；没配 = null */
   frame: Measured<ClientAdsFrame | null>
   currency: Measured<string>
@@ -60,6 +65,8 @@ export interface HeadFacts {
   zeroSpendDay: string | null
   /** 广告线索跟进；读不到 = unreadable；考试不读 = null */
   followup: FollowupInput | null
+  /** 谷歌这个月按系列类型的花费；框里没有谷歌那两样（或考试不读）= null / 不写 */
+  googleSpend?: Measured<GoogleChannelSpendFacts> | null
 }
 
 const fail = <T>(reason: string): Measured<T> => ({ ok: false, reason })
@@ -278,9 +285,44 @@ export function adsetTypesFrom(rows: readonly AdsetSnapshotRow[], clientPrimary:
     out[r.entity_id] = {
       campaignId: r.campaign_id,
       resultType: resolveCoreMetric({ destinationType: r.destination_type, optimizationGoal: r.optimization_goal, clientPrimary }),
+      ...(isPageLikesGoal(r.optimization_goal) ? { pageLikes: true as const } : {}),
     }
   }
   return out
+}
+
+/** 判种类时认出来的涨粉组。纯函数。 */
+export function pageLikesAdsetIds(types: Measured<Record<string, AdsetType>>): string[] {
+  if (!types.ok) return []
+  return Object.entries(types.value).filter(([, t]) => t.pageLikes === true).map(([id]) => id).sort()
+}
+
+/** 涨粉组每天的花费和 Meta 报的主页新增粉丝（动作里的 like）。没有涨粉组 = null，不查库。 */
+async function loadPageLikes(supabase: SupabaseClient, clientId: string, adsetIds: readonly string[], from: string, to: string): Promise<Measured<PageLikesFacts> | null> {
+  if (adsetIds.length === 0) return null
+  const byAdset: PageLikesFacts['byAdset'] = {}
+  for (let a = 0; ; a += PAGE) {
+    const { data, error } = await supabase
+      .from('ad_daily_insights')
+      .select('entity_id, insight_date, spend, actions')
+      .eq('client_id', clientId)
+      .eq('level', 'adset')
+      .in('entity_id', [...adsetIds])
+      .gte('insight_date', from)
+      .lte('insight_date', to)
+      .order('insight_date', { ascending: true })
+      .order('entity_id', { ascending: true })
+      .range(a, a + PAGE - 1)
+    if (error) return fail(`涨粉组的每日数据读不到（${error.message.slice(0, 80)}）`)
+    const page = (data ?? []) as Array<{ entity_id: string; insight_date: string; spend: number | string | null; actions: unknown }>
+    for (const r of page) {
+      const actions = Array.isArray(r.actions) ? (r.actions as Array<{ action_type: string; value: string }>) : null
+      const days = (byAdset[r.entity_id] ??= {})
+      days[r.insight_date] = { spend: Math.round(Number(r.spend ?? 0) * 100) / 100, likes: pageLikesOf(actions) }
+    }
+    if (page.length < PAGE) break
+  }
+  return { ok: true, value: { from, to, byAdset } }
 }
 
 /** 客户配的主结果：只在「私信里的表单」这种两可的组上用来消歧（同成绩单）。读不到就不消歧。 */
@@ -360,12 +402,70 @@ function spendWindowStart(today: string, goal: Measured<GoalCard>, patrol: Patro
 
 const FOLLOWUP_UNREADABLE: FollowupInput = { unreadable: true, groups: [], inWindow: 0, outsideWindow: 0, rateWithin24h: null }
 
+/**
+ * 还在等的那几位里，留资之后 AI 已经发过目录信的有几个（发出去或结果未知都算发过）。读不到 = null。
+ * 只数人头，名字和编号都不往外带。
+ */
+async function countAiCatalogue(supabase: SupabaseClient, clientId: string, waiting: ReadonlyArray<{ contactId: string; leadAt: string }>): Promise<number | null> {
+  if (waiting.length === 0) return 0
+  const leadAt = new Map(waiting.map(w => [w.contactId, Date.parse(w.leadAt)]))
+  const ids = [...leadAt.keys()]
+  const got = new Set<string>()
+  for (let i = 0; i < ids.length; i += ID_CHUNK) {
+    const { data, error } = await supabase
+      .from('crm_email_send_receipts')
+      .select('contact_id, created_at, template_key')
+      .eq('client_id', clientId)
+      .in('contact_id', ids.slice(i, i + ID_CHUNK))
+      .in('outcome', ['sent', 'unknown'])
+    if (error) {
+      console.warn('[weiqing-head] catalogue receipts unreadable', error.message)
+      return null
+    }
+    for (const r of (data ?? []) as Array<{ contact_id: string; created_at: string; template_key: string | null }>) {
+      if (!r.template_key?.startsWith('catalogue')) continue
+      const lead = leadAt.get(r.contact_id)
+      if (lead !== undefined && Number.isFinite(lead) && Date.parse(r.created_at) >= lead) got.add(r.contact_id)
+    }
+  }
+  return got.size
+}
+
 async function loadFollowup(supabase: SupabaseClient, clientId: string, now: Date): Promise<FollowupInput> {
   try {
-    return await loadAdFollowup(supabase, clientId, now)
+    const { input, waiting } = await loadAdFollowupDetail(supabase, clientId, now)
+    return { ...input, aiCatalogue: await countAiCatalogue(supabase, clientId, waiting) }
   } catch (err) {
     console.warn('[weiqing-head] followup unreadable', err instanceof Error ? err.message : String(err))
     return FOLLOWUP_UNREADABLE
+  }
+}
+
+/**
+ * 谷歌这个月（1 号到数据截止日）按系列类型的花费，当场问谷歌接口，只读。
+ * 框里没有谷歌那两样 = null（不读）。接口、账户、钥匙任何一步不通都写原因，绝不当 0。
+ */
+async function loadGoogleMonthSpend(
+  supabase: SupabaseClient,
+  clientId: string,
+  frame: Measured<ClientAdsFrame | null>,
+  today: string,
+  dataThrough: string,
+): Promise<Measured<GoogleChannelSpendFacts> | null> {
+  if (!frame.ok || !frame.value?.monthlyCap) return null
+  if (!frame.value.monthlyCap.channels.some(c => c !== 'meta')) return null
+  const monthStart = `${today.slice(0, 8)}01`
+  if (dataThrough < monthStart) return null
+  try {
+    const { customer_id } = await resolveCustomerId(supabase, clientId)
+    if (!customer_id) return fail('这家客户的谷歌广告账户没接进 ME')
+    const creds = loadGoogleAdsCreds(customer_id)
+    if (!creds) return fail('服务器没配谷歌广告接口')
+    const r = await fetchSpendByChannelResult(creds, monthStart, dataThrough)
+    if (!r.ok) return fail(`谷歌广告接口没读成：${r.reason.slice(0, 80)}`)
+    return { ok: true, value: r.spend }
+  } catch (err) {
+    return fail(`谷歌广告接口没读成：${(err instanceof Error ? err.message : String(err)).slice(0, 80)}`)
   }
 }
 
@@ -405,8 +505,12 @@ export async function loadHeadFacts(supabase: SupabaseClient, clientId: string, 
     loadCurrency(supabase, clientId, today, spendRead.ok ? spendRead.value.accounts : []),
     loadAdsetTypes(supabase, clientId, adsetIdsToType(adsetSpend, patrol), from),
   ])
+  const [pageLikes, googleSpend] = await Promise.all([
+    loadPageLikes(supabase, clientId, pageLikesAdsetIds(adsetTypes), from, yesterday),
+    loadGoogleMonthSpend(supabase, clientId, frame, today, dataThrough),
+  ])
   return {
-    today, dataThrough, goal, resultsActual, spend, adsetSpend, adsetTypes, frame, currency, patrol,
+    today, dataThrough, goal, resultsActual, spend, adsetSpend, adsetTypes, ...(pageLikes ? { pageLikes } : {}), ...(googleSpend ? { googleSpend } : {}), frame, currency, patrol,
     zeroSpendDay: zeroSpendDayOf(goal, patrol, spend, yesterday), followup,
   }
 }

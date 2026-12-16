@@ -1,11 +1,13 @@
 ---
 id: 2026-11-12-twinme-autocut-card-layout-built
 title: TwinMe 自动排卡第一版做好（草稿改动单#125，未合并）：卡片由程序按口播稿和时间轴自动排，没说过的字上不了屏
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-11-12
 source: session:6610c9ad
 verify_how: 看 docs/clients/twinme-samples/2026-11-12-autocut-darui-north-island.mp4 和 2026-11-12-autocut-fairsquare-new-topic-v2-framed.mp4（PM 指出第一版人像出框，已改成按每个数字人测一次的脸部位置来放）：卡片在说到那句话时出现，卡上没有口播里没说过的数字或说法；新 ME 仓库 https://github.com/magic-engine-dev/magic-engine-platform/pull/125 是草稿状态。
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 PM 11-12 回「做自动排卡」。
 做了：一套所有客户共用的卡片动画（品牌色、名字栏、圆窗人像固定，10 种信息卡），加一个排卡程序：模型只提议「哪段话配哪种卡、引用哪几个字」，程序按真实逐字时间换算出现时间；上屏文字必须是说过的话或确认过的稿件，数字必须说过，不合格就改成显示原话。

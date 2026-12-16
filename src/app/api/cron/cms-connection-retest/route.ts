@@ -113,6 +113,7 @@ export async function GET(req: NextRequest) {
       summary: {
         recovered: result.recovered,
         still_broken: result.stillBroken,
+        misconfigured: result.misconfigured,
         note:
           result.checked === 0
             ? '本轮没有到期需要重测的坏连接（要么全都是好的，要么离上次测不够 20 小时）'
@@ -128,6 +129,7 @@ export async function GET(req: NextRequest) {
       checked: result.checked,
       recovered: result.recovered,
       still_broken: result.stillBroken,
+      misconfigured: result.misconfigured,
       outcomes: result.outcomes.map((o) => ({
         client_id: o.client_id,
         provider: o.provider,

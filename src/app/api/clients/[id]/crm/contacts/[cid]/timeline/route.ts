@@ -23,6 +23,7 @@ import { contactCardTitle } from '@/lib/crm/display-name'
 import { isVoicemailOrSilentCall } from '@/lib/crm/customer-spoke'
 import { reclassifyStoredOutcome } from '@/lib/crm/note-parser'
 import { asFacts } from '@/lib/crm/call-analysis-facts'
+import { judgeCallHandoff, readHandoffFeedback, type HandoffJudgement } from '@/lib/crm/call-handoff-verdict'
 import { normalisePhone } from '@/lib/crm/identity'
 import { dropEmailTouchesDuplicatedByMessage } from '@/lib/crm/timeline-dedupe'
 import { humanClicksForContact } from '@/lib/crm/email-templates/link-tracking/click-summary'
@@ -58,6 +59,17 @@ interface CallAnalysisView {
   summary: string
   reviewStatus: 'pending_review' | 'confirmed' | 'rejected'
   facts: { key: string; value: string; quote: string; speaker?: 'customer' | 'employee' }[]
+  /** Shadow "keep with staff / hand to AI" verdict (PM 2026-12-11), shown for staff to mark; moves nobody. */
+  handoff?: HandoffJudgement & { feedback: boolean | null }
+}
+
+/** The analysis as seen on this touch: adds the shadow verdict, which needs the touch's own customer_spoke and mark. */
+function withHandoff(a: CallAnalysisView | undefined, m: Record<string, unknown>): CallAnalysisView | undefined {
+  if (!a || a.reviewStatus === 'rejected') return a
+  const j = judgeCallHandoff(a.facts, m.customer_spoke)
+  if (!j) return a
+  const fb = readHandoffFeedback(m.ai_handoff_feedback)
+  return { ...a, handoff: { ...j, feedback: fb && fb.verdict === j.verdict ? fb.correct : null } }
 }
 
 function asReviewStatus(v: unknown): CallAnalysisView['reviewStatus'] {
@@ -367,7 +379,7 @@ export async function GET(_req: NextRequest, { params }: RouteParams): Promise<N
       // 线路接通了但客人没出声（语音信箱）：页面要说出来，否则「通话 28 秒」看着像聊过了。
       ...(t.channel === 'phone' && isVoicemailOrSilentCall(m) ? { noTalk: true } : {}),
       competitor: cleanStr(m.competitor),
-      callAnalysis: typeof m.call_analysis_id === 'string' ? analyses.get(m.call_analysis_id) : undefined,
+      callAnalysis: typeof m.call_analysis_id === 'string' ? withHandoff(analyses.get(m.call_analysis_id), m) : undefined,
     })
   }
 

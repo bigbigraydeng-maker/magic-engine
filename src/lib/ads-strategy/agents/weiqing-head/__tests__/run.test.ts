@@ -232,3 +232,13 @@ describe('在客户框里动手（PM 2026-12-08「开工」）', () => {
     expect(d.sent[0]).toContain('「组 a」：这是最后一个在投的组')
   })
 })
+
+describe('涨粉组接进早报', () => {
+  it('读数带出涨粉组 → 推出去的早报里有「按涨了几个粉判」那一行', async () => {
+    const days = Object.fromEntries(Array.from({ length: 14 }, (_, i) => [`2026-12-${String(i + 1).padStart(2, '0')}`, { spend: 30, likes: 5 }]))
+    const pageLikes = ok({ from: '2026-12-01', to: '2026-12-14', byAdset: { pl: days } })
+    const d = deps({ loadFacts: vi.fn(async () => facts({ pageLikes })) })
+    await runHeadRound(passThrough, d, 'run-1', cron)
+    expect(d.sent[0]).toContain('· 涨粉广告（12-08~12-14，按涨了几个粉判，不按留资判）：花了 NZ$210，主页新增粉丝 35 个，每个约 NZ$6.0')
+  })
+})

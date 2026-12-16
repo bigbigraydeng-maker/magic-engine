@@ -14,6 +14,8 @@ export interface CallAnalysisData {
   summary: string
   reviewStatus: 'pending_review' | 'confirmed' | 'rejected'
   facts: { key: string; value: string; quote: string; speaker?: 'customer' | 'employee' }[]
+  /** AI 试判：这位客人留给员工还是交给 AI（只判不动，PM 2026-12-11）。`feedback` = 员工打过的分，没打是 null。 */
+  handoff?: { verdict: 'to_ai' | 'stay_staff'; reason: string; unsure: boolean; feedback: boolean | null }
 }
 
 export const FACT_LABEL: Record<string, string> = {
@@ -61,6 +63,55 @@ export function splitAroundQuote(text: string, quote: string): [string, string, 
   const i = text.indexOf(q)
   if (i < 0) return null
   return [text.slice(0, i), text.slice(i, i + q.length), text.slice(i + q.length)]
+}
+
+/**
+ * AI 试判一行 + 员工打对错。试运行期间判断不会把客人转走，打分只用来看准不准。
+ */
+function HandoffTrial({ clientId, analysisId, handoff }: { clientId: string; analysisId: string; handoff: NonNullable<CallAnalysisData['handoff']> }) {
+  const [mark, setMark] = useState(handoff.feedback)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  async function send(correct: boolean | null) {
+    setBusy(true)
+    setErr(null)
+    try {
+      const res = await fetch(`/api/clients/${clientId}/crm/call-analyses/${analysisId}/handoff-feedback`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ verdict: handoff.verdict, correct }),
+      })
+      if (!res.ok) throw new Error('没记上，请重试')
+      setMark(correct)
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '没记上，请重试')
+    } finally {
+      setBusy(false)
+    }
+  }
+  const verdictText = handoff.verdict === 'to_ai' ? '可以交给 AI 发资料' : handoff.unsure ? '拿不准，留给员工' : '留给员工跟'
+  return (
+    <div data-testid="handoff-trial" className="mt-1.5 rounded border border-dashed border-me-charcoal/20 bg-white/70 px-2 py-1">
+      <p className="text-[11px] leading-relaxed text-me-charcoal/80">
+        <span className="font-bold">AI 试判（只判不动，不会转走客人）：{verdictText}</span> · {handoff.reason}
+      </p>
+      <div className="mt-0.5 flex items-center gap-2 text-[11px]">
+        {mark === null ? (
+          <>
+            <span className="text-me-charcoal/50">判得对吗？</span>
+            <button type="button" disabled={busy} onClick={() => void send(true)} className="rounded-full border border-me-charcoal/20 px-2 font-bold text-me-charcoal/80 disabled:opacity-50">对</button>
+            <button type="button" disabled={busy} onClick={() => void send(false)} className="rounded-full border border-me-charcoal/20 px-2 font-bold text-me-charcoal/80 disabled:opacity-50">不对</button>
+          </>
+        ) : (
+          <>
+            <span className="text-me-charcoal/60">已记下：{mark ? '判得对' : '判得不对'}</span>
+            <button type="button" disabled={busy} onClick={() => void send(null)} className="font-bold text-me-charcoal/50 underline disabled:opacity-50">改</button>
+          </>
+        )}
+        {err && <span className="text-[#C2453A]">{err}</span>}
+      </div>
+    </div>
+  )
 }
 
 export function CallAnalysisCard({ clientId, analysis }: { clientId: string; analysis: CallAnalysisData }) {
@@ -139,6 +190,7 @@ export function CallAnalysisCard({ clientId, analysis }: { clientId: string; ana
           </ul>
         </>
       )}
+      {!rejected && analysis.handoff && <HandoffTrial clientId={clientId} analysisId={analysis.id} handoff={analysis.handoff} />}
       {!rejected && (
         <button
           type="button"

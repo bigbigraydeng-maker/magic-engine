@@ -19,6 +19,7 @@ import AiComposer, { type ChatTurn } from './AiComposer';
 import HeroPicker from '@/components/tailor-made/HeroPicker';
 import ReviewPanel, { sectionIdForPath } from './ReviewPanel';
 import { pollTailorMadeJob } from '@/lib/tailor-made/poll-job';
+import { importOverwriteWarning } from '@/lib/tailor-made/import-guard';
 
 /**
  * Tailor-made 行程单编辑器。
@@ -184,6 +185,12 @@ export default function TailorMadeEditor({
   /** 上传每日行程文件（Word / PDF / 纯文本），一次解析成整份行程。 */
   const importSource = useCallback(
     async (file: File) => {
+      // 上传是整张替换：编号对不上时先问一句，免得把另一位客人的行程盖进这张单
+      const warning = importOverwriteWarning(payloadRef.current, file.name);
+      if (warning && !window.confirm(warning.message)) {
+        setImportNote(`没有上传：文件编号 ${warning.fileRef} 和这张单 ${warning.currentRef} 对不上。另一位客人请回列表新建行程单。`);
+        return;
+      }
       setImportBusy(true);
       setImportNote(null);
       try {

@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation'
 import { instagramOutcomeMessage, normalizeInstagramHandle } from '@/lib/instagram-oauth/identity'
 import { factoryConfigHref } from '@/lib/factory/config-link'
 import type { SocialAuthorization, SocialChannelStatus, SocialConnectionsSnapshot } from '@/lib/platform-oauth/social-onboarding'
+import { InstagramViaMetaLine } from '../../_components/InstagramViaMetaLine'
 
 const LABELS: Record<SocialAuthorization, string> = {
   saved: '授权记录已保存', refresh_pending: '待刷新核验', target_missing: '待确认发布目标',
@@ -152,6 +153,8 @@ function ChannelCard({ channel, clientId, canManage, onChanged }: {
       </dl>
       <p className="mt-3 text-sm text-slate-700">{channel.detail}</p>
       <p className="mt-2 text-xs leading-relaxed text-slate-500">{channel.publishing}</p>
+      {/* 2026-12-11：经这个主页给绑着的 IG 专业号发内容——三种状态实时读，读不到不显示「可以发布」 */}
+      {channel.platform === 'facebook' && Boolean(channel.targetAccountId) && <InstagramViaMetaLine clientId={clientId} />}
       {grantRecorded && <p className="mt-3 rounded-lg bg-cyan-50 px-3 py-2 text-xs font-semibold text-cyan-900">✓ 此账号已有授权记录。平台连接与发布资格尚未实时核验，无需重复连接。</p>}
       {channel.platform === 'facebook' && !grantRecorded && <p className="mt-2 text-xs text-amber-800">Meta 授权还会请求消息、评论和线索权限；请先核对权限范围。授权成功后仍需单独核验能否发布。</p>}
       {!canManage && channel.platform === 'facebook' && !channel.targetAccountId && (

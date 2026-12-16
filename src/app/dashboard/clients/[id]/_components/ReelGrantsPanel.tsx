@@ -17,16 +17,23 @@ const STATUS_ZH: Record<string, string> = {
   claimed: '正在发',
   stale: '批后内容或日子变了，没发',
   missed: '错过了发布日，没发',
-  failed: '发失败，仍是草稿',
+  failed: '发失败，当时读到还是草稿',
   unknown: '结果不明（可能已公开），请到 Facebook 核对',
 }
 const REAUTH = new Set(['stale', 'missed', 'failed', 'unknown'])
+/** Voided because a person took it off: the only step offered is 撤回. */
+const EXCLUDED = 'excluded_by_card'
 const REASON_ZH: Record<string, string> = {
   missed_day: '那天没发出去（系统没跑或被挡住），不会自动补发',
   publish_day_changed: '批了以后发布日被改了，要按新日子重批',
   content_changed: '批了以后文案或首评变了，要按新内容重批',
   approver_not_admin: '批准人已经不是管理员，要重批',
   rearmed_after_interrupt: '上次执行中断，已重新排上',
+  [EXCLUDED]: '这条加了排除标记，系统没有公开。请撤回，不要重新授权',
+  'face_hold:faces_need_consent': '片里有能认出的人，没有可以发主页的同意记录',
+  'face_hold:faces_unchecked': '还没查过片里有没有能认出的人',
+  'face_hold:consent_invalid': '出镜同意记录的格式不对',
+  'face_hold:visual_check_failed': '画面检查没通过',
 }
 
 /** Known codes in Chinese; free text (already Chinese from the pipeline) passes through; anything code-like is hidden. */
@@ -83,11 +90,11 @@ export function ReelGrantsPanel({ clientId }: { clientId: string }) {
       <ul className="space-y-2">
         {grants.map(({ work_order_id: id, grant }) => (
           <li key={id} className="text-xs text-slate-700 space-y-1">
-            <p>{grant.publish_on} · 工单 {id.slice(0, 8)} · {STATUS_ZH[grant.status] ?? '状态不明'} · 批准人 {grant.authorized_by}</p>
+            <p>{grant.publish_on} · 工单 {id.slice(0, 8)} · {grant.reason === EXCLUDED ? '已排除，没发' : STATUS_ZH[grant.status] ?? '状态不明'} · 批准人 {grant.authorized_by}</p>
             {grant.reason && reasonText(grant.reason) && <p className="text-slate-500">{reasonText(grant.reason)}</p>}
             <div className="flex gap-2">
               {grant.status !== 'claimed' && <button type="button" className="underline" onClick={() => void post({ action: 'revoke', work_order_id: id })}>撤回</button>}
-              {REAUTH.has(grant.status) && <button type="button" className="underline" onClick={() => void startPreview(id)}>重新预览并授权</button>}
+              {REAUTH.has(grant.status) && grant.reason !== EXCLUDED && <button type="button" className="underline" onClick={() => void startPreview(id)}>重新预览并授权</button>}
             </div>
             {preview?.id === id && (
               <ReelGoPublicPreviewPanel

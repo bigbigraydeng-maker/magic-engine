@@ -9,6 +9,8 @@ verify_by: 2026-12-12
 verify_how: PM 第一次在 CTS 周卡上点「同意这一周」以后：youtube_publish_receipts 里 CTS 至少有 1 行 stage=public_step、status=published、no_publish=false，且对应 staging 行 detail 里有 long_video_link；点击后第二天 07:15 社媒自测那一行 YouTube 写「通」。到期还没人点过 → 只盖章写「还没点过」，不翻 failed；点了但 YouTube 没有 published → 翻 failed，check_note 写回执拦在哪一项（例如没挂纪录片）
 done_on: 2026-12-07
 done_ref: doc:docs/ledger/2026-12-07-cts-youtube-follows-week-card-first-hour.md
+last_checked: 2026-12-12
+check_note: 该库表不在夜巡可读的 Supabase 项目里（查了 ChinaTravel，无 youtube_publish_receipts 表），判不了，非不成
 ---
 到期日依据：CTS 没改周卡节奏，用平台默认（周四出卡、周五批、周一起发），下一张卡 12-10 出、12-11 批，点完第二天 12-12 看自测。替代 2026-12-06-cts-youtube-shorts-outlet 的 12-20（那张判据冻结改不了，已翻 done，done_ref pr:4101）。
 12-07 首次真跑（PM「合 4101」后）：「Shanghai At Dusk」私享上传 Kg6vM5kCPe4，读回私享、频道是 CTS；164 号在 PM 的 Chrome 里给它挂上海那集纪录片作「相关视频」，刷新读回在，已在 ME 记下；没点公开。它排 12-11 定时发 Facebook，不在 12-14 那周的卡上，所以 YouTube 会一直是私享（定时发不带 YouTube，设计如此）。

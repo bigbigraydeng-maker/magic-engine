@@ -221,6 +221,49 @@ describe('cruise', () => {
     expect(claims).toHaveLength(1);
     expect(claims[0]).toMatchObject({ kind: 'cruise_name', name: 'Gorges' });
   });
+
+  it.each([
+    'On our 19-day tour you cruise the Yangtze through the Three Gorges',
+    'You cruise the Yangtze',
+    'YOU CRUISE THE YANGTZE',
+    "you'll cruise the Yangtze",
+    'you’ll cruise the Yangtze',
+    'We cruise the Yangtze',
+    'they cruise the Yangtze',
+    'for travellers who cruise the Yangtze',
+    'Meet the pandas, then cruise the Yangtze',
+    'Then cruise the Yangtze',
+    'Fly to Chongqing and cruise the Yangtze',
+    'your chance to cruise the Yangtze',
+    'and Yangtze River Cruise',
+  ])('does not read the verb in "%s" as a ship name', (text) => {
+    expect(of(text, 'cruise_name')).toHaveLength(0);
+  });
+
+  it.each([
+    ['Victoria Yangtze River Cruise', 'Victoria'],
+    ['victoria yangtze river cruise', 'victoria'],
+    ['VICTORIA CRUISE', 'VICTORIA'],
+    ['you board the Victoria Cruise', 'Victoria'],
+    ['Then Century Cruises takes you on', 'Century'],
+    // Ships are numbered: the word before "cruise" is then a numeral, and must still be checked.
+    ['the Victoria I cruise', 'I'],
+    ['the Victoria II cruise', 'II'],
+    // Left out of the skip list on purpose: each is also a name or the end of one.
+    ['the Will Cruise', 'Will'],
+    ['the May Cruise', 'May'],
+    ['the Can Cruise', 'Can'],
+    ["the Lion d'Or Cruise", 'Or'],
+  ])('still reads a ship name in "%s"', (text, name) => {
+    const claims = of(text, 'cruise_name');
+    expect(claims).toHaveLength(1);
+    expect(claims[0]).toMatchObject({ kind: 'cruise_name', name });
+  });
+
+  it('reads the ship name when the same text also uses cruise as a verb', () => {
+    const claims = of('You cruise the Yangtze aboard the Victoria Cruise', 'cruise_name');
+    expect(claims.map((c) => (c.kind === 'cruise_name' ? c.name : null))).toEqual(['Victoria']);
+  });
 });
 
 describe('ordering and robustness', () => {

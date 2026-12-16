@@ -12,7 +12,7 @@
  */
 
 import type { DeliveryStatus } from '@/lib/ads-line-selftest/types'
-import type { StewardClientFacts } from '@/lib/social-steward/types'
+import type { StewardAgentItem, StewardClientFacts } from '@/lib/social-steward/types'
 
 export type { DeliveryStatus }
 
@@ -38,7 +38,7 @@ export const CHECKED_PLATFORMS = ['facebook', 'instagram', 'youtube', 'tiktok'] 
 export type CheckedPlatform = (typeof CHECKED_PLATFORMS)[number]
 
 /** 一行里每个平台一个短词。 */
-export type PlatformWord = '通' | '没连' | '授权已过期' | '授权快到期' | '要处理' | '要核对' | '没接'
+export type PlatformWord = '通' | '没连' | '授权已过期' | '授权快到期' | '要处理' | '要核对' | '未知' | '没接'
 
 export interface PlatformCheck {
   platform: CheckedPlatform
@@ -54,6 +54,8 @@ export interface PlatformCheck {
     renews_itself: boolean
     /** 离到期还剩几天（向下取整；已过期为负）；没有到期时间为 null */
     days_left: number | null
+    /** 过了记录上的到期日之后，最近一次真用成的时间（判「通」的凭据）；没过期、或没有凭据为 null */
+    used_after_expiry_at: string | null
   }
   /** 问 3：视频工厂出口接没接 */
   outlet: { wired: boolean; note: string }
@@ -85,12 +87,14 @@ export interface SocialSelftestReceipt {
   /** 考哪些客户：开着「每周社媒循环」的客户（clients.publishing_calendar_config.weekly_loop.enabled = true） */
   client_source: 'weekly_loop_enabled'
   clients: ClientExam[]
-  /** 自测那一行（一个客户一行）；总管消息最后一行就是它 */
+  /** 自测那一行（一个客户一行）；只进回执，接了总管就不推给 PM */
   line: string
-  /** 社媒总管：每个客户的等审条数、下一张周卡、周卡上的片在 YouTube 走到哪；没接总管为 null */
+  /** 社媒总管：每个客户的等审条数、下一张周卡、周卡上的片和昨天到点的片在 YouTube 走到哪；没接总管为 null */
   steward: StewardClientFacts[] | null
-  /** 推给 PM 的那一条全文（演练也算出来，只是不推） */
+  /** 推给 PM 的那一条全文（演练也算出来，只是不推）：只有必须他本人做的事 */
   message: string
+  /** 不用 PM 管、归 AI 窗口办的事（等审的片、图文放不了行、要核的授权、断了的站……）；不进消息，留在这里给 AI 窗口读 */
+  agent_items: StewardAgentItem[]
   /** 推送时用的原文；演练为 null */
   line_sent: string | null
   delivery: DeliveryStatus

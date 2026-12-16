@@ -13,16 +13,16 @@
 
 import type { safeFetchText } from '@/lib/net/safe-fetch'
 import { readSite } from './check'
-import { buildQueries, roundRobin, toCandidates } from './domain'
+import { buildQueries, homepageUrl, roundRobin, toCandidates } from './domain'
 import { extractEmails, findRefusal, normalizeWs, pickBusinessEmail } from './extract'
 import { buildJudgeInput, JUDGE_SYSTEM, judgeVisibleText, validateJudge } from './judge'
 import { prefilter } from './prefilter'
 import {
   AI_EST_USD, AI_PRICE_IN_PER_M, AI_PRICE_OUT_PER_M, DAILY_CAP_USD, DRY_RUN_MAX_QUERIES, DRY_RUN_MAX_SEARCHES_PER_DAY,
-  DRY_RUN_MAX_SITES, MAX_QUERIES_PER_RUN, POOL_EVENT_REQUESTED, MAX_RETRIES, MAX_SITES_PER_RUN, RETRY_AFTER_DAYS, SEARCH_EST_USD,
+  DRY_RUN_MAX_SITES, MAX_DROPPED_IN_RECEIPT, MAX_QUERIES_PER_RUN, POOL_EVENT_REQUESTED, MAX_RETRIES, MAX_SITES_PER_RUN, RETRY_AFTER_DAYS, SEARCH_EST_USD,
 } from './types'
 import type {
-  Candidate, CheckState, PoolProfile, PoolReceipt, PoolRowInput, ReasonCode, SearchHit, UnreadableReason, Verdict,
+  Candidate, CheckState, DroppedCandidate, PoolProfile, PoolReceipt, PoolRowInput, ReasonCode, SearchHit, UnreadableReason, Verdict,
 } from './types'
 
 export interface PoolStore {
@@ -72,6 +72,8 @@ export interface PlanResult {
   spendUsd: number
   status: 'ok' | 'table_missing' | 'cap_reached'
   stoppedBy: string | null
+  /** Search results that never became a site to check (excluded, duplicate, over the site limit…). */
+  dropped: DroppedCandidate[]
 }
 
 export interface CandidateOutcome {
@@ -84,6 +86,8 @@ export interface CandidateOutcome {
   spendUsd: number
   /** True when the daily cap stopped this site before the AI call; the site is NOT stored (tried again later). */
   capStopped: boolean
+  /** True when the site was skipped because it is on the do-not-contact list. */
+  doNotContact?: boolean
 }
 
 /** 只有手动事件里明确写了 `dry_run: true` 才是试跑；定时触发永远是真跑（仍受开关管）。 */
@@ -100,7 +104,7 @@ export function newReceipt(opts: RunOptions): PoolReceipt {
   return {
     request_id: opts.requestId, dry_run: opts.dryRun, disabled: false, status: 'ok', searches: 0, candidates: 0,
     checked: 0, qualified: 0, unsure: 0, rejected: 0, unreadable: {}, excluded: {}, ai_calls: 0, ai_failed: 0, ai_parse_errors: 0, site_errors: 0,
-    search_errors: 0, spend_usd: 0, stopped_by: null, sample: [],
+    search_errors: 0, spend_usd: 0, stopped_by: null, sample: [], dropped: [], dropped_total: 0,
   }
 }
 
@@ -119,7 +123,7 @@ export function maxSites(opts: RunOptions): number {
 
 async function searchOne(
   deps: PoolDeps, opts: RunOptions, query: string, known: ReadonlySet<string>, seen: Set<string>,
-): Promise<{ candidates: Candidate[]; ok: boolean }> {
+): Promise<{ candidates: Candidate[]; dropped: DroppedCandidate[]; ok: boolean }> {
   const spendId = await deps.store.recordSpend({
     kind: 'search', queryKey: query, estCostUsd: SEARCH_EST_USD, dryRun: opts.dryRun, runId: opts.requestId,
   })
@@ -129,15 +133,16 @@ async function searchOne(
     await deps.store.finishSpend(spendId, {
       status: 'done', resultsCount: hits.length, newCount: found.candidates.length, actualUsd: SEARCH_EST_USD,
     })
-    return { candidates: found.candidates, ok: true }
+    const dropped = found.dropped.map((d): DroppedCandidate => ({ url: d.url, query, stage: 'search', reason: d.reason }))
+    return { candidates: found.candidates, dropped, ok: true }
   } catch (err) {
     await deps.store.finishSpend(spendId, { status: 'failed', usage: { error: String(err).slice(0, 200) } })
-    return { candidates: [], ok: false }
+    return { candidates: [], dropped: [], ok: false }
   }
 }
 
 export async function planSearch(deps: PoolDeps, opts: RunOptions): Promise<PlanResult> {
-  const empty: PlanResult = { candidates: [], searches: 0, searchErrors: 0, spendUsd: 0, status: 'ok', stoppedBy: null }
+  const empty: PlanResult = { candidates: [], searches: 0, searchErrors: 0, spendUsd: 0, status: 'ok', stoppedBy: null, dropped: [] }
   if (!(await deps.store.tablesExist())) return { ...empty, status: 'table_missing', stoppedBy: 'prospect_pool tables are not created yet' }
 
   let queryLimit = opts.dryRun ? DRY_RUN_MAX_QUERIES : MAX_QUERIES_PER_RUN
@@ -149,7 +154,7 @@ export async function planSearch(deps: PoolDeps, opts: RunOptions): Promise<Plan
   const queries = buildQueries(deps.profile, await deps.store.lastQueryRuns(), queryLimit)
   const known = await deps.store.knownDomains()
   const seen = new Set<string>()
-  const result: PlanResult = { ...empty, candidates: [] }
+  const result: PlanResult = { ...empty, candidates: [], dropped: [] }
   const perQuery: Candidate[][] = []
   // The site limit cuts the list, so queries take turns instead of the first one filling every slot.
   const collected = () => roundRobin(perQuery).map((c) => ({ ...c, retryCount: 0 }))
@@ -157,14 +162,17 @@ export async function planSearch(deps: PoolDeps, opts: RunOptions): Promise<Plan
 
   for (const query of queries) {
     if ((await deps.store.spentLast24h()) + SEARCH_EST_USD > DAILY_CAP_USD) {
-      return { ...result, candidates: collected(), status: 'cap_reached', stoppedBy: 'daily spend cap' }
+      return cutToSiteLimit({ ...result, candidates: collected(), status: 'cap_reached', stoppedBy: 'daily spend cap' }, opts)
     }
     const one = await searchOne(deps, opts, query, known, seen)
     result.searches++
     result.spendUsd += SEARCH_EST_USD
+    result.dropped.push(...one.dropped)
     if (!one.ok) {
       result.searchErrors++
-      if (++consecutiveErrors >= 3) return { ...result, candidates: collected(), stoppedBy: '3 searches failed in a row' }
+      if (++consecutiveErrors >= 3) {
+        return cutToSiteLimit({ ...result, candidates: collected(), stoppedBy: '3 searches failed in a row' }, opts)
+      }
       continue
     }
     consecutiveErrors = 0
@@ -175,8 +183,16 @@ export async function planSearch(deps: PoolDeps, opts: RunOptions): Promise<Plan
     const due = await deps.store.recheckDue(10)
     result.candidates.unshift(...due.filter((d) => !seen.has(d.domain)))
   }
-  result.candidates = result.candidates.slice(0, maxSites(opts))
-  return result
+  return cutToSiteLimit(result, opts)
+}
+
+/** Keep the first `maxSites` candidates; the rest are recorded as dropped "over the site limit". */
+function cutToSiteLimit(result: PlanResult, opts: RunOptions): PlanResult {
+  const limit = maxSites(opts)
+  const over = result.candidates.slice(limit).map((c): DroppedCandidate => ({
+    url: c.sourceUrl || homepageUrl(c.domain), query: c.sourceQuery, stage: 'search', reason: 'over_site_limit',
+  }))
+  return { ...result, candidates: result.candidates.slice(0, limit), dropped: [...result.dropped, ...over] }
 }
 
 function retryPlan(reason: UnreadableReason, prev: number, nowMs: number): { retryCount: number; nextCheckAt: string | null } {
@@ -218,7 +234,7 @@ export async function processCandidate(
   deps: PoolDeps, opts: RunOptions, cand: Candidate & { retryCount?: number },
 ): Promise<CandidateOutcome> {
   const prevRetries = cand.retryCount ?? 0
-  if (await deps.store.isDoNotContact(cand.domain)) return skipped(cand.domain)
+  if (await deps.store.isDoNotContact(cand.domain)) return { ...skipped(cand.domain), doNotContact: true }
 
   const site = await readSite(cand.domain, deps.profile, { fetchText: deps.fetchText, nowMs: deps.nowMs })
   if (!site.ok) {
@@ -283,12 +299,28 @@ function bump(map: Record<string, number>, key: string): void {
   map[key] = (map[key] ?? 0) + 1
 }
 
+/** Record one dropped candidate; the list stops growing at the limit but the total keeps counting. */
+export function recordDropped(receipt: PoolReceipt, entry: DroppedCandidate): void {
+  receipt.dropped_total++
+  if (receipt.dropped.length < MAX_DROPPED_IN_RECEIPT) receipt.dropped.push(entry)
+}
+
+/** A site that was looked at but will not go forward as a lead, with the reason; null when it goes forward or was only paused. */
+function siteDropReason(out: CandidateOutcome): DroppedCandidate['reason'] | null {
+  if (out.doNotContact) return 'do_not_contact'
+  if ((out.state === 'unreadable' || out.state === 'excluded') && out.reason) return out.reason
+  if (out.state === 'checked' && out.verdict === 'rejected') return out.reason ?? 'unclear_business'
+  return null
+}
+
 /** Fold one site's outcome into the receipt. */
 export function tally(receipt: PoolReceipt, out: CandidateOutcome): void {
   receipt.spend_usd += out.spendUsd
   if (out.aiCalled) receipt.ai_calls++
   if (out.aiFailed) receipt.ai_failed++
   if (out.reason === 'ai_parse_error') receipt.ai_parse_errors++
+  const dropReason = siteDropReason(out)
+  if (dropReason) recordDropped(receipt, { url: homepageUrl(out.domain), query: null, stage: 'site', reason: dropReason })
   if (out.state === 'skipped') return
   receipt.checked++
   if (out.state === 'unreadable') bump(receipt.unreadable, String(out.reason))
@@ -307,6 +339,8 @@ export function applyPlan(receipt: PoolReceipt, plan: PlanResult): void {
   receipt.candidates = plan.candidates.length
   receipt.stopped_by = plan.stoppedBy
   receipt.status = plan.status
+  // Older step results (before this field existed) replay without it.
+  for (const d of plan.dropped ?? []) recordDropped(receipt, d)
   // Every search failing is a failed run, not "found nothing".
   if (plan.searches > 0 && plan.searchErrors === plan.searches) receipt.status = 'failed'
 }

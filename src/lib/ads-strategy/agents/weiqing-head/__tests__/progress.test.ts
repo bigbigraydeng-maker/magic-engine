@@ -2,7 +2,7 @@
  * 卫青 · 主脑：目标进度那一段全由程序算。读不到的写原因，不拿 0 顶。
  */
 import { describe, expect, it } from 'vitest'
-import { buildProgress, type ProgressInput } from '../progress'
+import { buildProgress, type PageLikesFacts, type ProgressInput } from '../progress'
 import { TODAY, YESTERDAY, adsetSpendFacts, adsetTypes, dailySpend, frame, goal, no, ok, qualifiedBlock } from './fixtures'
 
 function input(over: Partial<ProgressInput> = {}): ProgressInput {
@@ -164,15 +164,43 @@ describe('🔴 每个合格客人花了：分子只算收表单的组（分子�
 })
 
 describe('本月框里那几样花了多少', () => {
-  it('框定了每月上限：读得到的（脸书）照算，读不到的（谷歌、YouTube）单列；剩多少 = 上限 − 读得到的', () => {
+  it('🔴 谷歌这次没读：脸书照算，谷歌那两样单列成没读到；不写还剩多少（null），不拿 0 顶', () => {
     const p = buildProgress(input({ frame: ok(frame()) }))
     expect(p.month).toEqual({
       ok: true,
       value: {
         monthStart: '2026-12-01', through: YESTERDAY, pctTime: 45, cap: 8000, currency: 'NZD',
-        readable: [{ channel: 'meta', spent: 1400 }], unreadable: ['google_search', 'youtube'], spentReadable: 1400, remaining: 6600,
+        readable: [{ channel: 'meta', spent: 1400 }], unreadable: ['google_search', 'youtube'], unreadableReason: '谷歌的花费这次没读',
+        otherGoogle: 0, spentReadable: 1400, remaining: null,
       },
     })
+    const failed = buildProgress(input({ frame: ok(frame()), googleSpend: no('谷歌广告接口没读成：403') }))
+    expect(failed.month?.ok && [failed.month.value.unreadableReason, failed.month.value.remaining]).toEqual(['谷歌广告接口没读成：403', null])
+  })
+
+  it('谷歌读到了：搜索、视频各归各的，别的类型算「谷歌其他」也算进已花；剩多少 = 上限 − 三样合计', () => {
+    const g = ok({ from: '2026-12-01', to: YESTERDAY, currency: 'NZD', byChannel: { SEARCH: 500.5, VIDEO: 2430, DISPLAY: 10 } })
+    const p = buildProgress(input({ frame: ok(frame()), googleSpend: g }))
+    expect(p.month).toEqual({
+      ok: true,
+      value: {
+        monthStart: '2026-12-01', through: YESTERDAY, pctTime: 45, cap: 8000, currency: 'NZD',
+        readable: [{ channel: 'meta', spent: 1400 }, { channel: 'google_search', spent: 500.5 }, { channel: 'youtube', spent: 2430 }],
+        unreadable: [], unreadableReason: null, otherGoogle: 10, spentReadable: 4340.5, remaining: 3659.5,
+      },
+    })
+  })
+
+  it('谷歌这个月一分没花（一行都没有）→ 两样都记 0，不当没读到', () => {
+    const p = buildProgress(input({ frame: ok(frame()), googleSpend: ok({ from: '2026-12-01', to: YESTERDAY, currency: null, byChannel: {} }) }))
+    expect(p.month?.ok && [p.month.value.spentReadable, p.month.value.remaining, p.month.value.unreadable]).toEqual([1400, 6600, []])
+  })
+
+  it('🔴 谷歌的日子或币种跟框对不上 → 当没读到，不拿来比', () => {
+    const wrongDays = buildProgress(input({ frame: ok(frame()), googleSpend: ok({ from: '2026-12-02', to: YESTERDAY, currency: 'NZD', byChannel: { SEARCH: 5 } }) }))
+    expect(wrongDays.month?.ok && [wrongDays.month.value.remaining, wrongDays.month.value.unreadableReason]).toEqual([null, '谷歌读到的是 12-02~12-14，跟脸书的日子对不上'])
+    const wrongCur = buildProgress(input({ frame: ok(frame()), googleSpend: ok({ from: '2026-12-01', to: YESTERDAY, currency: 'AUD', byChannel: { SEARCH: 5 } }) }))
+    expect(wrongCur.month?.ok && [wrongCur.month.value.remaining, wrongCur.month.value.unreadableReason]).toEqual([null, '谷歌账户是 AUD，框写的是 NZD，不比'])
   })
 
   it('没配框、或框里没定每月上限 → 不写这一行（null）', () => {
@@ -196,5 +224,56 @@ describe('本月框里那几样花了多少', () => {
   it('读得到的已经超过上限 → remaining 是负数', () => {
     const p = buildProgress(input({ frame: ok(frame({ monthlyCap: { amount: 1000, channels: ['meta'] } })) }))
     expect(p.month?.ok && [p.month.value.remaining, p.month.value.unreadable]).toEqual([-400, []])
+  })
+})
+
+/** 涨粉组每天的花费和新增粉丝（数是假的）。likes 写 null = 那天读不到。 */
+function likesFacts(perDay: { spend: number; likes: number | null }, from = '2026-11-05', to = YESTERDAY, skipLikes: string[] = []): PageLikesFacts {
+  const days: Record<string, { spend: number; likes: number | null }> = {}
+  for (const [day, spend] of Object.entries(dailySpend(from, to, perDay.spend))) {
+    days[day] = { spend, likes: skipLikes.includes(day) ? null : perDay.likes }
+  }
+  return { from, to, byAdset: { pl: days } }
+}
+
+describe('涨粉组（按涨了几个粉判，不按留资判）', () => {
+  it('没有涨粉组 → 不出这一行', () => {
+    expect(buildProgress(input()).pageLikes).toBeUndefined()
+    expect(buildProgress(input({ pageLikes: null })).pageLikes).toBeUndefined()
+  })
+
+  it('只看最近 7 天：花了多少、新增几个粉、每个多少钱', () => {
+    const p = buildProgress(input({ pageLikes: ok(likesFacts({ spend: 30, likes: 5 })) }))
+    expect(p.pageLikes).toEqual({ ok: true, value: {
+      windowStart: '2026-12-08', windowEnd: YESTERDAY, groups: 1, spend: 210, likes: 35, costPerLike: 6, currency: 'NZD',
+    } })
+  })
+
+  it('🔴 花了钱、一个粉都没涨 → 新增 0 个是量到的数，每个多少钱算不出（null），不写无穷大', () => {
+    const p = buildProgress(input({ pageLikes: ok(likesFacts({ spend: 30, likes: 0 })) }))
+    expect(p.pageLikes?.ok && [p.pageLikes.value.spend, p.pageLikes.value.likes, p.pageLikes.value.costPerLike]).toEqual([210, 0, null])
+  })
+
+  it('🔴 有花费的某一天粉丝数读不到 → 没测成，不拿 0 顶', () => {
+    const p = buildProgress(input({ pageLikes: ok(likesFacts({ spend: 30, likes: 5 }, '2026-11-05', YESTERDAY, ['2026-12-10'])) }))
+    expect(p.pageLikes).toEqual({ ok: false, reason: '12-10 那天涨粉组的粉丝数读不到' })
+  })
+
+  it('读不到的那天在 7 天以外 → 不影响', () => {
+    const p = buildProgress(input({ pageLikes: ok(likesFacts({ spend: 30, likes: 5 }, '2026-11-05', YESTERDAY, ['2026-12-01'])) }))
+    expect(p.pageLikes?.ok && p.pageLikes.value.likes).toBe(35)
+  })
+
+  it('涨粉组最近 7 天没花钱 → 不出这一行', () => {
+    expect(buildProgress(input({ pageLikes: ok(likesFacts({ spend: 0, likes: 0 })) })).pageLikes).toBeUndefined()
+  })
+
+  it('🔴 读到的数没盖满最近 7 天 / 整块读不到 / 币种读不到 → 没测成，写原因', () => {
+    expect(buildProgress(input({ pageLikes: ok(likesFacts({ spend: 30, likes: 5 }, '2026-12-10')) })).pageLikes)
+      .toEqual({ ok: false, reason: '涨粉组最近 7 天的数没读全' })
+    expect(buildProgress(input({ pageLikes: no('涨粉组的每日数据读不到（boom）') })).pageLikes)
+      .toEqual({ ok: false, reason: '涨粉组的每日数据读不到（boom）' })
+    expect(buildProgress(input({ pageLikes: ok(likesFacts({ spend: 30, likes: 5 })), currency: no('币种读不到') })).pageLikes)
+      .toEqual({ ok: false, reason: '币种读不到' })
   })
 })

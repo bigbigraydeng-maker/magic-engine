@@ -1,7 +1,7 @@
 ---
 id: 2026-10-24-industry-interpreter-deposited-seats
 title: 报名进度默认仍按笔数，只有这条目标自己打开才计已收定金座位
-status: done
+status: expired
 owner: agent
 decided_on: 2026-10-24
 source: issue:3079
@@ -9,6 +9,8 @@ verify_by: 2026-10-31
 verify_how: 打开某条目标自己的「已收定金座位」后，进度是座位数；没写这个开关时，行业是旅行社或只填了出发日，进度仍是原来的成交笔数。用本改动的测试核对这两种结果。
 done_on: 2026-10-24
 done_ref: pr:3083
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 行业解释器默认关闭。只有某一条目标自己的配置写明打开，才按已收定金的座位计数。
 行业是旅行社，或只填了出发日，都不会改口径。没打开时仍走原来的成交笔数。
