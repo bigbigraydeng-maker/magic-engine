@@ -4,7 +4,7 @@ title: 框内自动开投的审核加一项：每条素材必须是 PM 已批入
 status: decided
 owner: agent
 decided_on: 2026-12-17
-source: session:ca3e0d15
+source: pr:4303
 verify_by: 2026-12-24
 verify_how: 合并部署后看老版 ME 运行记录：flywheel_actions 里 action_type=ads.frame_review_receipt 的回执 checks 含 key=creative_in_approved_pool；若到期时仍没有任何框内草稿（这条线没人起草），改看主干代码 review-checks.ts 的 deterministicChecks 里有这一项且 frame-launch 测试全过，算成
 ---
