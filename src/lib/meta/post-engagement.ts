@@ -14,7 +14,6 @@
  */
 
 import { GRAPH_BASE } from './graph-base'
-import { redactSecrets } from './story-graph'
 
 export type FieldRead =
   | { kind: 'value'; value: number }
@@ -34,6 +33,7 @@ export type GraphFailure = {
 }
 
 export interface EngagementRead {
+  /** 帖子那层是 reactions 总数；视频那层是 likes 总数（视频没有 reactions）。 */
   reactions: FieldRead
   comments: FieldRead
   shares: FieldRead
@@ -120,13 +120,25 @@ export function resolveEngagementGraphObjectId(input: {
 /** 帖子那层的字段。图文帖子一直用这一串，不改。 */
 const POST_FIELDS = 'reactions.summary(true).limit(0),comments.summary(true).limit(0),shares'
 /**
- * 视频那层的字段。视频没有 `shares`（转发数）这一项：问了它，Graph 整条回 #100，
- * 一个数都拿不到。缺席的 shares 照纪律 2 记 `omitted_unverified`，不当 0。
+ * 视频那层的字段，逐项对过 Meta 官方 Video 节点文档（v27.0）：
+ *  - `likes`：Video 的边，`summary=total_count` 给赞的总数 → 有。
+ *  - `comments`：Video 的边，`summary=true` 给 total_count → 有。
+ *  - `reactions`：文档只挂在 Comment / PagePost / Post 上，Video 没有 → 不问。
+ *  - `shares`：Video 没有这个字段 → 不问。
+ * 问了视频没有的任何一项，Graph 整条回 #100「Tried accessing nonexisting field」，
+ * 一个数都拿不到（12-11 至 12-16 工厂片读数全败就是这个）。
+ * 视频那层的「赞」只数 Like，不含其他表情；照旧存进同一个 reactions 位。
+ * 缺席的 shares 照纪律 2 记 `omitted_unverified`，不当 0。
  */
-const VIDEO_FIELDS = 'reactions.summary(true).limit(0),comments.summary(true).limit(0)'
+const VIDEO_FIELDS = 'likes.summary(total_count).limit(0),comments.summary(true).limit(0)'
 
 /** 读的是帖子那层还是视频那层。 */
 export type EngagementNode = 'post' | 'video'
+
+/** 这一层要问 Graph 的字段串（测试拿它逐项对文档）。 */
+export function engagementFieldsFor(node: EngagementNode): string {
+  return node === 'video' ? VIDEO_FIELDS : POST_FIELDS
+}
 
 /** 问 Graph 用的编号就是帖子编号 → 帖子那层；换成了别的编号（工厂片的 video id）→ 视频那层。 */
 export function engagementNodeFor(graphObjectId: string, postId: string): EngagementNode {
@@ -136,11 +148,43 @@ export function engagementNodeFor(graphObjectId: string, postId: string): Engage
 const MAX_DETAIL_CHARS = 1000
 
 /**
+ * Graph 说「请求里有它不认的字段」（#100 · Tried accessing nonexisting field）。
+ * 这是读数代码问错了，重试多少次都一样，所以视频那层碰到它直接记永久，
+ * 回执上写明原因和原文，不再空转三次后只剩一句「重试用完」。
+ * subcode 33（对象没了）不算这一类。
+ */
+export function isUnsupportedFieldError(err: Record<string, unknown>): boolean {
+  return (
+    err.code === 100 &&
+    err.error_subcode !== 33 &&
+    typeof err.message === 'string' &&
+    /nonexisting field/i.test(err.message)
+  )
+}
+
+/**
+ * 已知钥匙原样和 URI 编码两种都换成 ***。
+ *
+ * 跟 `story-graph.ts` 的 `redactSecrets` 同一个做法，但不能从那里引：那个文件引了
+ * 发帖代码（page-posts），读数模块按 post-measurement-contract 测试不许沾发帖、计费的依赖。
+ */
+function redactKnownSecrets(text: string, secrets: string[]): string {
+  let out = text
+  for (const secret of secrets) {
+    if (!secret) continue
+    out = out.split(secret).join('***')
+    const encoded = encodeURIComponent(secret)
+    if (encoded !== secret) out = out.split(encoded).join('***')
+  }
+  return out
+}
+
+/**
  * 报错原文落日志、落库之前抹掉钥匙：已知的钥匙原样和 URI 编码两种都抹，
  * 再兜底抹掉任何 `access_token=` 参数和 EAA 开头的长串（不知道钥匙时也要抹）。
  */
 export function scrubGraphText(text: string, secrets: string[] = []): string {
-  return redactSecrets(text, secrets)
+  return redactKnownSecrets(text, secrets)
     .replace(/(access_token|appsecret_proof)=[^&\s"']*/gi, '$1=***')
     .replace(/EAA[A-Za-z0-9]{20,}/g, '***')
     .slice(0, MAX_DETAIL_CHARS)
@@ -153,7 +197,7 @@ export async function fetchPostEngagement(
   fetcher: typeof fetch = fetch,
   node: EngagementNode = 'post',
 ): Promise<FetchEngagementResult> {
-  const fields = node === 'video' ? VIDEO_FIELDS : POST_FIELDS
+  const fields = engagementFieldsFor(node)
   const url =
     `${GRAPH_BASE}/${encodeURIComponent(postId)}` +
     `?fields=${fields}` +
@@ -178,12 +222,33 @@ export async function fetchPostEngagement(
   if (!body) return fail(`http_${res.status}_no_json`)
   if (body.error && typeof body.error === 'object') {
     const graphError = body.error as Record<string, unknown>
+    if (node === 'video' && isUnsupportedFieldError(graphError)) {
+      const { code, subcode } = classifyGraphError(graphError)
+      return {
+        ok: false,
+        failure: {
+          kind: 'permanent', reason: 'graph_field_unsupported', code, subcode,
+          detail: scrub(JSON.stringify(graphError)),
+        },
+      }
+    }
     return {
       ok: false,
       failure: { ...classifyGraphError(graphError), detail: scrub(JSON.stringify(graphError)) },
     }
   }
   if (!res.ok) return fail(`http_${res.status}`)
+
+  if (node === 'video') {
+    return {
+      ok: true,
+      read: {
+        reactions: readSummaryCount(body.likes),
+        comments: readSummaryCount(body.comments),
+        shares: { kind: 'omitted_unverified' },
+      },
+    }
+  }
 
   return {
     ok: true,
