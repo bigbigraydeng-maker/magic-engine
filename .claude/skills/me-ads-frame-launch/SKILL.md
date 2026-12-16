@@ -26,6 +26,15 @@ PM 2026-12-10 23:58 NZDT 回「直接投」：审核 agent 过了就自动开投
 - 停一条：回复开投那条 Telegram「撤」。
 - 全停自动开投：把这位客户 `client_frame.ads_review` 那行 mode 改成 `require_approval`（改生产数据，要 PM 本人点头）。草稿照样能建暂停，开投回到人点卡。
 
+## 现状和已知缺口（2026-12-17 只读核）
+
+- **从没开过**：老版 ME 框内回执（`ads.frame_*`）0 条；没有任何定时任务在调起草入口。客户框和审核配置两行都是 `auto_approve`。
+- **通知走哪**：服务器用主机器人（和 PM 电脑上收信程序是同一个机器人）发一行 Telegram 给 PM。PM 12-11 起其他主动消息改进收件箱，这一条还走 Telegram，因为「撤」靠回复它。撤成没撤成的回话用 `send.sh`，现在写进 Ray 收件箱，不回 Telegram。
+- **撤回巡看**：launchd `com.magicengine.frame-revoke-watch` 每 120 秒跑一次，12-17 日志在走、无报错；依赖 PM 的 Mac 开着、收信程序在跑。专用钥匙 2027-03-09 过期（台账卡 `2026-12-11-cts-frame-agent-key-renew`）。
+- **审核补了一项**（改动单 4303）：每条素材必须是 PM 已批入素材池、推广期内的视频；只有图片、池子读不到都不开投。
+- **还没查的**：账户付款状态、追踪体检页面项、「卍」纹样（不在客户画面规则里）、客人正脸片只许主页自然发布。加进客户画面规则要改生产数据，先问 PM。
+- 和六步流程的对照见 `me-ads-launch-flow`「框内自动开投和六步的关系」。
+
 ## 核对一条有没有按规矩走
 
 1. `ads.frame_review_receipt`：verdict、每项 checks、producer ≠ reviewer、dryRun=false。
