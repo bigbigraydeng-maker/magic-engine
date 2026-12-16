@@ -32,6 +32,28 @@ function row(id: string, ref: unknown, brief: unknown = BRIEF): StuckRow {
   return { id, client_id: CLIENT, brief, review_ref: ref }
 }
 
+describe('decideRetry · never-run', () => {
+  const passedPicture = (minutesAgo: number) => ({
+    maliang_check: { status: 'pass', checked_at: new Date(NOW - minutesAgo * 60_000).toISOString() },
+  })
+  const never = (output: unknown, ref: unknown = null): StuckRow => ({ ...row('n', ref), output })
+  it('retries a picture-passed order whose dual review never ran, once it is 30 minutes old', () => {
+    expect(decideRetry(never(passedPicture(45)), NOW)).toBe('retry')
+    expect(decideRetry(never(passedPicture(5)), NOW)).toBe('wait')
+  })
+  it('leaves orders whose picture check did not pass or never ran alone', () => {
+    expect(decideRetry(never({ maliang_check: { status: 'fail' } }), NOW)).toBe('skip')
+    expect(decideRetry(never(null), NOW)).toBe('skip')
+  })
+  it('still stops after the limit', () => {
+    expect(decideRetry(never(passedPicture(45), { dual_review_retry: { count: RETRY_LIMIT } }), NOW)).toBe('exhausted')
+  })
+  it('does not touch non material-only orders', () => {
+    expect({ ...never(passedPicture(45)), brief: { remotion: { deliverable: 'reel' } } }).toBeDefined()
+    expect(decideRetry({ ...never(passedPicture(45)), brief: { remotion: { deliverable: 'reel' } } }, NOW)).toBe('skip')
+  })
+})
+
 describe('decideRetry', () => {
   it('retries an old failed material-only order and counts from zero', () => {
     expect(decideRetry(row('a', failed()), NOW)).toBe('retry')
