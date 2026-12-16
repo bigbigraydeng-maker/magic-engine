@@ -9,6 +9,7 @@ import { loadFactoryStills, storyReady, type FactoryStill } from '@/lib/factory/
 import { SupabaseLiteStore } from '@/lib/social/story-lite/supabase-store'
 import type { NewLiteItem } from '@/lib/social/story-lite/types'
 import { targetWeek } from '@/lib/social/week-pack/cadence'
+import { hitsBlockedAsset, readBlockedAssetIds } from '@/lib/social/publish-blocklist'
 
 import { planStoryWeekDraft, type StoryWeekDraftReceipt } from './story-week-draft'
 
@@ -36,7 +37,11 @@ export async function draftStoryWeekPack(
   if (!pageId) return { ...planned, skipped: 'no_story_page', note: '没有可用的主页编号，没有新建周包。' }
   const stills = await loadFactoryStills(supabase, clientId)
   if (stills === 'unreadable') return { ...planned, skipped: 'factory_stills_unreadable', note: '静图成片读不到，没有新建周包。' }
+  // A still on the client's blocked-asset list never goes into a pack; a list that cannot be read builds nothing.
+  const blocked = readBlockedAssetIds(config)
+  if (!blocked.readable) return { ...planned, skipped: 'blocked_asset_list_unreadable', note: '客户的素材黑名单写法不对，没有新建周包。' }
   const ready = stills.filter(storyReady)
+    .filter((still) => hitsBlockedAsset(blocked.ids, [still.id, still.parentAssetId]) === null)
     .filter((still) => still.slotDate >= week.weekStart && still.slotDate <= week.weekEnd)
     .sort((a, b) => a.slotDate.localeCompare(b.slotDate))
     .slice(0, planned.requested ?? 0)

@@ -1,12 +1,14 @@
 ---
 id: 2026-11-08-nal-inbound-calls-use-021-508-868
 title: 新亚消息和电话合并成一个对外号码 +64 21 508 868，员工个人号码不再对客人开放
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-11-08
 source: session:101d8b94
 verify_by: 2026-11-15
 verify_how: 对客人公开的号码（官网悬浮按钮、Facebook 主页、WhatsApp 资料、邮件签名）全部只写 021 508 868；ME 2.0 接的也是这个号码；再问 PM 有没有客人又打到员工个人号码
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 起因：新亚 WhatsApp 客人通话打到了员工个人的 WhatsApp 商业号码，Meta 资产、主页、官网都没有这个号码，原因是员工直接用它和客人聊过。
 PM 2026-11-08 定：消息和电话合并成一个号码 021 508 868；ME 不再接 021 176 1528，改接 021 508 868（ME 2.0 由 Jundong 接，老系统不再投入）。

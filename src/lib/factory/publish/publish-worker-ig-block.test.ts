@@ -19,14 +19,15 @@ const mockFrom = vi.mocked(supabaseAdmin.from)
 const WO = '11111111-1111-4111-8111-111111111111'
 const CLIENT = 'c0000000-0000-4000-8000-000000000001'
 
-interface Rec { updates: Array<Record<string, unknown>>; orArgs: string[] }
+interface Rec { updates: Array<Record<string, unknown>>; orArgs: string[]; statusEq: unknown[] }
 
 function install(rows: Array<Record<string, unknown>>): Rec {
-  const rec: Rec = { updates: [], orArgs: [] }
+  const rec: Rec = { updates: [], orArgs: [], statusEq: [] }
   mockFrom.mockImplementation(() => {
     const b: Record<string, unknown> = {}
     let isUpdate = false
-    for (const m of ['select', 'eq', 'order', 'limit']) b[m] = () => b
+    for (const m of ['select', 'order', 'limit', 'is']) b[m] = () => b
+    b.eq = (col: string, val: unknown) => { if (col === 'status') rec.statusEq.push(val); return b }
     b.or = (arg: string) => { rec.orArgs.push(arg); return b }
     b.update = (payload: Record<string, unknown>) => { isUpdate = true; rec.updates.push(payload); return b }
     b.maybeSingle = () => Promise.resolve({ data: null, error: null })
@@ -68,5 +69,7 @@ describe('recordPublished 的可达性', () => {
     expect(rec.orArgs).toHaveLength(1)
     expect(rec.orArgs[0]).toContain('status.eq.approved')
     expect(rec.orArgs[0]).not.toContain('status.eq.published')
+    // The one-more-look query for orders the old recovery gave up on also asks only for publish_failed.
+    expect(rec.statusEq).toEqual(['publish_failed'])
   })
 })

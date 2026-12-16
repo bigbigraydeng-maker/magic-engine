@@ -12,6 +12,7 @@ import { supabaseAdmin } from '@/lib/supabase'
 import { runCallAnalysis, MAX_STEP_ATTEMPTS } from '@/lib/telephony/transcribe/pipeline'
 import { supabaseAnalysisStore } from '@/lib/telephony/transcribe/store'
 import { deepseekAnalyzer, twilioTranscriber } from '@/lib/telephony/transcribe/vendors'
+import { announceCallAnalysed } from './crm-post-call-draft'
 
 export const TELEPHONY_RECORDING_READY = 'telephony.call.recording.ready' as const
 
@@ -27,9 +28,12 @@ export const telephonyCallAnalysis = inngest.createFunction(
     const d = event.data as Record<string, unknown>
     const ref = { clientId: String(d.client_id ?? ''), provider: String(d.provider ?? ''), providerCallId: String(d.call_id ?? '') }
     if (!ref.clientId || !ref.provider || !ref.providerCallId) return { status: 'invalid_payload' as const }
-    return step.run('analyse-call', () =>
+    const result = await step.run('analyse-call', () =>
       runCallAnalysis({ store: supabaseAnalysisStore, transcribe: twilioTranscriber, analyze: deepseekAnalyzer, env: (n) => process.env[n] }, ref),
     )
+    // 分析做完：告诉 CRM（电话后自动起草用）。事件 id 按通话去重，发不出去也不影响分析结果。
+    await step.run('announce-analysed', () => announceCallAnalysed(result.status, { client_id: ref.clientId, provider: ref.provider, provider_call_id: ref.providerCallId }))
+    return result
   },
 )
 

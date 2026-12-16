@@ -191,6 +191,8 @@ export function attributionFromUtm(input: {
   utm_content?: string | null
   ad_id?: string | null
   fbclid?: string | null
+  /** Google Ads 自动标记的点击编号。有它、又没有更具体的来源（utm 判不出别的渠道）时记成 google。 */
+  gclid?: string | null
 }): Attribution {
   const source = clean(input.utm_source)?.toLowerCase() ?? null
   const medium = clean(input.utm_medium)?.toLowerCase() ?? null
@@ -208,6 +210,9 @@ export function attributionFromUtm(input: {
   else if (medium === 'referral') platform = 'referral'
   else if (metaClass === 'organic_social') platform = 'organic_social'
   else if (source && ['google', 'adwords', 'googleads'].includes(source)) platform = 'google'
+  // gclid 只会出现在谷歌广告点击的落地网址上（自然搜索不带），所以它就是谷歌付费的证据。
+  // 只在 utm 没判出别的渠道（仍是兜底的 web）时才用它，不推翻 utm 已经给出的结论。
+  else if (clean(input.gclid)) platform = 'google'
 
   // {{ad.id}} 填进 utm_content 时是纯数字。只在已经判成付费时认成广告编号。
   const content = clean(input.utm_content)

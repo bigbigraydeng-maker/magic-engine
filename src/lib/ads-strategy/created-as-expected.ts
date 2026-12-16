@@ -11,7 +11,7 @@
  * 这几条都只在「调用方声明了期望」时才有意义，所以单独成文件，不扩
  * `checkLaunch` 的入参，现有的每日巡检路径行为不变。
  *
- * 目前只有私信类型调用。出的全是 blocker：它们说的都是「建出来的东西不是我们
+ * 目前私信和主页涨粉两种类型调用。出的全是 blocker：它们说的都是「建出来的东西不是我们
  * 想要的」，不是风险提示。
  */
 
@@ -27,6 +27,8 @@ export interface CreatedExpectation {
   adCount: number
   /** 客户禁用词。空数组 = 查过、没配。 */
   brandRedlines: readonly string[]
+  /** 目标 / 落点对不上时怎么称呼这种广告。不写 = 私信广告（原来唯一的调用方）。 */
+  kindLabel?: string
 }
 
 export interface CreatedReadback {
@@ -79,7 +81,9 @@ function targetFindings(exp: CreatedExpectation, adSet: RawMetaAdSet): LaunchFin
   return [{
     code: 'messaging_adset_mismatch',
     severity: 'blocker',
-    message: `这个组本该是私信广告，但${problems.join('；')}。名字叫私信、实际买别的，从数据上看不出来。`,
+    message: exp.kindLabel
+      ? `这个组本该是${exp.kindLabel}，但${problems.join('；')}。名字和实际买的东西对不上，从数据上看不出来。`
+      : `这个组本该是私信广告，但${problems.join('；')}。名字叫私信、实际买别的，从数据上看不出来。`,
     learnedFrom: '2026-08-04 事故：名字和实际设置对不上，数据上看起来完全正常',
   }]
 }

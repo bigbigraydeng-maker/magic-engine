@@ -672,6 +672,23 @@ describe('CampaignDailyPlanPanel — inline Facebook Post review (#1308)', () =>
     expect(screen.queryByRole('button', { name: '按官网核对通过' })).not.toBeInTheDocument()
   })
 
+  it('🔴 an agent\'s review is shown as AI 审过, never as a person\'s', async () => {
+    mockFetchOnce(reviewPayload({
+      verdict: 'PASS',
+      reason: null,
+      reviewed_at: '2026-09-01T15:05:00.000Z',
+      is_current: true,
+      reviewed_by: 'ai',
+    }))
+
+    render(<CampaignDailyPlanPanel clientId={CLIENT_ID} campaignId={CAMPAIGN_ID} />)
+
+    await screen.findByText('✓ AI 审过，Post 已通过')
+    expect(screen.getAllByText('AI 审过').length).toBeGreaterThan(0)
+    expect(screen.queryByText('已批')).not.toBeInTheDocument()
+    expect(screen.queryByText('✓ Post 已通过')).not.toBeInTheDocument()
+  })
+
   it('one-click button is hidden when the Post has no CTA link', async () => {
     const payload = reviewPayload()
     payload.bundles[0].post.cta_url = ''

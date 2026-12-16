@@ -131,7 +131,8 @@ export interface MailNewStore {
   patchAudit(auditId: string, patch: { status?: 'sent' | 'failed'; metaMessageId?: string; errorMessage?: string }): Promise<void>
   rekeyConversation(conversationId: string, newKey: string): Promise<boolean>
   discardConversation(conversationId: string): Promise<void>
-  recordSent(args: { clientId: string; contactId: string; conversationId: string; messageId: string; sentByEmail: string; body: string }): Promise<void>
+  /** `subject` is the subject actually sent (the sanitized one handed to `createDraft`). */
+  recordSent(args: { clientId: string; contactId: string; conversationId: string; messageId: string; sentByEmail: string; body: string; subject: string }): Promise<void>
 }
 
 export type GraphSendOutcome = 'sent' | 'rejected' | 'unknown'
@@ -678,6 +679,7 @@ async function finishSend(args: {
       messageId: draftId,
       sentByEmail: plan.input.sentByEmail,
       body: plan.body,
+      subject: plan.subject,
     })
   } catch (err) {
     // 信已经发出去了：补记录失败不能判失败，否则会让人重发。

@@ -74,6 +74,7 @@ function deps(over: Partial<PickupListDeps> = {}, composed: string[] = []): Pick
     loadNames: async (ids) => new Map(ids.map((id) => [id, `Guest ${id}`])),
     sentToday: async () => 0,
     hasCatalogue: async () => new Set<string>(),
+    weekly: async () => null,
     compose: async (id): Promise<ComposePreview> => {
       composed.push(id)
       return { canCompose: true, recipient: `${id}@x.co`, mailbox: 'info@client.co', sentToContactLast7Days: 0 }
@@ -94,6 +95,20 @@ describe('the "交给 AI 跟进" list with catalogue asks', () => {
       ['a', 'not_reached', false, 'queued'],
     ])
     expect(rows[0]).toMatchObject({ lastNote: 'Spoke, wants the 2027 catalogue', recipient: 'b@x.co' })
+  })
+
+  it('a client that hands asks to the AI (catalogueAskToAi): same place in the list, but the guest goes to "AI 跟进中"', async () => {
+    const tables = world()
+    tables.contact_touchpoints.push(note('nb', 'b', 310, 'Spoke, wants the 2027 catalogue'))
+    const rows = await loadPickupList(db(tables, []), CLIENT, deps(), {
+      now: NOW, dailyMax: 2, cfg: { neverCalledDays: 7, afterLastCallMinutes: 60, catalogueAskToAi: true },
+    })
+    expect(rows.map((r) => [r.contactId, r.rule, r.keepWithStaff, r.status])).toEqual([
+      ['b', 'catalogue_asked', false, 'ready'],
+      ['c', 'never_called', false, 'ready'],
+      ['a', 'not_reached', false, 'queued'],
+    ])
+    expect(rows[0].why).toContain('交给 AI')
   })
 
   it('a note written today does not push the guest to tomorrow: the note is today\'s contact', async () => {

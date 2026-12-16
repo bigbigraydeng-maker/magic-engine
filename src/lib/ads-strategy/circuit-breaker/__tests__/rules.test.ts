@@ -15,6 +15,7 @@ function row(over: Partial<SpendRow> = {}): SpendRow {
     day: '2026-11-09',
     spendCents: 100,
     primaryCount: 1,
+    resultFit: 'primary',
     currency: 'NZD',
     campaignLive: true,
     ...over,
@@ -145,6 +146,32 @@ describe('judgeBreaker', () => {
     expect(judged.pauses).toEqual([])
     expect(judged.alerts.map((item) => item.code)).toEqual(['primary_unreadable'])
     expect(judged.alerts[0]?.kind).toBe('alert')
+  })
+
+  it('系列自己的结果是播放量（不是客户主结果），有花费没线索也不出暂停卡、不提醒', () => {
+    const judged = judgeBreaker(facts({
+      settings: { ...defaultBreakerSettings(), targetCplCents: 100 },
+      spend: [row({ spendCents: 250, primaryCount: 0, resultFit: 'other' })],
+    }))
+    expect(judged.pauses).toEqual([])
+    expect(judged.alerts).toEqual([])
+  })
+
+  it('系列结果种类判不出来时不出暂停卡，只记提醒，不当成线索系列', () => {
+    const judged = judgeBreaker(facts({
+      settings: { ...defaultBreakerSettings(), targetCplCents: 100 },
+      spend: [row({ spendCents: 250, primaryCount: 0, resultFit: 'unknown' })],
+    }))
+    expect(judged.pauses).toEqual([])
+    expect(judged.alerts.map((item) => item.code)).toEqual(['primary_unreadable'])
+  })
+
+  it('播放量系列不看线索，但花费超过每天上限时仍出上限暂停卡', () => {
+    const judged = judgeBreaker(facts({
+      settings: { ...defaultBreakerSettings(), targetCplCents: 100 },
+      spend: [row({ spendCents: 1500, primaryCount: 0, resultFit: 'other' })],
+    }))
+    expect(judged.pauses.map((item) => item.rules)).toEqual([['spend_over_cap']])
   })
 
   it('在投广告被判政策问题时，提议暂停它的系列', () => {

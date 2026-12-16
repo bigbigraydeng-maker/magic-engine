@@ -49,6 +49,7 @@ import { pushPageBindingItems } from './page-binding-items'
 import { pushFacebookSyncFailingItems } from './facebook-sync-items'
 import { pushBrokenPageHoldItems } from './broken-page-hold-items'
 import { pushLeadSheetItems } from './lead-sheet-items'
+import { pushAdSignalWindowItems } from './ad-signal-window-items'
 import { foldRootCauseDuplicates } from './dedupe-root-cause'
 import { pushCalendarClosureItems } from './calendar-closure-items'
 import { pushToolLeadItems } from './tool-lead-items'
@@ -325,6 +326,11 @@ function infraPushers(supabase: SupabaseClient, clients: Map<string, ClientRow>,
     // 而 Facebook 的留资只保留 90 天，超期永久取不回
     (b) => pushLeadSheetItems(supabase, b, now).catch((e) =>
       console.warn('[manual-items] 线索表格同步待办检查失败（不阻塞其他待办）:', e),
+    ),
+    // 往 Meta 回报线索进展的每日任务停了 —— Meta 只收 7 天内的事件，过了截止日永远补不回
+    // （2026-11-15 Inngest 额度用完停了 8 天，两天的表单线索就这样丢了）
+    (b) => pushAdSignalWindowItems(supabase, b, now).catch((e) =>
+      console.warn('[manual-items] 回传时限检查失败（不阻塞其他待办）:', e),
     ),
     // 日历上带日期的验证事项每天核对一遍 —— 读不到日历 / 巡检没跑成 / 没法自动核对都要摆到人眼前
     (b) => pushCalendarClosureItems(supabase, b, now).catch((e) =>

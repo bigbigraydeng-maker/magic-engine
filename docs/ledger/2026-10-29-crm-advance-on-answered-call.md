@@ -1,12 +1,14 @@
 ---
 id: 2026-10-29-crm-advance-on-answered-call
 title: CRM 新线索被拨出电话后，对方接起又很快挂断的，也要自动改成已联系
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-10-29
 source: session:96dc6edf
 verify_by: 2026-10-31
 verify_how: 合并后等每小时那一轮跑完：CTS「阶段是新线索、系统放进去的、且有拨出电话对方接起过」的人应为 0；今天的 Sherry Murphy、Tracy Morgan 已是「已联系」（10-29 已按 PM 指示手动改好）
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 问题：PM 发现两位客人都被拨出了电话（一通留了语音、一通对方接了很快挂断），状态仍停在新线索。留语音那通系统已记为接通，每小时任务会自动推进；对方接起即挂断那通 `reached=false`，原规则不认。
 修法：每小时「新线索自动改已联系」的判据，除接通外，加上对方接起了（`answered=true`）；只是铃响没人接的仍不算（那是要再试一次的人）。

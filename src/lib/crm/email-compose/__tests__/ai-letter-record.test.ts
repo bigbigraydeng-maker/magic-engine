@@ -100,6 +100,15 @@ describe('linkAiLetterForSend', () => {
     expect(await linkAiLetterForSend(f.db, link({ body: 'B, changed by staff' }))).toEqual({ ok: true, edited: true })
     expect(f.rows[0].final_body).toBe('B, changed by staff')
   })
+  it('an after-call letter is tied only by the after-call release; that release ties nothing else', async () => {
+    const f = fakeDb([{ ...base, surface: 'post_call' }])
+    expect(await linkAiLetterForSend(f.db, link())).toEqual({ ok: false, reason: 'not_found' })
+    expect(f.writes).toHaveLength(0)
+    expect(await linkAiLetterForSend(f.db, link({ postCall: true }))).toEqual({ ok: true, edited: false })
+    const g = fakeDb([{ ...base, surface: 'letters_page' }])
+    expect(await linkAiLetterForSend(g.db, link({ postCall: true }))).toEqual({ ok: false, reason: 'not_found' })
+    expect(g.writes).toHaveLength(0)
+  })
   it("another client's or another guest's letter → not found, nothing written", async () => {
     const f = fakeDb([{ ...base }])
     expect(await linkAiLetterForSend(f.db, link({ clientId: 'c2' }))).toEqual({ ok: false, reason: 'not_found' })

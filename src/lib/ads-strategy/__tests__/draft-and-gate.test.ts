@@ -1993,3 +1993,87 @@ describe('createDraftForApproval — 时间预算按广告组数放宽，且总�
     expect(mPause.mock.calls[0][2]).toMatchObject({ deadlineAt: T0 + 117_000 })
   })
 })
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 主页涨粉（page_likes）：只能从开投确认卡打开；建完回读核「全暂停 + 涨粉组 + 落在主页」（子牙、魏征复审 12-09）
+// ─────────────────────────────────────────────────────────────────────────────
+
+const PL: AdDraft = {
+  kind: 'page_likes',
+  clientId: 'c1',
+  campaignName: 'Followers',
+  adSetName: 'Followers NZ',
+  dailyBudget: 30,
+  durationDays: 7,
+  geoCountries: ['NZ'],
+  pageId: 'p1',
+  placements: ['facebook'],
+  creatives: [{ name: 'Kiwi', primaryText: 'Follow us for trip ideas', headline: 'Follow', videoId: 'v1', thumbnailImageHash: 'th1', language: 'en' }],
+}
+
+describe('approveDraft — 主页涨粉只能从开投确认卡打开', () => {
+  const base = { status: 'awaiting_approval' as const, summary: 's', campaignId: 'camp1', adSetId: 'as1', adIds: ['ad1'] }
+  const card = { actorUserId: 'u-pm', actorEmail: 'pm@magiclab.test', basis: 'go_live_card' as const, cardRunId: '11111111-1111-4111-8111-111111111111' }
+
+  it('🔴 旧的「开」按钮 → 拒，零 Meta 调用，账本不改', async () => {
+    const { sb, updated } = fakeSupabase({ ...base, draft: PL })
+    const r = await approveDraft('act1', sb, 'tok', PM)
+    expect(r.ok).toBe(false)
+    if (!r.ok) expect(r.error).toContain('开投确认卡')
+    expect(mActivate).not.toHaveBeenCalled()
+    expect(updated).toHaveLength(0)
+  })
+
+  it('开投确认卡 → 可以走到打开', async () => {
+    mActivate.mockResolvedValue({ ok: true })
+    const { sb } = fakeSupabase({ ...base, draft: PL })
+    expect((await approveDraft('act1', sb, 'tok', card, 'go-live-card')).ok).toBe(true)
+    expect(mActivate).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('createDraftForApproval — 主页涨粉建完回读', () => {
+  const plReadback = (over: { adSet?: object; ads?: object[] } = {}) => {
+    mAdSet.mockResolvedValue({
+      id: 'as1', name: 'Followers NZ', optimization_goal: 'PAGE_LIKES', destination_type: 'ON_PAGE',
+      status: 'PAUSED', campaign_id: 'camp1',
+      targeting: { geo_locations: { countries: ['NZ'] }, publisher_platforms: ['facebook'] },
+      ...over.adSet,
+    })
+    mCreatives.mockResolvedValue((over.ads ?? [{ adId: 'ad1', adName: 'Kiwi', status: 'PAUSED', texts: ['Follow us for trip ideas'] }]) as never)
+  }
+  beforeEach(() => {
+    mPublish.mockResolvedValue({ ok: true, campaignId: 'camp1', adSetId: 'as1', adSetIds: ['as1'], adIds: ['ad1'], orphans: [] })
+    mWait.mockResolvedValue({ ok: true } as Awaited<ReturnType<typeof waitForVideoReady>>)
+    mCampaignStatus.mockResolvedValue('PAUSED')
+    mPause.mockResolvedValue({ ok: true, failed: [] })
+    plReadback()
+  })
+
+  it('全暂停、是涨粉组、落在主页、只投 Facebook → 等人点头；系列状态也读了', async () => {
+    const { sb } = fakeSupabase()
+    const r = await createDraftForApproval(PL, deps(sb))
+    expect(r.status, JSON.stringify(r.findings)).toBe('awaiting_approval')
+    expect(mCampaignStatus).toHaveBeenCalledTimes(1)
+    expect(mPause).not.toHaveBeenCalled()
+  })
+
+  it('🔴 回读到的优化目标 / 落点不是涨粉 → 拦住，说清本该是主页涨粉广告', async () => {
+    plReadback({ adSet: { optimization_goal: 'LINK_CLICKS', destination_type: 'WEBSITE' } })
+    const { sb } = fakeSupabase()
+    const r = await createDraftForApproval(PL, deps(sb))
+    expect(r.status).toBe('blocked')
+    const f = r.findings.find((x) => x.code === 'messaging_adset_mismatch')
+    expect(f?.message).toContain('本该是主页涨粉广告')
+    expect(f?.message).not.toContain('私信')
+  })
+
+  it('🔴 回读到有一层不是暂停 → 拦住并补暂停', async () => {
+    plReadback({ ads: [{ adId: 'ad1', adName: 'Kiwi', status: 'ACTIVE', texts: ['Follow us for trip ideas'] }] })
+    const { sb } = fakeSupabase()
+    const r = await createDraftForApproval(PL, deps(sb))
+    expect(r.status).toBe('blocked')
+    expect(r.findings.map((x) => x.code)).toContain('not_paused')
+    expect(mPause).toHaveBeenCalledTimes(1)
+  })
+})

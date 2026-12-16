@@ -1,12 +1,14 @@
 ---
 id: 2026-09-28-cts-whatsapp-onboarding-design-review
 title: CTS WhatsApp 接入——设计阶段架构复审查出 6 条必改；号码用全新号不动现役号；操作顺序必须先绑号再订阅
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-09-28
 source: session:5b9407a2
 verify_by: 2026-10-05
 verify_how: ① 实现 PR 里逐条对账这 6 条（改了 / 没改 + 原因），不能只写「已复审」；② 生产 apply 迁移后回读 `select pg_get_indexdef('clients_whatsapp_phone_number_id_key'::regclass)`，确认带 `WHERE (whatsapp_phone_number_id IS NOT NULL)` —— `CREATE UNIQUE INDEX IF NOT EXISTS` 只按名字判存在、不比对定义；③ `select count(*) from conversations where channel='whatsapp'` 在 PM 自测发消息后应 ≥1
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 
 ## 方案（PM 2026-09-28 拍板过程）

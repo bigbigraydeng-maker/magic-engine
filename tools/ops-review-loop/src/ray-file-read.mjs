@@ -9,8 +9,9 @@
  * `null` so the caller can judge the diff. A 404 is that same `null` only
  * when the PR file list marks this path `removed`. Any other 404 — permissions,
  * a stale read, or a rename's old path — is a read failure. A rate limit, 5xx,
- * network error, or that other 404 comes back `FILE_READ_FAILED` so the caller
- * keeps the PR for Ray.
+ * network error, or that other 404 comes back `FILE_READ_FAILED`. The caller
+ * keeps the PR for Ray only when that file is SQL or a real env file and the
+ * diff does not already show the change.
  */
 
 export const FILE_READ_FAILED = Object.freeze({ kind: 'file-read-failed' })

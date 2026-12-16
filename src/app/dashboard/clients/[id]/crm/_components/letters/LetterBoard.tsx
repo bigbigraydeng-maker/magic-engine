@@ -45,7 +45,7 @@ function canTick(d: Draft): boolean {
 async function requestChecks(clientId: string, contactId: string, d: Draft): Promise<{ ok: true; checks: CheckLine[] } | { ok: false; message: string }> {
   try {
     const res = await fetch(`/api/clients/${clientId}/crm/contacts/${contactId}/email/compose/check`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ subject: d.subject, body: d.body }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ subject: d.subject, body: d.body, ...(d.aiLetterId ? { aiLetterId: d.aiLetterId } : {}) }),
     })
     const json = (await res.json().catch(() => ({}))) as { checks?: CheckLine[]; error?: string }
     if (!res.ok || !json.checks) return { ok: false, message: json.error ?? '暂时没法检查，稍后再试。' }
@@ -183,8 +183,8 @@ export function LetterBoard({ surface, clientId, listUrl, toBoard, title, intro,
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-6">
-      <Link href={back.href} className="text-sm text-me-charcoal/60">← {back.label}</Link>
-      <h1 className="mt-2 text-2xl font-black text-me-charcoal">{title}</h1>
+      <Link data-crm-back href={back.href} className="text-sm text-me-charcoal/60">← {back.label}</Link>
+      <h1 data-crm-legacy-title className="mt-2 text-2xl font-black text-me-charcoal">{title}</h1>
       <p className="mt-1 text-sm text-me-charcoal/70">{intro}</p>
       {loadError && <p className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{loadError} <button className="underline" onClick={() => void load()}>再试一次</button></p>}
       {rows === null && !loadError && <p className="mt-6 text-sm text-me-charcoal/60">正在读名单…</p>}

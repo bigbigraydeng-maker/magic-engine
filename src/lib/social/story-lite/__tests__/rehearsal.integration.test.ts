@@ -76,7 +76,7 @@ describe.skipIf(!REST_URL || !REST_KEY)('Story lite — rehearsal against a real
       store,
       switches: { live, clientIds: live ? [clientId] : [] },
       config: DEFAULT_SWEEP_CONFIG,
-      checkFile: async () => 'OK',
+      checkFile: async () => 'OK', blockedItems: async () => new Map(),
       getPageToken: async () => 'stub-token',
       publish:
         publish ??
@@ -98,7 +98,7 @@ describe.skipIf(!REST_URL || !REST_KEY)('Story lite — rehearsal against a real
     ports = {
       store,
       adminEmails: new Set(['pm@example.com']),
-      checkFile: async () => 'OK',
+      checkFile: async () => 'OK', blockedItems: async () => new Map(),
       sendEvent: async (event) => {
         events.push({ name: event.name, data: event.data })
       },

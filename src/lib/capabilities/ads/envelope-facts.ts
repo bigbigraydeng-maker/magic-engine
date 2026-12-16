@@ -29,6 +29,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { EnvelopeFactsResolver } from '@/lib/kernel/deps'
 import type { EnvelopeChangeKind, EnvelopeFacts, EnvelopeRequest } from '@/lib/kernel/autonomy-envelope'
+import { clientFrameFacts } from './client-frame-facts'
 import type { CapabilityImplementation } from '@/lib/kernel/types'
 import { readApprovedDailyTotalCap, readClientDailyTotalCap } from '@/lib/approval-source/plan-cap'
 import { readCircuitState } from '@/lib/ads-strategy/circuit-state'
@@ -898,6 +899,7 @@ export function createAdsEnvelopeFactsResolver(deps: AdsEnvelopeFactsDeps): Enve
     }
 
     const request: EnvelopeRequest = { kind, afterCents }
+    const frameFacts = await clientFrameFacts(deps.sb, { clientId, actionKey, at, rows, targetEntityId: subject.entityId, now: now() })
     const facts: EnvelopeFacts = {
       beforeCents,
       accountDailyTotalBeforeCents: accountTotal,
@@ -909,6 +911,7 @@ export function createAdsEnvelopeFactsResolver(deps: AdsEnvelopeFactsDeps): Enve
       learningStage: learningTarget.learning_stage,
       adStudyCount: studyCount(learningTarget.ad_studies),
       hasRollbackHandler: typeof deps.capabilities[actionKey]?.rollback === 'function',
+      ...frameFacts,
     }
 
     return { request, facts }

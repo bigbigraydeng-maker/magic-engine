@@ -55,6 +55,14 @@ export interface MetaCycleClientConfig {
    * (no client is protected by default; each client opts specific slugs in).
    */
   protectedSlugs: string[]
+  /**
+   * How many times a draft blocked by a fact check (hard rule or AI judge) may be
+   * rewritten with the block reason as feedback before the page goes to a human
+   * (PM 2026-12-08). Every rewrite faces exactly the same checks as a first draft.
+   * clients.seo_config.meta_cycle_max_fact_rewrites; missing = 1, 0 = off, capped
+   * at fact-rewrite.ts's HARD_MAX_FACT_REWRITES. Optional so existing fixtures stay valid.
+   */
+  maxFactRewrites?: number
 }
 
 /** GSC only — patrol was dropped (复审 2026-09-20: unit mismatch + wrong-page risk, see candidates.ts). */
