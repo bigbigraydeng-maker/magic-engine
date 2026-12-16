@@ -32,9 +32,9 @@ function store(): RetryStore {
         const from = page * PAGE_SIZE
         const { data, error } = await supabaseAdmin
           .from('content_work_orders')
-          .select('id, client_id, brief, review_ref')
+          .select('id, client_id, brief, review_ref, output')
           .eq('status', 'in_review')
-          .not('review_ref->dual_review', 'is', null)
+          .eq('brief->remotion->>deliverable', 'asset_only')
           .order('id', { ascending: true })
           .range(from, from + PAGE_SIZE - 1)
         if (error) return { ok: false as const, reason: error.message?.trim() || UNREADABLE }

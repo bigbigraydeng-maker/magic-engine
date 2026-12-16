@@ -10,6 +10,8 @@ import { isAssetOnly } from './deliverable'
 import { runAssetDualReview, type DualReviewIo, type DualReviewReceipt } from './asset-dual-review-run'
 
 export const RETRY_AFTER_MS = 6 * 60 * 60 * 1000
+// A render that the picture check passed but whose dual review never started (the event was lost).
+export const NEVER_RUN_AFTER_MS = 30 * 60 * 1000
 export const RETRY_LIMIT = 4
 export const MAX_PER_RUN = 10
 export const UNREADABLE = '读不到'
@@ -19,6 +21,7 @@ export interface StuckRow {
   client_id: string
   brief: unknown
   review_ref: unknown
+  output?: unknown
 }
 
 export type RetryDecision = 'retry' | 'wait' | 'exhausted' | 'skip'
@@ -53,10 +56,20 @@ export function retryCount(reviewRef: unknown): number {
   return typeof count === 'number' && Number.isInteger(count) && count >= 0 ? count : 0
 }
 
+/** Picture check passed and old enough, but the dual review never recorded anything. */
+function decideNeverRun(row: StuckRow, nowMs: number): RetryDecision {
+  const check = isRecord(row.output) && isRecord(row.output.maliang_check) ? row.output.maliang_check : null
+  if (!check || check.status !== 'pass') return 'skip'
+  if (retryCount(row.review_ref) >= RETRY_LIMIT) return 'exhausted'
+  const at = typeof check.checked_at === 'string' ? Date.parse(check.checked_at) : NaN
+  if (!Number.isFinite(at)) return 'retry'
+  return nowMs - at >= NEVER_RUN_AFTER_MS ? 'retry' : 'wait'
+}
+
 export function decideRetry(row: StuckRow, nowMs: number): RetryDecision {
   if (!isAssetOnly(row.brief)) return 'skip'
   const ref = row.review_ref
-  if (!isRecord(ref) || !isRecord(ref.dual_review)) return 'skip'
+  if (!isRecord(ref) || !isRecord(ref.dual_review)) return decideNeverRun(row, nowMs)
   if (ref.dual_review.passed !== false) return 'skip'
   if (retryCount(ref) >= RETRY_LIMIT) return 'exhausted'
   const checked = typeof ref.dual_review.checked_at === 'string' ? Date.parse(ref.dual_review.checked_at) : NaN
