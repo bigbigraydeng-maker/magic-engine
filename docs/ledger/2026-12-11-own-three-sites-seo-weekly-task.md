@@ -9,6 +9,8 @@ verify_by: 2026-12-16
 verify_how: 本机定时任务 own-sites-seo-weekly 在 2026-12-15（周一 15:00）有一次成功的自动运行记录；Dropbox「Magic Engine/自家站SEO/2026-12-15/」里有 周报.md、三篇文章草稿、两份改动包、Academy 小修演练；Ray 收件箱 12-15 当天有一条自家站周报。三样都有算成；电脑没开导致没跑不算失败，只盖 last_checked 并写原因
 done_on: 2026-12-11
 done_ref: doc:docs/ledger/notes/2026-12-11-own-three-sites-seo--landed.md
+last_checked: 2026-12-16
+check_note: 查 Dropbox「Magic Engine/自家站SEO/」只有 2026-12-11 和 2026-12-14 两个文件夹，没有 2026-12-15；周一 12-15 那次是否跑过判不了（可能电脑没开或另放别处），需查本机定时任务运行记录
 ---
 PM 12-11 在 204 号窗口回「做」。技能文件：个人技能 own-sites-seo-weekly。定时任务：own-sites-seo-weekly，每周一 15:00（本机时间）。
 只读 + 只出草稿：读新版 ME 已有的名次、谷歌搜索后台、AI 可见度，加一个免费的网站体检脚本；不改线上网站、不发布、不发邮件。每周不花钱。
