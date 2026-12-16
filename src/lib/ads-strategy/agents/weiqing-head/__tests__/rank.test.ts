@@ -113,6 +113,6 @@ describe('排先后', () => {
     })
     const user = buildUserPrompt(withFrame, candidates)
     expect(user).toContain('每个合格客人花了：约 600 NZD（只算收表单的广告）；上限 300 NZD')
-    expect(user).toContain('本月：读得到的花了 1400 NZD，每月上限 8000，还剩 6600，本月过去 45%；2 样读不到花费，实际剩得更少')
+    expect(user).toContain('本月：已花 1400 NZD，每月上限 8000，2 样没读到花费，算不出还剩多少，本月过去 45%')
   })
 })

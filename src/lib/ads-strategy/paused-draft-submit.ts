@@ -59,6 +59,18 @@ interface HoldPayload {
   clickedBy?: string | null
   queued?: boolean
   wroteMeta?: boolean
+  /** Set only by the frame agent entry: this draft may launch itself after an independent review. */
+  origin?: 'frame_agent'
+  /** Who drafted it (the agent key), recorded so the reviewer can prove it is a different role. */
+  producer?: string
+  /** flywheel_actions id of the built PAUSED draft (ads.create_ad), once built. */
+  draftActionId?: string
+}
+
+/** The frame agent entry marks its drafts so only they can go on to the review-then-launch line. */
+export interface FrameAgentOrigin {
+  kind: 'frame_agent'
+  producer: string
 }
 
 interface HoldRow {
@@ -72,6 +84,8 @@ export interface PausedDraftSubmitResult {
   queued: boolean
   resultLine: string
   clickedBy: string | null
+  /** flywheel_actions id of the built PAUSED draft, when one was built and queued. */
+  draftActionId?: string
 }
 
 type CreatePaused = (draft: AdDraft, deps: CreateDraftDeps) => Promise<CreateDraftOutcome>
@@ -112,6 +126,7 @@ export async function issuePausedDraftCard(args: {
   review: PausedDraftReview
   now?: Date
   readSpend?: (draft: AdDraft) => Promise<{ ok: true; spend: InheritedAdSetSpend } | { ok: false; error: string }>
+  origin?: FrameAgentOrigin
 }): Promise<ConfirmationCardView> {
   const draft = await draftShownOnCard(args)
   const facts = await factsAfterReview(args.kernel.supabase, draft, args.accountLabel, args.review)
@@ -140,6 +155,7 @@ export async function issuePausedDraftCard(args: {
     draft,
     adAccountId: args.review.adAccountId,
     accountLabel: args.accountLabel,
+    ...(args.origin ? { origin: 'frame_agent' as const, producer: args.origin.producer } : {}),
   })
   return card
 }
@@ -167,7 +183,8 @@ export async function issuePausedDraftCardOrBuild(
 ): Promise<PausedDraftIssueOrBuild> {
   const card = await issuePausedDraftCard(args)
   if (card.status !== 'waiting') return { card, built: null, waitingReason: null }
-  if (!args.askerIsOperator) return { card, built: null, waitingReason: '客户自己的账号申请的草稿，仍要我们的人点。' }
+  // The frame agent entry has its own key, scope and frame gate; its drafts still only build PAUSED.
+  if (!args.askerIsOperator && !args.origin) return { card, built: null, waitingReason: '客户自己的账号申请的草稿，仍要我们的人点。' }
   const now = args.now ?? args.kernel.now()
   const hold = await holdForRun(args.kernel.supabase, args.clientId, card.runId)
   const rule = await pausedDraftStandingRule(args.kernel.supabase, args.clientId, hold.payload.draft, now)
@@ -343,6 +360,7 @@ async function recordOutcome(
   const line = outcomeLine(who, outcome)
   const errorClass = outcome.status === 'failed' ? metaErrorClass(outcome.error ?? '') : undefined
   const status: HoldStatus = queued ? 'built' : outcome.status === 'blocked' ? 'built' : 'failed'
+  const draftActionId = queued && outcome.actionId ? outcome.actionId : undefined
   await save(args.kernel.supabase, args.clientId, hold.id, {
     ...hold.payload,
     status,
@@ -351,8 +369,9 @@ async function recordOutcome(
     clickedBy: who,
     queued,
     wroteMeta,
+    ...(draftActionId ? { draftActionId } : {}),
   })
-  return { card, wroteMeta, queued, resultLine: line, clickedBy: who }
+  return { card, wroteMeta, queued, resultLine: line, clickedBy: who, ...(draftActionId ? { draftActionId } : {}) }
 }
 
 function outcomeLine(who: string | null, outcome: CreateDraftOutcome): string {

@@ -32,6 +32,8 @@ export const SITE_BUDGET_MS = 45_000
 export const MAX_AI_INPUT_CHARS = 3000
 export const MAX_RETRIES = 2
 export const RETRY_AFTER_DAYS = 7
+/** Most dropped candidates written into one run record (the total is always counted). */
+export const MAX_DROPPED_IN_RECEIPT = 200
 
 export const AI_MODEL = 'claude-haiku-5-5'
 /** USD per million tokens, cheapest tier (local API reference, cached 2026-11-03). */
@@ -76,6 +78,22 @@ export type JudgeReason =
   | 'budget_stop'
 
 export type ReasonCode = UnreadableReason | ExcludeReason | JudgeReason
+
+/** Why a search result never became a site to check. */
+export type SearchDropReason =
+  | 'invalid_url'
+  | 'excluded_host'
+  | 'already_known'
+  | 'duplicate_in_run'
+  | 'over_site_limit'
+
+/** One candidate the run let go, and why — so a run record shows which sites were dropped, not just counts. */
+export interface DroppedCandidate {
+  url: string
+  query: string | null
+  stage: 'search' | 'site'
+  reason: SearchDropReason | ReasonCode | 'do_not_contact'
+}
 
 export interface PoolSearchParams {
   /** DataForSEO location. Initial values are UNVERIFIED — the live dry run is the acceptance check. */
@@ -198,4 +216,8 @@ export interface PoolReceipt {
   stopped_by: string | null
   /** Dry runs only: what would have been stored, one line per company (no contacts). */
   sample: Array<{ domain: string; state: CheckState; verdict: Verdict | null; reason: ReasonCode | null }>
+  /** Every candidate dropped at search or site stage (first MAX_DROPPED_IN_RECEIPT), with the reason. */
+  dropped: DroppedCandidate[]
+  /** All drops, including any beyond the list limit. */
+  dropped_total: number
 }

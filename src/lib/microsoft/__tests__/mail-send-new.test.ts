@@ -588,6 +588,15 @@ describe('sendMailNew', () => {
     const args = vi.mocked(f.graph.createDraft).mock.calls[0][1]
     expect(args.subject).toBe('Hi Bcc: x@y.com')
   })
+
+  // 2026-12-17: CRM-sent mail lost its subject, so the quote rule never saw it. The touch writer needs the subject sent.
+  it('hands the subject actually sent (the sanitized one) to recordSent', async () => {
+    const f = makeFakes()
+    const r = await sendMailNew(baseInput({ subject: 'Hi\r\nBcc: x@y.com' }), f.deps)
+    expect(r.ok).toBe(true)
+    expect(f.recorded).toHaveLength(1)
+    expect(f.recorded[0].subject).toBe('Hi Bcc: x@y.com')
+  })
 })
 
 describe('previewCompose（抽屉打开时的只读预览：和真发同一套判断，不碰 Graph）', () => {

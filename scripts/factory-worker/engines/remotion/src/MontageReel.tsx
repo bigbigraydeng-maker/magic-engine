@@ -1,4 +1,5 @@
 import React from 'react'
+import { captionFontSizeFor } from './priceSize'
 import { AbsoluteFill, Audio, interpolate, OffthreadVideo, Sequence, staticFile, useCurrentFrame, useVideoConfig } from 'remotion'
 import { Logo } from './components'
 import { FrameOverlay } from './FrameOverlay'
@@ -16,6 +17,7 @@ import {
   type MontageReelProps,
   type MontageSegment,
   type MontageWord,
+  narrationDuckIntervals,
 } from './montage'
 
 const tornClip = 'polygon(0% 6%, 6% 0%, 14% 5%, 24% 0%, 36% 6%, 48% 0%, 60% 5%, 72% 0%, 84% 6%, 94% 0%, 100% 5%, 100% 94%, 95% 100%, 86% 94%, 74% 100%, 62% 95%, 50% 100%, 38% 94%, 26% 100%, 14% 95%, 5% 100%, 0% 93%)'
@@ -74,13 +76,13 @@ const Caption: React.FC<{ word: MontageWord; dur: number }> = ({ word, dur }) =>
   const frame = useCurrentFrame()
   const stage = useStage()
   const placed = stage.place({ left: 60, top: 1000, width: 960, fontSize: 60, lines: 3, lineHeight: 1.2 })
-  const fs = stage.fit(60, placed, 60)
+  const fs = stage.fit(captionFontSizeFor(word.text, 60, placed.width), placed, 60)
   const fadeIn = word.at === 0 ? 1 : interpolate(frame, [0, 6], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })
   const fadeOut = interpolate(frame, [dur - 6, dur], [1, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })
   const opacity = Math.min(fadeIn, fadeOut)
   return (
     <div style={{ position: 'absolute', left: placed.left, width: placed.width, top: placed.top, display: 'flex', justifyContent: 'center', opacity }}>
-      <div style={{ fontFamily, fontWeight: 800, fontSize: fs, color: '#fff', background: 'rgba(0,0,0,0.55)', borderRadius: 18, padding: `${fs * 0.3}px ${fs * 0.5}px`, lineHeight: 1.2, textAlign: 'center', textShadow: '0 2px 8px rgba(0,0,0,0.6)', maxWidth: placed.width }}>{word.text}</div>
+      <div style={{ fontFamily, fontWeight: 800, fontSize: fs, color: '#fff', background: 'rgba(0,0,0,0.55)', borderRadius: 18, padding: `${fs * 0.3}px ${fs * 0.5}px`, lineHeight: 1.2, textAlign: 'center', textShadow: '0 2px 8px rgba(0,0,0,0.6)', maxWidth: placed.width, textWrap: 'balance' }}>{word.text}</div>
     </div>
   )
 }
@@ -131,7 +133,7 @@ export const MontageReel: React.FC<Record<string, unknown>> = (rawProps) => {
   const logoSeq = logoUntil > timing.logoFrom ? <Sequence from={timing.logoFrom} durationInFrames={logoUntil - timing.logoFrom}><Logo file={props.logoFile} /></Sequence> : null
   const voiceover = props.voiceover
   const duckIntervals: Array<[number, number]> = narrated
-    ? props.words.map((w): [number, number] => [montageFrameOf(props.beats, w.at), montageFrameOf(props.beats, w.at + w.beats)])
+    ? narrationDuckIntervals(props, timing.totalFrames)
     : []
   return (
     <AbsoluteFill style={{ background: '#000' }}>

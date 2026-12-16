@@ -1,14 +1,16 @@
 /**
  * PATCH /api/clients/[id]/campaign-daily-plan/post-review
  *
- * Records human review of one Facebook Post inside the existing seven-day
- * plan. This route never creates content_posts, calls a provider, schedules,
+ * Records the review of one Facebook Post inside the existing seven-day
+ * plan: a person's decision, or (`action: 'approve_ai'`) an agent's approval,
+ * which is stored as an agent's and never as a person's. This route never creates content_posts, calls a provider, schedules,
  * or publishes. Review is bound to the exact client, campaign, latest plan,
  * content revision and review revision supplied by the loaded UI.
  */
 import { randomUUID } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { requirePaidClientAccess } from '@/lib/auth/client-access'
+import { requireGlobalAdmin } from '@/lib/auth/require-admin'
 import { supabaseAdmin } from '@/lib/supabase'
 import {
   CAMPAIGN_DAILY_PLAN_KIND,
@@ -16,8 +18,18 @@ import {
   CampaignDailyPostReviewMetaSchema,
   isReviewablePostDate,
   type CampaignDailyPlanData,
+  type CampaignDailyPostReviewCommand,
   type CampaignDailyPostReviewMeta,
 } from '@/lib/campaign/daily-plan'
+import {
+  aiPostReviewDecision,
+  aiPostReviewRefusal,
+  isAiReviewRequest,
+  postReviewPasses,
+  readAiPostReview,
+  type AiPostReview,
+  type Refusal,
+} from '@/lib/campaign/daily-plan-ai-review'
 import { buildDailyPlanAutoChecks } from '@/lib/campaign/daily-plan-first-comment'
 import {
   POST_HUMAN_CHECK_KEYS,
@@ -25,6 +37,7 @@ import {
   hasChecklistFailure,
   isValidContentSourceRef,
   validateContentChecklist,
+  type ContentCheckItemResult,
 } from '@/lib/social/content-review'
 
 function errorMessage(error: unknown): string {
@@ -37,6 +50,51 @@ function errorMessage(error: unknown): string {
 
 function conflict(error: string) {
   return NextResponse.json({ success: false, error }, { status: 409 })
+}
+
+function refused(refusal: Refusal) {
+  const { status, error, detail } = refusal
+  return NextResponse.json({ success: false, error, ...(detail ? { detail } : {}) }, { status })
+}
+
+interface ReviewRequest {
+  command: Omit<CampaignDailyPostReviewCommand, 'checklist_human'>
+  items: ContentCheckItemResult[]
+  /** Set only for an agent's approval. */
+  ai: AiPostReview | null
+}
+
+/** An agent's approval can end in a public post, so only internal staff accounts may send one (same bar as films). */
+async function readAiRequest(clientId: string, body: unknown): Promise<ReviewRequest | NextResponse> {
+  const staff = await requireGlobalAdmin()
+  if (!staff.ok) return NextResponse.json({ success: false, error: 'ADMIN_REVIEW_REQUIRED' }, { status: staff.status })
+  const ai = await readAiPostReview(supabaseAdmin, clientId, body)
+  return ai.ok ? { command: ai.command, items: ai.items, ai } : refused(ai)
+}
+
+function readHumanRequest(body: unknown, role: string): ReviewRequest | NextResponse {
+  const parsed = CampaignDailyPostReviewCommandSchema.safeParse(body)
+  if (!parsed.success) {
+    return NextResponse.json(
+      { success: false, error: 'INVALID_REVIEW_COMMAND', details: parsed.error.flatten() },
+      { status: 400 }
+    )
+  }
+  const command = parsed.data
+  if (command.verdict === 'PASS' && role !== 'admin') {
+    return NextResponse.json({ success: false, error: 'ADMIN_REVIEW_REQUIRED' }, { status: 403 })
+  }
+  const humanChecklist = validateContentChecklist(command.checklist_human, POST_HUMAN_CHECK_KEYS, 'HUMAN')
+  if (!humanChecklist.ok) {
+    return NextResponse.json({ success: false, error: 'INVALID_CHECKLIST', detail: humanChecklist.error }, { status: 400 })
+  }
+  if (command.verdict === 'PASS' && !checklistPasses(humanChecklist.items)) {
+    return NextResponse.json({ success: false, error: 'HUMAN_CHECKLIST_INCOMPLETE' }, { status: 422 })
+  }
+  if (command.verdict === 'NEEDS_REVISION' && !hasChecklistFailure(humanChecklist.items)) {
+    return NextResponse.json({ success: false, error: 'REVISION_REQUIRES_FAILED_CHECK' }, { status: 400 })
+  }
+  return { command, items: humanChecklist.items, ai: null }
 }
 
 function isHttpsUrl(value: unknown): boolean {
@@ -60,28 +118,11 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     return NextResponse.json({ success: false, error: access.error }, { status: access.status })
   }
 
-  const parsed = CampaignDailyPostReviewCommandSchema.safeParse(await req.json().catch(() => null))
-  if (!parsed.success) {
-    return NextResponse.json(
-      { success: false, error: 'INVALID_REVIEW_COMMAND', details: parsed.error.flatten() },
-      { status: 400 }
-    )
-  }
-  const command = parsed.data
-  if (command.verdict === 'PASS' && access.role !== 'admin') {
-    return NextResponse.json({ success: false, error: 'ADMIN_REVIEW_REQUIRED' }, { status: 403 })
-  }
-  const humanChecklist = validateContentChecklist(command.checklist_human, POST_HUMAN_CHECK_KEYS, 'HUMAN')
-  if (!humanChecklist.ok) {
-    return NextResponse.json({ success: false, error: 'INVALID_CHECKLIST', detail: humanChecklist.error }, { status: 400 })
-  }
-  if (command.verdict === 'PASS' && !checklistPasses(humanChecklist.items)) {
-    return NextResponse.json({ success: false, error: 'HUMAN_CHECKLIST_INCOMPLETE' }, { status: 422 })
-  }
-  if (command.verdict === 'NEEDS_REVISION' && !hasChecklistFailure(humanChecklist.items)) {
-    return NextResponse.json({ success: false, error: 'REVISION_REQUIRES_FAILED_CHECK' }, { status: 400 })
-  }
-  const sourceRefs = humanChecklist.items
+  const body: unknown = await req.json().catch(() => null)
+  const request = isAiReviewRequest(body) ? await readAiRequest(clientId, body) : readHumanRequest(body, access.role)
+  if (request instanceof NextResponse) return request
+  const { command, items: reviewItems, ai } = request
+  const sourceRefs = reviewItems
     .map(item => item.source_ref)
     .filter((sourceRef): sourceRef is string => Boolean(sourceRef))
   if (sourceRefs.some(sourceRef => !isValidContentSourceRef(sourceRef))) {
@@ -159,13 +200,25 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
       return conflict('REVIEW_CONFLICT')
     }
 
+    if (ai) {
+      const refusal = aiPostReviewRefusal({
+        previous: currentReview?.posts[command.date],
+        rejectedPosts: planData.human_rejected_posts,
+        planRevision,
+        post: bundle.post,
+        review: ai,
+        now: new Date(),
+      })
+      if (refusal) return refused(refusal)
+    }
+
     const reason = command.verdict === 'NEEDS_REVISION' ? command.reason!.trim() : null
     // The server computes the first-comment AUTO checks from the stored plan
     // copy, so PASS never depends on client-supplied check results.
     const autoChecks = buildDailyPlanAutoChecks({ post: bundle.post, planId: row.id, date: command.date })
     const previous = currentReview?.posts[command.date]
     const previousHumanChecklist = previous?.checklist.filter(item => item.judge === 'HUMAN') ?? []
-    const checklistUnchanged = JSON.stringify(previousHumanChecklist) === JSON.stringify(humanChecklist.items)
+    const checklistUnchanged = JSON.stringify(previousHumanChecklist) === JSON.stringify(reviewItems)
     if (
       command.verdict === 'NEEDS_REVISION' &&
       previous?.verdict === command.verdict &&
@@ -220,6 +273,12 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
       }
     }
 
+    // An agent repeating an approval that still counts changes nothing: a new review revision would make the plan's
+    // existing queue receipt stale.
+    if (ai && postReviewPasses(previous, bundle.post)) {
+      return NextResponse.json({ success: true, changed: false, review_revision: currentReview?.revision ?? null })
+    }
+
     const now = new Date().toISOString()
     const nextReview: CampaignDailyPostReviewMeta = {
       schema_version: 1,
@@ -228,14 +287,16 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
       updated_at: now,
       posts: {
         ...(currentReview?.posts ?? {}),
-        [command.date]: {
-          verdict: command.verdict,
-          reason,
-          reviewed_at: now,
-          reviewed_by_user_id: access.user.id,
-          reviewer_role: access.role,
-          checklist: [...humanChecklist.items, ...autoChecks],
-        },
+        [command.date]: ai
+          ? aiPostReviewDecision({ review: ai, autoChecks, submittedBy: { id: access.user.id, email: access.user.email ?? 'unknown' }, now })
+          : {
+              verdict: command.verdict,
+              reason,
+              reviewed_at: now,
+              reviewed_by_user_id: access.user.id,
+              reviewer_role: access.role,
+              checklist: [...reviewItems, ...autoChecks],
+            },
       },
     }
     const nextPlanData: CampaignDailyPlanData = { ...planData, review_meta: nextReview }

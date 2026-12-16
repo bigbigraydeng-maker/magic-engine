@@ -97,7 +97,7 @@ const PRICE = z
     amount: z.number().int().positive().max(9999999),
     qualifier: text(40),
     dateLine: text(40).optional(),
-    footnote: text(80),
+    footnote: text(80).optional(),
     footnoteSize: z.number().int().min(30, { message: '脚注字号必须在 30 到 60 之间' }).max(60, { message: '脚注字号必须在 30 到 60 之间' }).optional(),
     layout: z.enum(['center', 'corner']).optional(),
     qualifierSize: z.number().int().min(30, { message: '限定语字号必须在 30 到 60 之间' }).max(60, { message: '限定语字号必须在 30 到 60 之间' }).optional(),
@@ -233,7 +233,7 @@ export const ListReelPropsSchema = z
     if (val.price.layout === 'corner') {
       const p = val.price;
       const tooBig = (p.qualifierSize ?? 40) > 48 || (p.footnoteSize ?? 30) > 40;
-      const tooLong = p.qualifier.length > 26 || p.footnote.length > 26 || (p.dateLine ?? '').length > 24;
+      const tooLong = p.qualifier.length > 26 || (p.footnote ?? '').length > 26 || (p.dateLine ?? '').length > 24;
       if (tooBig || tooLong) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,

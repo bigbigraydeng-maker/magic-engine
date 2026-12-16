@@ -51,7 +51,8 @@ describe('POST post-call-letters/release', () => {
     expect(res.status).toBe(200)
     expect(still.mock.calls[0].slice(1, 3)).toEqual([CLIENT, LETTER])
     expect(still.mock.calls[0][4]).toBe('g@example.com')
-    expect(checks).toHaveBeenCalledWith(CLIENT, GUEST, { subject: 'Hello', body: 'Kia ora' })
+    // A letter after a call is never judged as the follow-up to a staff mail.
+    expect(checks).toHaveBeenCalledWith(CLIENT, GUEST, { subject: 'Hello', body: 'Kia ora' }, { postCall: true })
     expect(link.mock.calls[0][1]).toMatchObject({ clientId: CLIENT, contactId: GUEST, aiLetterId: LETTER, requestId: LETTER, actorEmail: 'staff@example.com', postCall: true })
     expect(send).toHaveBeenCalledWith({ clientId: CLIENT, contactId: GUEST, actorEmail: 'staff@example.com', requestId: LETTER, subject: 'Hello', body: 'Kia ora', expectedRecipient: 'g@example.com', template: null, aiDrafted: true })
     const order = [still, checks, link, discarded, send].map((f) => f.mock.invocationCallOrder[0])

@@ -28,7 +28,8 @@ import type { PickupListRow } from './pickup-list'
  *  (human-actor.ts); the send receipt accepts the `system:` form (receipt-store.ts). */
 export const AUTO_CATALOGUE_ACTOR = 'system:auto-catalogue'
 
-/** Refusals about the mailbox or the settings, not the guest: stop this client's batch for this run. */
+/** Refusals about the mailbox or the settings, not the guest: stop this client's batch for this run.
+ *  `guest_name_missing` is deliberately absent: it is about one guest, who is skipped and stays with staff. */
 const STOP_REASONS: ReadonlySet<string> = new Set([
   'settings_unavailable', 'catalogue_not_configured', 'catalogue_expired', 'catalogue_template_invalid',
   'catalogue_render_failed', 'catalogue_history_unreadable', 'disabled', 'config_unreadable', 'no_mailbox',

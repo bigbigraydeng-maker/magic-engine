@@ -13,7 +13,10 @@ vi.mock('@/lib/supabase', () => ({
     }, error: null })),
   })) })) })) },
 }))
-vi.mock('@/lib/platform-oauth/connection-store', () => ({ upsertConnection: mocks.upsert }))
+vi.mock('@/lib/platform-oauth/connection-store', () => ({
+  upsertConnection: mocks.upsert,
+  readConnectionScopes: vi.fn(async () => null),
+}))
 vi.mock('@/lib/meta-oauth/client', async importOriginal => ({
   ...await importOriginal<typeof import('@/lib/meta-oauth/client')>(),
   exchangeCode: mocks.exchange,

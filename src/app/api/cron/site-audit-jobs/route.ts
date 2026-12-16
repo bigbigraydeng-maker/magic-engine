@@ -3,7 +3,8 @@
  *
  * Cron endpoint for site-audit job maintenance:
  * 1. Cleanup: Remove jobs completed > 30 days ago
- * 2. Watchdog: Detect and log failed jobs (status=failed with error_message)
+ * 2. Watchdog: Count jobs that failed since the last daily run (old failures are not re-reported);
+ *    a crawl killed mid-run is re-run once
  * 3. Recovery: Resume pending jobs stuck > 1 hour
  *
  * Requires: x-cron-secret header matching CRON_SECRET environment variable
@@ -23,9 +24,13 @@ import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
 import { JobRunner } from '@/lib/site-audit/job-runner'
 import { startCronRun } from '@/lib/cron/run-logger'
+import { CRAWL_KILLED_ERROR, retryKilledCrawl } from '@/lib/site-audit/retry-killed-crawl'
 
 // Allow up to 120 seconds for all operations
 export const maxDuration = 120
+
+/** 每天跑一次：只数上次之后新失败的。不然一条旧失败会连报 30 天。 */
+const NEW_FAILURE_WINDOW_MS = 25 * 60 * 60 * 1000
 
 // ---------------------------------------------------------------------------
 // Types
@@ -84,6 +89,9 @@ export async function POST(
         .select('id, client_id, status, error_message, failed_urls')
         .eq('status', 'failed')
         .not('error_message', 'is', null)
+        // 爬取被杀的那种由 3b 当场处理和记账，这里不再数第二遍
+        .neq('error_message', CRAWL_KILLED_ERROR)
+        .gte('completed_at', new Date(Date.now() - NEW_FAILURE_WINDOW_MS).toISOString())
 
       if (failedJobsError) {
         throw new Error(`Failed to fetch failed jobs: ${failedJobsError.message}`)
@@ -108,6 +116,7 @@ export async function POST(
     // in_progress forever — which then blocks every future weekly crawl
     // for that client (the weekly cron skips when a job is in progress).
     let zombiesFailed = 0
+    let zombiesRetried = 0
     try {
       const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString()
       const { data: zombies, error: zombieErr } = await supabaseAdmin
@@ -120,8 +129,9 @@ export async function POST(
 
       for (const zombie of (zombies ?? []) as Array<{ id: string }>) {
         try {
-          await jobRunner.failJob(zombie.id, 'Watchdog: in_progress > 2h (crawl process died)')
+          await jobRunner.failJob(zombie.id, CRAWL_KILLED_ERROR)
           zombiesFailed++
+          if (await retryKilledCrawl(supabaseAdmin, jobRunner, zombie.id)) zombiesRetried++
         } catch (failErr: unknown) {
           console.error(
             `[site-audit/cron] Failed to fail zombie job ${zombie.id}:`,
@@ -175,8 +185,9 @@ export async function POST(
     await cronRun.finish({
       processed: cleanedJobs + resumedJobs,
       completed: cleanedJobs + resumedJobs,
-      failed: failedJobsFound,
-      summary: { cleaned_jobs: cleanedJobs, failed_jobs_found: failedJobsFound, resumed_jobs: resumedJobs, zombies_failed: zombiesFailed },
+      // 被杀又重跑上的不算失败；重跑不了（本周第二次被杀）才报
+      failed: failedJobsFound + zombiesFailed - zombiesRetried,
+      summary: { cleaned_jobs: cleanedJobs, failed_jobs_found: failedJobsFound, resumed_jobs: resumedJobs, zombies_failed: zombiesFailed, zombies_retried: zombiesRetried },
     })
     return NextResponse.json<CronJobResponse>(
       {

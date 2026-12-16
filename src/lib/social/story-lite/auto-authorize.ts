@@ -58,6 +58,8 @@ export interface AutoAuthorizeRecord {
   basis?: string
   /** AUTHORIZED only: items recorded as missed because their time passed before the week was authorised. */
   missed_item_ids?: string[]
+  /** AUTHORIZED only: items left out because a check failed on them (the rest of the week was authorised). */
+  dropped_item_ids?: string[]
 }
 
 export interface AutoAuthorizeSummary {
@@ -156,14 +158,19 @@ async function handlePack(
   }
   if (result.value.mode === 'HELD') return handleHeld(deps, client, pack, items, result.value.preview)
 
-  const { item_count, missed_count, missed_item_ids, first_slot, last_slot, expires_at } = result.value
+  const { item_count, missed_count, missed_item_ids, dropped, first_slot, last_slot, expires_at } = result.value
   const basis = settings.basis ?? ''
   const text = authorizedText(
-    { itemCount: item_count, missedCount: missed_count, firstSlot: first_slot, lastSlot: last_slot, expiresAt: expires_at, basis },
+    { itemCount: item_count, missedCount: missed_count, firstSlot: first_slot, lastSlot: last_slot, expiresAt: expires_at, basis, dropped },
     wordsFor(deps, client, pack),
   )
-  const reason = missed_count > 0 ? `MISSED_BEFORE_AUTHORIZE:${missed_count}` : null
-  return { ...record(client, pack, 'AUTHORIZED', reason, await notifySafely(deps, text)), basis, missed_item_ids }
+  const reasons = [
+    ...(missed_count > 0 ? [`MISSED_BEFORE_AUTHORIZE:${missed_count}`] : []),
+    ...(dropped.length > 0 ? [`DROPPED_AT_AUTHORIZE:${dropped.length}`] : []),
+  ]
+  const reason = reasons.length > 0 ? reasons.join(' ') : null
+  const dropped_item_ids = dropped.map((item) => item.item_id)
+  return { ...record(client, pack, 'AUTHORIZED', reason, await notifySafely(deps, text)), basis, missed_item_ids, dropped_item_ids }
 }
 
 /** Stories already held by this client's live packs: a draft repeating one of them must not be authorised. */

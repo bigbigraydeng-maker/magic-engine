@@ -31,6 +31,10 @@ export interface PromoteContext {
   commentBlockedReason: string | null
 }
 
+/** The first comment could not be built (no tracking link in the end card). The Reel still goes public without it;
+ *  the receipt records why and a person is told (PM 2026-12-10: 照发，记一笔，不拦). */
+export const NO_TRACKING_LINK = '首评做不出追踪链接(结尾卡缺行动语或网址),这条不发首评'
+
 type Fail = Extract<PromoteResult, { ok: false }>
 const fail = (status: number, error: string): Fail => ({ ok: false, status, error })
 
@@ -81,20 +85,21 @@ export async function buildContext(deps: PromoteDeps, order: PromoteOrder): Prom
 
   const copy = asRecord(asRecord(order.brief)['copy'])
   const caption = buildReelPostCaption(copy)
-  const first = buildReelFirstComment(asRecord(copy['endcard']), order.id)
-  if (!caption || !first) return fail(422, '工单的正文或首评链接无效,不能转公开')
+  if (!caption) return fail(422, '工单的正文无效,不能转公开')
+  const firstComment = buildReelFirstComment(asRecord(copy['endcard']), order.id)?.text ?? ''
 
   const view = await readView(deps, port, target, pre.videoId, pre.pageId)
   if ('ok' in view) return view
-  const blocked = await checkDraftContent(deps, order, view, caption, first.text)
+  const blocked = await checkDraftContent(deps, order, view, caption, firstComment)
   if (blocked) return blocked
 
   const factCheck = await recheckFacts(deps, order, view)
   if ('ok' in factCheck) return factCheck
 
   const fingerprint = computeFingerprint({
-    videoId: pre.videoId, description: view.description, firstComment: first.text, approvedAt: pre.approvedAt,
+    videoId: pre.videoId, description: view.description, firstComment, approvedAt: pre.approvedAt,
     catalogVersion: factCheck.summary.catalog_version,
   })
-  return { order, target, port, row: pre.row, videoId: pre.videoId, pageId: pre.pageId, approvedAt: pre.approvedAt, view, caption, firstComment: first.text, fingerprint, factCheck: factCheck.summary, commentBlockedReason: factCheck.commentBlockedReason }
+  const commentBlockedReason = factCheck.commentBlockedReason ?? (firstComment ? null : NO_TRACKING_LINK)
+  return { order, target, port, row: pre.row, videoId: pre.videoId, pageId: pre.pageId, approvedAt: pre.approvedAt, view, caption, firstComment, fingerprint, factCheck: factCheck.summary, commentBlockedReason }
 }

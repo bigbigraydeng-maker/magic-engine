@@ -33,6 +33,7 @@ describe('loadBreakerFacts', () => {
       ad_entity_snapshots: [
         { ad_account_id: 'act-demo', level: 'account', entity_id: 'act-demo', entity_name: '账户', campaign_id: null, adset_id: null, status: 'ACTIVE', effective_status: 'ACTIVE', captured_at: NOW.toISOString(), timezone_name: 'Pacific/Auckland', currency: 'NZD' },
         { ad_account_id: 'act-demo', level: 'campaign', entity_id: 'camp-a', entity_name: '春季系列', campaign_id: 'camp-a', adset_id: null, status: 'ACTIVE', effective_status: 'ACTIVE', captured_at: NOW.toISOString(), timezone_name: null, currency: null },
+        looseAdset('set-a', 'camp-a', LEAD_FORM),
       ],
       ad_daily_insights: [{
         ad_account_id: 'act-demo', entity_id: 'camp-a', entity_name: '春季系列',
@@ -79,6 +80,52 @@ describe('loadBreakerFacts', () => {
   })
 })
 
+describe('judge each campaign by its own result type', () => {
+  it('播放量（ThruPlay）系列有花费、没有线索，不出暂停卡也不提醒', async () => {
+    const judged = await judgeLoaded({ primary: 'lead', leads: 0, messaging: 0, spend: 2.5, adsets: [THRUPLAY] })
+    expect(judged.pauses).toEqual([])
+    expect(judged.alerts).toEqual([])
+  })
+
+  it('表单系列有花费、没有线索，照旧出暂停卡', async () => {
+    const judged = await judgeLoaded({ primary: 'lead', leads: 0, messaging: 0, spend: 2.5, adsets: [LEAD_FORM] })
+    expect(judged.pauses.map((item) => item.rules)).toEqual([['cpl_zero_leads']])
+  })
+
+  it('读不到系列的广告组设置时，判不出结果种类，不出暂停卡，只提醒', async () => {
+    const judged = await judgeLoaded({ primary: 'lead', leads: 0, messaging: 0, spend: 2.5, adsets: [] })
+    expect(judged.pauses).toEqual([])
+    expect(judged.alerts.map((item) => item.code)).toEqual(['primary_unreadable'])
+  })
+
+  it('同一系列下表单组和播放量组混着投时，判不出，不出暂停卡', async () => {
+    const judged = await judgeLoaded({ primary: 'lead', leads: 0, messaging: 0, spend: 2.5, adsets: [LEAD_FORM, THRUPLAY] })
+    expect(judged.pauses).toEqual([])
+    expect(judged.alerts.map((item) => item.code)).toEqual(['primary_unreadable'])
+  })
+
+  it('开聊客户的私信系列照旧按开聊判', async () => {
+    const judged = await judgeLoaded({ primary: 'messaging_started', leads: 0, messaging: 0, spend: 2.5, adsets: [WHATSAPP] })
+    expect(judged.pauses.map((item) => item.rules)).toEqual([['cpl_zero_leads']])
+    expect(judged.pauses[0]?.summary).toContain('没有开聊')
+  })
+
+  it('开聊客户的表单系列不拿开聊目标去判', async () => {
+    const judged = await judgeLoaded({ primary: 'messaging_started', leads: 0, messaging: 0, spend: 2.5, adsets: [LEAD_FORM] })
+    expect(judged.pauses).toEqual([])
+    expect(judged.alerts).toEqual([])
+  })
+
+  it('已停的旧广告组不影响判断，只看还在投的组', async () => {
+    const judged = await judgeLoaded({
+      primary: 'lead', leads: 0, messaging: 0, spend: 2.5,
+      adsets: [THRUPLAY, { ...LEAD_FORM, effective_status: 'PAUSED' }],
+    })
+    expect(judged.pauses).toEqual([])
+    expect(judged.alerts).toEqual([])
+  })
+})
+
 describe('account staleness does not swallow other accounts', () => {
   const old = new Date(NOW.getTime() - 30 * 24 * 3_600_000).toISOString()
 
@@ -89,6 +136,7 @@ describe('account staleness does not swallow other accounts', () => {
         campaignSnap('act-idle', 'camp-idle', 'ACTIVE', old),
         adSnap('act-idle', 'camp-idle', 'ad-idle', 'ACTIVE', 'DISAPPROVED', old),
         campaignSnap('act-live', 'camp-live', 'ACTIVE', NOW.toISOString()),
+        adsetSnap('act-live', 'camp-live', NOW.toISOString()),
         adSnap('act-live', 'camp-live', 'ad-live', 'ACTIVE', 'ACTIVE', NOW.toISOString()),
       ],
       captures: [
@@ -96,6 +144,7 @@ describe('account staleness does not swallow other accounts', () => {
         capture('act-idle', 'ad', old),
         capture('act-live', 'account', NOW.toISOString()),
         capture('act-live', 'campaign', NOW.toISOString()),
+        capture('act-live', 'adset', NOW.toISOString()),
         capture('act-live', 'ad', NOW.toISOString()),
       ],
       insights: [insight('act-live', 'camp-live', NOW.toISOString(), 2.5, 1)],
@@ -114,15 +163,19 @@ describe('account staleness does not swallow other accounts', () => {
       snaps: [
         accountSnap('act-fresh', NOW.toISOString()),
         campaignSnap('act-stale', 'camp-stale', 'ACTIVE', staleAt),
+        adsetSnap('act-stale', 'camp-stale', staleAt),
         adSnap('act-stale', 'camp-stale', 'ad-stale', 'ACTIVE', 'ACTIVE', staleAt),
         campaignSnap('act-fresh', 'camp-fresh', 'ACTIVE', NOW.toISOString()),
+        adsetSnap('act-fresh', 'camp-fresh', NOW.toISOString()),
         adSnap('act-fresh', 'camp-fresh', 'ad-fresh', 'ACTIVE', 'ACTIVE', NOW.toISOString()),
       ],
       captures: [
         capture('act-stale', 'campaign', staleAt),
+        capture('act-stale', 'adset', staleAt),
         capture('act-stale', 'ad', staleAt),
         capture('act-fresh', 'account', NOW.toISOString()),
         capture('act-fresh', 'campaign', NOW.toISOString()),
+        capture('act-fresh', 'adset', NOW.toISOString()),
         capture('act-fresh', 'ad', NOW.toISOString()),
       ],
       insights: [
@@ -236,6 +289,26 @@ function campaignSnap(accountId: string, campaignId: string, status: string, cap
   }
 }
 
+const LEAD_FORM = { optimization_goal: 'LEAD_GENERATION', destination_type: 'ON_AD', effective_status: 'ACTIVE' }
+const THRUPLAY = { optimization_goal: 'THRUPLAY', destination_type: 'UNDEFINED', effective_status: 'ACTIVE' }
+const WHATSAPP = { optimization_goal: 'CONVERSATIONS', destination_type: 'WHATSAPP', effective_status: 'ACTIVE' }
+type AdsetSettings = typeof LEAD_FORM
+
+function looseAdset(adsetId: string, campaignId: string, settings: AdsetSettings) {
+  return {
+    ad_account_id: 'act-demo', level: 'adset', entity_id: adsetId, entity_name: adsetId, campaign_id: campaignId,
+    adset_id: adsetId, status: 'ACTIVE', captured_at: NOW.toISOString(), timezone_name: null, currency: null, ...settings,
+  }
+}
+
+function adsetSnap(accountId: string, campaignId: string, capturedAt: string) {
+  return {
+    client_id: 'client-a', ad_account_id: accountId, level: 'adset', entity_id: `set-${campaignId}`, entity_name: campaignId,
+    campaign_id: campaignId, adset_id: `set-${campaignId}`, status: 'ACTIVE', captured_at: capturedAt,
+    timezone_name: null, currency: null, ...LEAD_FORM,
+  }
+}
+
 function adSnap(accountId: string, campaignId: string, adId: string, status: string, effective: string, capturedAt: string) {
   return {
     client_id: 'client-a', ad_account_id: accountId, level: 'ad', entity_id: adId, entity_name: adId,
@@ -282,7 +355,15 @@ function strictSb(tablesByName: Record<string, Array<Record<string, unknown>>>):
   } as unknown as SupabaseClient
 }
 
-async function judgeLoaded(input: { primary: unknown; leads: number | null; messaging: number | null; spend: number }) {
+async function judgeLoaded(input: {
+  primary: unknown
+  leads: number | null
+  messaging: number | null
+  spend: number
+  adsets?: readonly AdsetSettings[]
+}) {
+  const adsets = (input.adsets ?? [input.primary === 'messaging_started' ? WHATSAPP : LEAD_FORM])
+    .map((settings, index) => looseAdset(`set-${index}`, 'camp-a', settings))
   const facts = await loadBreakerFacts(sb({
     clients: [{
       leads_config: { ads_circuit_breaker: { target_cpl_cents: 100 } },
@@ -293,6 +374,7 @@ async function judgeLoaded(input: { primary: unknown; leads: number | null; mess
     ad_entity_snapshots: [
       { ad_account_id: 'act-demo', level: 'account', entity_id: 'act-demo', entity_name: '账户', campaign_id: null, adset_id: null, status: 'ACTIVE', effective_status: 'ACTIVE', captured_at: NOW.toISOString(), timezone_name: 'Pacific/Auckland', currency: 'NZD' },
       { ad_account_id: 'act-demo', level: 'campaign', entity_id: 'camp-a', entity_name: '春季系列', campaign_id: 'camp-a', adset_id: null, status: 'ACTIVE', effective_status: 'ACTIVE', captured_at: NOW.toISOString(), timezone_name: null, currency: null },
+      ...adsets,
     ],
     ad_daily_insights: [{
       ad_account_id: 'act-demo', entity_id: 'camp-a', entity_name: '春季系列',

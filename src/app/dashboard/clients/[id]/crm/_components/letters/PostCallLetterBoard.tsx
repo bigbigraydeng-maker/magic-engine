@@ -84,7 +84,7 @@ export function PostCallLetterBoard({ clientId }: { clientId: string }) {
     if (!before || before.working !== null) return
     patch(l.id, { working: 'checking', message: null })
     try {
-      const out = await post(`/api/clients/${clientId}/crm/contacts/${l.contactId}/email/compose/check`, { subject: before.subject, body: before.body })
+      const out = await post(`/api/clients/${clientId}/crm/contacts/${l.contactId}/email/compose/check`, { subject: before.subject, body: before.body, postCall: true })
       const now = cardsRef.current[l.id]
       const same = now !== undefined && now.subject === before.subject && now.body === before.body
       if (out.status === 200 && Array.isArray(out.json.checks) && same) patch(l.id, { working: null, checks: out.json.checks as CheckLine[], stale: false })

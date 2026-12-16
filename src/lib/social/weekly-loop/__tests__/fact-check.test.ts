@@ -306,6 +306,27 @@ describe('checkFacts', () => {
     ).toBe(true)
   })
 
+  it('passes copy that only uses cruise as a verb', () => {
+    const res = run({
+      link: LOOP_LINK,
+      caption: 'On our 19-day Mountain Loop tour you cruise the river, then walk the glacier.',
+    })
+    expect(find(res, 'cruise_name')).toEqual([])
+    expect(res.verdict).toBe('pass')
+  })
+
+  it.each(['the Victoria Cruise', 'the victoria cruise', 'You cruise the river aboard the Victoria Cruise'])(
+    'still blocks a ship the catalog does not list: "%s"',
+    (caption) => {
+      const res = run({ link: LOOP_LINK, caption })
+      const items = find(res, 'cruise_name')
+      expect(items).toHaveLength(1)
+      expect(items[0].outcome).toBe('FAIL')
+      expect(items[0].claim).toMatch(/victoria/i)
+      expect(res.verdict).toBe('fail')
+    },
+  )
+
   it('flags old tour aliases as whole phrases', () => {
     const aliases = { loop: ['Brand Line — Summit Ring', 'Summit Ring'] }
 
