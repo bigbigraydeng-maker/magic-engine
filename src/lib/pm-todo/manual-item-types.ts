@@ -33,13 +33,21 @@ import type { CommentAutoreplyRunFailingTodo } from './comment-autoreply-run-fai
 import type { MetaTokenHealthKind } from './meta-token-health-items'
 import type { DeployHealthItemKind } from './deploy-health-items'
 import type { LeadSheetItemKind } from './lead-sheet-items'
+import type { AdSignalWindowItemKind } from './ad-signal-window-items'
 import type { CalendarClosureItemKind } from './calendar-closure-items'
 import type { TourPublishRequestItemKind } from './tour-catalog-publish-request-items'
 import type { PlatformConnectionItemKind } from './platform-connection-items'
 import type { FacebookSyncItemKind } from './facebook-sync-items'
 import type { LeadFollowupItemKind } from './lead-followup-items'
+import type { CatalogueFollowupItemKind } from './catalogue-followup-items'
+import type { CatalogueAskItemKind } from './catalogue-ask-items'
+import type { AiPickupWaitingItemKind } from './ai-pickup-waiting-items'
+import type { TriggeredSendItemKind } from './triggered-send-items'
 import type { AdsAutonomyItemKind } from './ads-autonomy-items'
 import type { AdsRuleFindingItemKind } from './ads-rule-finding-items'
+import type { AdsTuneTicketKind } from '@/lib/ads-tune/ticket'
+import type { AdsHealthPatrolItemKind } from './ads-health-patrol-items'
+import type { AdsTrendCheckItemKind } from './ads-trend-check-items'
 import type { AdsCircuitItemKind } from './ads-circuit-items'
 import type { AdsServicePauseItemKind } from './ads-service-pause-items'
 import type { AdsAccountStatusItemKind } from './ads-account-status-items'
@@ -49,6 +57,7 @@ import type {
   AdsDailySpendOverCapNoticeItemKind,
   AdsPlanDailyCapMissingItemKind,
 } from './ads-agent-stale-items'
+import type { AdsPredictiveEarlyWarningItemKind } from './ads-predictive-early-warning-items'
 import type { AdsPlanDeliveryStageMissingItemKind } from './ads-plan-delivery-stage-items'
 import type { AdsCircuitBreakerAlertKind, AdsCircuitBreakerPauseKind } from './ads-circuit-breaker-items'
 import type { GoalRolloverItemKind } from './goal-rollover-items'
@@ -76,6 +85,8 @@ import type { PmKind } from './five-kinds'
 //   我们的探活 fetch 很可能拿到 403 → 整条被当坏链接丢掉。而这两条恰恰是
 //   「全站 AI 在空跑」和「这套告警自己瞎了」—— 宁可让人自己找入口，也不能让它静默消失。
 export const NEVER_DROP_KINDS = new Set<ManualItemKind>([
+  // 调方缺素材：链接是登录后的确认卡页，探活容易判坏。丢了 = 内容侧不知道要出图。
+  'ads_tune_content_ticket',
   // distributor_application_pending：链接是登录后的经销商页，探活易判坏链接；丢了 = 有人申请了没人知道。
   'distributor_application_pending',
   // 标题效果判定的两条欠账：链接是要登录的后台页，探活会判坏链接——不能因此静默消失（2026-10-29）。
@@ -93,6 +104,15 @@ export const NEVER_DROP_KINDS = new Set<ManualItemKind>([
   // lead_followup_due：链接是登录后台页，探活易判成坏链接；这条丢了 = 有人填了表没人知道。
   'lead_followup_due',
   'lead_followup_check_failed',
+  // ME 自己发出的信（triggered-send-items.ts）：链接都是要登录的 CRM 页，探活多半判成坏链接。
+  //   投诉、结果不明、系统停了自动发信都是不能静默消失的事；「没算出来」那条正是防静默的。
+  'triggered_send_unknown_outcome',
+  'triggered_send_hard_bounced',
+  'triggered_send_complained',
+  'triggered_send_receipts_missing',
+  'triggered_send_account_error',
+  'triggered_send_system_revoked',
+  'triggered_send_check_failed',
   // whatsapp_number_unclaimed：链接指向需要登录的后台页，探活可能判成坏链接 —— 消息正在丢，宁可让人自己找入口，也不能静默消失。
   'whatsapp_number_unclaimed',
   'ai_provider_exhausted',
@@ -123,6 +143,7 @@ export const NEVER_DROP_KINDS = new Set<ManualItemKind>([
   // 整包批准：链接是要登录的后台页，探活多半判成坏链接。没人看见 = 这一周不会批。
   'week_pack_needs_approval',
   'week_pack_items_held',
+  'week_plan_needs_approval',
   // 社媒每周出稿：链接是要登录的后台页，探活多半判成坏链接。没人看见 = 下周的卡是空的。
   'social_weekly_loop_needs_human',
   // Reel 按日公开：链接是要登录的后台页。没人看见 = 批过的片到日没发，也没人知道。
@@ -272,6 +293,8 @@ export type ManualItemKind =
   | 'week_pack_needs_approval'
   /** 整包里有条目被单独拦住，没有整包撤回 */
   | 'week_pack_items_held'
+  /** 本周社媒周计划确认卡还在等批（读写库出稿后自动出卡） */
+  | 'week_plan_needs_approval'
   /** 社媒每周出稿：没东西可排 / 全被刷掉 / 读不到团目录 / 马良没审（读写库模式的回执） */
   | 'social_weekly_loop_needs_human'
   /** Reel 按日公开：批后内容 / 日子变了、错过、发失败、结果不明（读流量记录里的授权状态） */
@@ -331,6 +354,8 @@ export type ManualItemKind =
   | 'deploy_check_failed'
   /** 线索没写进客户的 Google 表格 —— 销售看的那张表缺人，留资 90 天后永久取不回 */
   | LeadSheetItemKind
+  /** 往广告平台回报事件的每日任务停了 —— 平台只收 N 天内的事件，过了截止日永远报不回去 */
+  | AdSignalWindowItemKind
   /** 日历上带日期的验证事项每日巡检：读不到日历 / 巡检没跑成 / 没法自动核对 / 核对没达预期 */
   | CalendarClosureItemKind
   /** 客户员工改了团目录、请我们上架 —— 不上架这些修改不会对外生效（对外动作，只有 ME 管理员能点） */
@@ -341,6 +366,10 @@ export type ManualItemKind =
   | AdsAutonomyItemKind
   /** 每日广告巡检的广告级规则（D2 素材疲劳 / D10 点进去之后差了）：要人拍板改不改，系统不会自动改 */
   | AdsRuleFindingItemKind
+  /** 调方没有可加的已审核新图，请内容侧出一条，系统不改广告 */
+  | AdsTuneTicketKind
+  | AdsHealthPatrolItemKind
+  | AdsTrendCheckItemKind
   | AdsCircuitItemKind
   /** 服务把一条在投的广告系列暂停了 —— 要不要恢复由人点确认卡 */
   | AdsServicePauseItemKind
@@ -349,6 +378,7 @@ export type ManualItemKind =
   | AdsAgentSyncStaleItemKind
   | AdsAgentDailyPullGapItemKind
   | AdsDailySpendOverCapNoticeItemKind
+  | AdsPredictiveEarlyWarningItemKind
   | AdsPlanDailyCapMissingItemKind
   | AdsPlanDeliveryStageMissingItemKind
   | AdsCircuitBreakerPauseKind
@@ -420,6 +450,14 @@ export type ManualItemKind =
   | FacebookSyncItemKind
   /** 客人填了表超过 24 小时没人回 / 这一栏没算出来 */
   | LeadFollowupItemKind
+  /** 发出目录之后没人跟的客人（挂着「AI 跟进中」但没有后续动作）/ 这一栏没算出来 */
+  | CatalogueFollowupItemKind
+  /** 员工留言要发目录、目录还没发出去 / 这一栏没算出来 */
+  | CatalogueAskItemKind
+  /** 有客人符合「交给 AI」的规则在等放行、最近几天没人放行 / 这一栏没算出来 */
+  | AiPickupWaitingItemKind
+  /** ME 自己发出的信：结果不明 / 硬退信 / 投诉 / 回执没回来 / 钥匙出错 / 系统自动停了授权 / 这一栏没算出来 */
+  | TriggeredSendItemKind
   /** Magic Bridge 全平台免费额度用到 80% 以上 —— 要不要加额度由 PM 定 */
   | 'magic_bridge_quota'
   /** Tools Lab 全站每月合计花费/次数上限用到 80% 以上（网站诊断+广告体检共用）—— 要不要加名额由 PM 定 */

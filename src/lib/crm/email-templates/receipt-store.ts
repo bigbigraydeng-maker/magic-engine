@@ -51,6 +51,13 @@ function validateWarnings(warnings: string[]): string | null {
   return null
 }
 
+/**
+ * A send started by a switched-on rule rather than a click (e.g. `system:auto-catalogue`, the unattended catalogue
+ * send). Its receipt must be written like any other: the "catalogue once", cooldown and daily-count gates read this
+ * table, and a missing receipt would let the same guest be mailed again.
+ */
+const MACHINE_ACTOR = /^system:[a-z0-9-]{1,60}$/
+
 export function validateReceipt(receipt: SendReceipt): string | null {
   if (!isNonEmptyString(receipt.clientId)) return '客户 ID 不能为空'
   if (!isUuid(receipt.contactId)) return '联系人 ID 格式无效'
@@ -59,7 +66,7 @@ export function validateReceipt(receipt: SendReceipt): string | null {
     typeof receipt.actorEmail !== 'string' ||
     receipt.actorEmail.length < 3 ||
     receipt.actorEmail.length > 254 ||
-    !receipt.actorEmail.includes('@')
+    !(receipt.actorEmail.includes('@') || MACHINE_ACTOR.test(receipt.actorEmail))
   ) {
     return '操作人邮箱格式无效'
   }
@@ -245,6 +252,25 @@ export async function listRecentReceipts(
     .order('created_at', { ascending: false })
     .limit(n)
   if (error !== null) throw new Error(`${TABLE}: list recent: ${error.message}`)
+  return mapRowsOrThrow(Array.isArray(data) ? data : [])
+}
+
+/** Receipts written since `sinceIso`, newest first (the 「发信统计」 page). `limit` is capped like `listRecentReceipts`'s. */
+export async function listReceiptsSince(
+  db: SupabaseClient,
+  clientId: string,
+  sinceIso: string,
+  limit: number,
+): Promise<StoredReceipt[]> {
+  const n = Math.min(Math.max(Math.floor(limit), 1), 1000)
+  const { data, error } = await db
+    .from(TABLE)
+    .select('*')
+    .eq('client_id', clientId)
+    .gte('created_at', sinceIso)
+    .order('created_at', { ascending: false })
+    .limit(n)
+  if (error !== null) throw new Error(`${TABLE}: list since: ${error.message}`)
   return mapRowsOrThrow(Array.isArray(data) ? data : [])
 }
 

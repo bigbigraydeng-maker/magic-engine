@@ -12,7 +12,8 @@
  */
 import { inngest, CLOUD_FN_PREFIX } from '../client'
 import { cronRunHandle, startCronRunId } from '@/lib/cron/run-logger'
-import { buildSenderDeps } from '@/lib/social/story-lite/ports'
+import { buildAutoAuthorizeDeps, buildSenderDeps } from '@/lib/social/story-lite/ports'
+import { countAutoAuthorizeErrors, runStoryAutoAuthorize, type AutoAuthorizeSummary } from '@/lib/social/story-lite/auto-authorize'
 import { runStorySweep, type SenderDeps, type SweepSummary } from '@/lib/social/story-lite/sender'
 import { sendInngestEvent } from '@/lib/workflows/inngest-event'
 import {
@@ -23,12 +24,19 @@ import {
 
 export const STORY_LITE_PUBLISH_FUNCTION_ID = `${CLOUD_FN_PREFIX}story-lite-publish`
 export const STORY_LITE_PUBLISH_JOB = 'story-lite-publish'
-export const STORY_LITE_PUBLISH_CRON = 'TZ=Pacific/Auckland */10 * * * *'
+/**
+ * Every 20 minutes (was 10; 2026-11-16 Inngest quota). Must stay ≤ 25: a slot is publishable from 5 min early to
+ * 20 min late (DEFAULT_SWEEP_CONFIG), so a longer gap would skip slots.
+ */
+export const STORY_LITE_PUBLISH_CRON = 'TZ=Pacific/Auckland */20 * * * *'
 
 export interface StoryReconcileEmit {
   ok: boolean
   error?: string
 }
+
+/** What the automatic-authorisation step left in the run log (null when the step is not wired). */
+export type AutoAuthorizeStepResult = { ok: true; summary: AutoAuthorizeSummary } | { ok: false; error: string }
 
 export interface StoryLitePublishFnDeps {
   buildDeps: (now: Date) => SenderDeps
@@ -39,7 +47,10 @@ export interface StoryLitePublishFnDeps {
     summary?: SweepSummary
     error?: string
     reconcileEmit?: StoryReconcileEmit | null
+    autoAuthorize?: AutoAuthorizeStepResult | null
   }) => Promise<void>
+  /** Omitted: no automatic authorisation step (the sweep is unchanged). */
+  autoAuthorize?: (now: Date) => Promise<AutoAuthorizeSummary>
   /** Omitted or false: the sweep does not emit a backfill event. */
   reconcileEnabled?: () => boolean
   sendReconcile?: (now: Date) => Promise<void>
@@ -61,12 +72,29 @@ export async function emitStoryPublishReconcile(
 export function storySweepLogSummary(
   summary: SweepSummary,
   reconcileEmit?: StoryReconcileEmit | null,
+  autoAuthorize?: AutoAuthorizeStepResult | null,
 ): Record<string, unknown> {
   return {
     ...summary.counts,
     stale_expired: summary.staleExpired.length,
     records: summary.records,
     ...(reconcileEmit ? { reconcile_emit: reconcileEmit } : {}),
+    ...(autoAuthorize ? { auto_authorize: autoAuthorize } : {}),
+  }
+}
+
+/** Failures the automatic authorisation step adds to the run log: a failed step is one, else one per error record. */
+export function autoAuthorizeFailures(step: AutoAuthorizeStepResult | null | undefined): number {
+  if (!step) return 0
+  return step.ok ? countAutoAuthorizeErrors(step.summary) : 1
+}
+
+/** Runs the automatic authorisation pass; a failure is recorded and never stops the sweep that follows. */
+async function autoAuthorizeStep(run: (now: Date) => Promise<AutoAuthorizeSummary>): Promise<AutoAuthorizeStepResult> {
+  try {
+    return { ok: true, summary: await run(new Date()) }
+  } catch (error: unknown) {
+    return { ok: false, error: error instanceof Error ? error.message.slice(0, 300) : 'UNKNOWN_ERROR' }
   }
 }
 
@@ -83,6 +111,12 @@ export function createStoryLitePublishFunction(fnDeps: StoryLitePublishFnDeps) {
     { cron: STORY_LITE_PUBLISH_CRON },
     async ({ step }) => {
       const started = await step.run('start-run', async () => ({ runId: await fnDeps.startRun(), startedAt: Date.now() }))
+
+      // Before the sweep, so a pack authorised now can already send an item that is due in this run.
+      const runAutoAuthorize = fnDeps.autoAuthorize
+      const autoAuthorize = runAutoAuthorize
+        ? await step.run('auto-authorize', () => autoAuthorizeStep(runAutoAuthorize))
+        : null
 
       const result = await step.run('sweep', async (): Promise<SweepStepResult> => {
         try {
@@ -101,6 +135,7 @@ export function createStoryLitePublishFunction(fnDeps: StoryLitePublishFnDeps) {
           runId: started.runId,
           startedAt: started.startedAt,
           reconcileEmit,
+          autoAuthorize,
           ...(result.ok ? { summary: result.summary } : { error: result.error }),
         }),
       )
@@ -118,18 +153,20 @@ export const storyLitePublish = createStoryLitePublishFunction({
   startRun: () => startCronRunId(STORY_LITE_PUBLISH_JOB),
   reconcileEnabled: () => storyPublishReconcileEnabled(),
   sendReconcile: (now) => emitStoryPublishReconcile(now),
-  finishRun: async ({ runId, startedAt, summary, error, reconcileEmit }) => {
+  autoAuthorize: (now) => runStoryAutoAuthorize(buildAutoAuthorizeDeps(now)),
+  finishRun: async ({ runId, startedAt, summary, error, reconcileEmit, autoAuthorize }) => {
     const run = cronRunHandle(STORY_LITE_PUBLISH_JOB, runId, startedAt)
+    const authorizeFailed = autoAuthorizeFailures(autoAuthorize)
     if (error) {
-      await run.finish({ failed: 1, error })
+      await run.finish({ failed: 1 + authorizeFailed, error, ...(autoAuthorize ? { summary: { auto_authorize: autoAuthorize } } : {}) })
       return
     }
     const counts = summary?.counts ?? {}
     await run.finish({
       processed: summary?.records.length ?? 0,
       completed: (counts.SENT ?? 0) + (counts.DRY_RUN ?? 0),
-      failed: (counts.BLOCKED ?? 0) + (counts.FAILED ?? 0) + (counts.UNKNOWN_OUTCOME ?? 0) + (counts.MISSED ?? 0),
-      summary: summary ? storySweepLogSummary(summary, reconcileEmit) : {},
+      failed: (counts.BLOCKED ?? 0) + (counts.FAILED ?? 0) + (counts.UNKNOWN_OUTCOME ?? 0) + (counts.MISSED ?? 0) + authorizeFailed,
+      summary: summary ? storySweepLogSummary(summary, reconcileEmit, autoAuthorize) : {},
     })
   },
 })

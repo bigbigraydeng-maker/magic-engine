@@ -205,7 +205,7 @@ describe('付款总览 page rendering', () => {
     expect(await screen.findByRole('note')).toBeTruthy()
     expect(
       screen.getByText(
-        /另有 29 位客人已付款（定金 \/ 全款 \/ 即将出行），但还没有订单/,
+        /另有 29 位客人已付款（定金 \/ 全款 \/ 即将出行 \/ 已出行归来），但还没有订单/,
       ),
     ).toBeTruthy()
     cleanup()

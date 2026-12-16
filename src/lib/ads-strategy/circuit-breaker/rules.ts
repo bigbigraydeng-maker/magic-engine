@@ -3,7 +3,13 @@
  * Confirmed by Ray 2026-11-10: a confirm card when cost per primary result
  * is over twice the client's own target. Data stale for 12 hours or more
  * is a reminder only, never a pause card.
+ * Staleness is judged only for accounts that are actually delivering.
+ * An idle account cannot cancel cards for the client's other accounts.
+ * A delivering account that is stale blocks only cards that use its numbers.
  * A missing cap, target, or primary-result count is "cannot judge", not zero.
+ * Cost per primary result only judges a campaign whose own result type is the
+ * client's primary result. A video-views or reach campaign is never judged on
+ * leads or chats; an unknown result type is "cannot judge", never a lead.
  */
 
 import { DEFAULT_STALE_HOURS } from './settings'
@@ -14,6 +20,14 @@ const MIN_FORECAST_HOURS = 1
 
 export type PrimaryResultKind = 'lead' | 'messaging_started'
 
+/**
+ * The campaign's own result type against the client's primary result.
+ * primary = same kind, judge it; other = a different kind (video views, reach,
+ * engagement, traffic...), never judge it on the client's primary;
+ * unknown = cannot tell (no ad set settings, mixed ad sets, no client primary).
+ */
+export type CampaignResultFit = 'primary' | 'other' | 'unknown'
+
 export interface SpendRow {
   readonly accountId: string
   readonly campaignId: string
@@ -22,6 +36,8 @@ export interface SpendRow {
   readonly spendCents: number
   /** Count of the client's primary result. null = cannot judge, never zero. */
   readonly primaryCount: number | null
+  /** Only 'primary' rows are judged on cost per primary result. */
+  readonly resultFit: CampaignResultFit
   readonly currency: string | null
   readonly campaignLive: boolean
 }
@@ -63,6 +79,12 @@ export interface BreakerFacts {
   readonly insights: readonly InsightStamp[]
   readonly accounts: readonly string[]
   readonly freshReadable: boolean
+  /**
+   * Accounts that are actually delivering: recent spend, or a live entity
+   * in a snapshot that is still inside the stale window.
+   * Idle accounts are omitted and must not be marked stale.
+   */
+  readonly deliveringAccounts: readonly string[]
   /** null = the configured primary result is not a count this pass can read. */
   readonly primaryResult: PrimaryResultKind | null
 }
@@ -124,11 +146,10 @@ export function previousDay(day: string): string {
 
 export function judgeBreaker(facts: BreakerFacts): BreakerJudgement {
   if (!facts.settings.enabled) return { pauses: [], alerts: [] }
-  const alerts = [spendAlert(facts), cplAlert(facts), policyAlert(facts), freshAlert(facts)].flatMap((item) => item ?? [])
-  if (alerts.some((item) => item.code === 'stale' || item.code === 'fresh_unreadable')) return { pauses: [], alerts }
-  const spend = spendPause(facts)
-  const pauses = mergePauses([...(spend ? [spend] : []), ...cplPauses(facts), ...policyPauses(facts)])
-  return { pauses, alerts }
+  const alerts = collectAlerts(facts)
+  if (alerts.some((item) => item.code === 'fresh_unreadable')) return { pauses: [], alerts }
+  const staleIds = new Set(alerts.filter((item) => item.code === 'stale').map((item) => item.accountId))
+  return { pauses: judgedPauses(facts, staleIds), alerts }
 }
 
 function spendPause(facts: BreakerFacts): PauseProposal | null {
@@ -173,7 +194,7 @@ function cplPauses(facts: BreakerFacts): PauseProposal[] {
   const window = cplWindow(facts)
   if (!window) return []
   return window.rows
-    .filter((row) => row.campaignLive && overPrimaryCost(row, window.line))
+    .filter((row) => row.campaignLive && row.resultFit === 'primary' && overPrimaryCost(row, window.line))
     .map((hit) => pauseOf(hit.primaryCount === 0 ? 'cpl_zero_leads' : 'cpl_over_target', hit, costSummary(facts, hit)))
 }
 
@@ -192,9 +213,14 @@ function costSummary(facts: BreakerFacts, row: SpendRow): string {
 function cplAlert(facts: BreakerFacts): AlertFinding | null {
   const window = cplWindow(facts)
   if (!window) return null
-  const blind = window.rows.some((row) => row.primaryCount === null && row.spendCents > window.line && row.campaignLive)
+  const blind = window.rows.some((row) => row.campaignLive && row.spendCents > window.line && cannotJudge(row))
   if (!blind) return null
-  return alert('primary_unreadable', '', '主结果数读不出来，没有出暂停卡。')
+  return alert('primary_unreadable', '', '有在投系列的主结果数或结果种类读不出来，没有出暂停卡。')
+}
+
+function cannotJudge(row: SpendRow): boolean {
+  if (row.resultFit === 'other') return false
+  return row.resultFit === 'unknown' || row.primaryCount === null
 }
 
 function policyPauses(facts: BreakerFacts): PauseProposal[] {
@@ -223,12 +249,47 @@ function policyAlert(facts: BreakerFacts): AlertFinding | null {
   return alert('policy_unreadable', '', '广告设置读不全，没有拿政策问题去出暂停卡。')
 }
 
-function freshAlert(facts: BreakerFacts): AlertFinding | null {
-  if (!facts.freshReadable) return alert('fresh_unreadable', '', '广告快照或花费的更新时间读不出来。这条只是提醒，不会出暂停卡。')
+function collectAlerts(facts: BreakerFacts): AlertFinding[] {
+  const head = [spendAlert(facts), cplAlert(facts), policyAlert(facts)].flatMap((item) => item ?? [])
+  return [...head, ...freshAlerts(facts)]
+}
+
+function judgedPauses(facts: BreakerFacts, staleIds: ReadonlySet<string>): PauseProposal[] {
+  const delivering = new Set(facts.deliveringAccounts ?? [])
+  const own = (pause: PauseProposal) => delivering.has(pause.accountId) && !staleIds.has(pause.accountId)
+  const spend = spendPause(spendFacts(facts, staleIds))
+  return mergePauses([
+    ...(spend && own(spend) ? [spend] : []),
+    ...cplPauses(facts).filter(own),
+    ...policyPauses(facts).filter(own),
+  ])
+}
+
+/** Drop spend from stale delivering accounts. Known spend can still justify a cap card. */
+function spendFacts(facts: BreakerFacts, staleIds: ReadonlySet<string>): BreakerFacts {
+  if (staleIds.size === 0) return facts
+  return { ...facts, spend: facts.spend.filter((row) => !staleIds.has(row.accountId)) }
+}
+
+const STALE_REMINDER = '广告设置快照或花费数据已经达到或超过约定时间没更新。这条只是提醒，不会出暂停卡。'
+const FRESH_UNREADABLE = '广告快照或花费的更新时间读不出来。这条只是提醒，不会出暂停卡。'
+
+function freshAlerts(facts: BreakerFacts): AlertFinding[] {
+  if (!facts.freshReadable) return [alert('fresh_unreadable', '', FRESH_UNREADABLE)]
+  return staleDeliveringAccounts(facts).map((accountId) => alert('stale', accountId, STALE_REMINDER))
+}
+
+function staleDeliveringAccounts(facts: BreakerFacts): string[] {
   const limit = facts.settings.staleHours || DEFAULT_STALE_HOURS
-  const stale = facts.accounts.filter((accountId) => accountIsStale(facts, accountId, limit))
-  if (stale.length === 0) return null
-  return alert('stale', stale[0] ?? '', '广告设置快照或花费数据已经达到或超过约定时间没更新。这条只是提醒，不会出暂停卡。')
+  const delivering = new Set(facts.deliveringAccounts ?? [])
+  const seen = new Set<string>()
+  const stale: string[] = []
+  for (const accountId of facts.accounts) {
+    if (!accountId || seen.has(accountId) || !delivering.has(accountId)) continue
+    seen.add(accountId)
+    if (accountIsStale(facts, accountId, limit)) stale.push(accountId)
+  }
+  return stale
 }
 
 function accountIsStale(facts: BreakerFacts, accountId: string, limit: number): boolean {
@@ -274,7 +335,8 @@ function groupCampaigns(rows: readonly SpendRow[]): SpendRow[] {
       continue
     }
     const primaryCount = prior.primaryCount === null || row.primaryCount === null ? null : prior.primaryCount + row.primaryCount
-    map.set(row.campaignId, { ...prior, spendCents: prior.spendCents + row.spendCents, primaryCount, campaignLive: prior.campaignLive || row.campaignLive })
+    const resultFit = prior.resultFit === row.resultFit ? prior.resultFit : 'unknown'
+    map.set(row.campaignId, { ...prior, spendCents: prior.spendCents + row.spendCents, primaryCount, resultFit, campaignLive: prior.campaignLive || row.campaignLive })
   }
   return [...map.values()]
 }

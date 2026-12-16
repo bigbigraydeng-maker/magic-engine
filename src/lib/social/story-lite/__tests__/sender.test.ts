@@ -68,6 +68,7 @@ function makeDeps(
     switches,
     config,
     checkFile: vi.fn(async () => 'OK' as const),
+    blockedItems: vi.fn(async () => new Map<string, string[]>()),
     getPageToken: vi.fn(async () => 'token-1'),
     publish: vi.fn(async () => ({ postId: 'story-1' })),
     emit: vi.fn(async () => undefined),
@@ -266,6 +267,50 @@ describe('runStorySweep — pre-send checks', () => {
     const items = await store.getItems(PACK, CLIENT)
     expect(items[0].status).toBe('PENDING')
     expect(deps.publish).not.toHaveBeenCalled()
+  })
+
+  it('🔴 a picture put on the client blocked list after authorisation is BLOCKED for good and never sent', async () => {
+    const store = new InMemoryLiteStore()
+    await seedAuthorizedPack(store)
+    const items = await store.getItems(PACK, CLIENT)
+    const deps = makeDeps(store, { blockedItems: vi.fn(async () => new Map([[items[0].item_id, ['ASSET_BLOCKED']]])) }, LIVE)
+
+    const summary = await runStorySweep(deps)
+
+    expect(summary.records[0]).toMatchObject({ outcome: 'BLOCKED', reason_code: 'ASSET_BLOCKED' })
+    expect((await store.getItems(PACK, CLIENT))[0].status).toBe('BLOCKED')
+    expect(deps.publish).not.toHaveBeenCalled()
+  })
+
+  it('🔴 a blocked list that cannot be read sends nothing and returns the item to PENDING', async () => {
+    const store = new InMemoryLiteStore()
+    await seedAuthorizedPack(store)
+    const deps = makeDeps(
+      store,
+      {
+        blockedItems: vi.fn(async () => {
+          throw new Error('db down')
+        }),
+      },
+      LIVE,
+    )
+
+    const summary = await runStorySweep(deps)
+
+    expect(summary.records[0]).toMatchObject({ outcome: 'RETRY_LATER', reason_code: 'BLOCKED_ASSET_LIST_UNREADABLE' })
+    expect((await store.getItems(PACK, CLIENT))[0].status).toBe('PENDING')
+    expect(deps.publish).not.toHaveBeenCalled()
+  })
+
+  it('a rehearsal records a blocked picture as its reason', async () => {
+    const store = new InMemoryLiteStore()
+    await seedAuthorizedPack(store)
+    const items = await store.getItems(PACK, CLIENT)
+    const deps = makeDeps(store, { blockedItems: vi.fn(async () => new Map([[items[0].item_id, ['ASSET_BLOCKED']]])) })
+
+    const summary = await runStorySweep(deps)
+
+    expect(summary.records[0]).toMatchObject({ outcome: 'DRY_RUN', reason_code: 'ASSET_BLOCKED' })
   })
 
   it('a video that is not acceptable is BLOCKED for good and never sent', async () => {

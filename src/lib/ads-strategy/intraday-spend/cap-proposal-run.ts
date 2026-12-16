@@ -35,6 +35,7 @@ import {
   type SampleSignal,
   type SnapshotSignal,
 } from './cap-proposal'
+import { scopeWithExecutionExperience } from '@/lib/ads/ads-execution-prescription'
 export async function runLiveCapProposal(sb: SupabaseClient, now: Date): Promise<CapReceipt> {
   const kernel = createKernel(sb)
   const clients = await getActiveClientsWithMetaAccounts(sb)
@@ -121,10 +122,15 @@ async function issuePlan(
   plan: CardPlan,
 ): Promise<boolean> {
   const attach = await canAttach(sb, clientId, plan)
+  const baseFacts = describePlan(plan, attach)
+  const itemType = plan.action === 'decrease' ? 'budget' as const : plan.action === 'pause' ? 'pause' as const : null
+  const scope = itemType
+    ? await scopeWithExecutionExperience(sb, clientId, itemType, baseFacts.scope)
+    : baseFacts.scope
   const card = await issueConfirmationCard(kernel, {
     clientId,
     clicker: { kind: 'agent', email: 'intraday-cap@internal' },
-    facts: describePlan(plan, attach),
+    facts: { ...baseFacts, scope },
     lifetime: 'nz_day',
   })
   if (attach) await attachHold(sb, clientId, plan, card.runId, card.fingerprint, card.expectedDecisionId).catch(() => undefined)
@@ -172,7 +178,7 @@ async function insertPause(sb: SupabaseClient, clientId: string, plan: CardPlan,
   const before = { status: 'ACTIVE', name, daily_budget: null }
   const { error } = await sb.from('flywheel_actions').insert({
     client_id: clientId, execution_item_id: null, flywheel: 'ads', action_type: ADS_ACTION_TYPE.PAUSE_CAMPAIGN, execution_mode: 'third_party', vendor: 'meta', expected_metric: null,
-    payload: { status: 'holding', kind: 'pause', cardRunId: runId, fingerprint, expectedDecisionId: decisionId, campaign_id: plan.campaignId, ad_account_id: plan.accountId, objective: null, before, after: before, wrote: false, requestedBy: 'intraday-cap@internal', executionItemId: null },
+    payload: { status: 'holding', kind: 'pause', cardRunId: runId, fingerprint, expectedDecisionId: decisionId, campaign_id: plan.campaignId, ad_account_id: plan.accountId, objective: null, before, after: before, wrote: false, requestedBy: 'intraday-cap@internal', executionItemId: null, cardLifetime: 'nz_day', issuedAt: new Date().toISOString() },
   })
   if (error) throw new Error(error.message)
 }

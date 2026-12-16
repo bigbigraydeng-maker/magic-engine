@@ -1,12 +1,14 @@
 ---
 id: 2026-10-10-ads-agent-playbook-v1-0-draft
 title: 广告 agent 操作手册 v1.0 草案已写完，等 PM 回 10 个问题后才派代码
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-10-10
 source: session:f1a1e1e3
 verify_by: 2026-10-17
 verify_how: 打开手册第十节「待 PM 拍板清单」，看 PM 有没有回第 1、2 问（授权收窄 / 预算口径）；回了就按第十一节的分期开实施卡（A2 付款告警、A4 周盘三栏先行，代码交 DeepSeek），没回就继续催。没回之前不派任何改广告授权或预算判据的代码。
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 手册位置：doc:docs/sops/2026-10-10-ads-agent-playbook-and-rules-v1.0.md（策略 / 内容 / 效果 / 预算四篇 + 节奏 + 授权四档 + 红线 + 规则→代码对照）。
 最要紧的一条：9-24 的「广告全权自治」授权，与今天「开投、加预算、改在投素材、改受众必须 PM 本人」冲突；手册按今天的写，现有代码里 CTS / NAL 已在自动批准档，须 PM 先定（手册第十节第 1 问）。

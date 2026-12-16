@@ -9,7 +9,7 @@
 
 import { z } from 'zod'
 import type { CampaignBrief } from '@/types/magic-engine'
-import type { CampaignDailyPublishMeta } from '@/lib/campaign/daily-plan-publish'
+import { PUBLISH_TIME_PATTERN, type CampaignDailyPublishMeta } from '@/lib/campaign/daily-plan-publish'
 import { CONTENT_CHECK_KEYS, type ContentCheckItemResult } from '@/lib/social/content-review'
 
 export const CAMPAIGN_DAILY_PLAN_KIND = 'campaign_daily_v1' as const
@@ -41,6 +41,8 @@ export interface CampaignDailyPostDraft {
    *  the selected Campaign's persisted source URL — no arbitrary caller
    *  destination is accepted (route.ts enforces). */
   cta_url: string
+  /** Optional New Zealand wall-clock time this Post goes out on its date, "HH:MM" (24h). Absent = 08:00. */
+  publish_time?: string
 }
 
 export interface CampaignDailyStoryFrame {
@@ -83,6 +85,8 @@ export interface CampaignDailyPlanData {
     source: 'conversation_command' | 'auto_image_post'
     received_at: string
     raw_summary: string | null
+    /** Auto image posts with a poster recipe only: what the poster attempt did (composed or fell back). */
+    poster?: CampaignDailyPosterMeta
   }
   /**
    * Human review of the Facebook Post for individual dates. This is kept
@@ -92,6 +96,11 @@ export interface CampaignDailyPlanData {
    * publishing authorisation.
    */
   review_meta?: CampaignDailyPostReviewMeta
+  /**
+   * Fingerprints of Posts a person sent back in an earlier save of this plan. A new snapshot clears `review_meta`;
+   * without these an agent could then approve the very Post the person refused. People are not bound by the list.
+   */
+  human_rejected_posts?: string[]
   /**
    * Publish-queue handoff receipt. This is still `no_publish`: it records
    * that the seven reviewed Facebook Posts are ready for the next workflow
@@ -108,15 +117,57 @@ export interface CampaignDailyPlanData {
   publish_meta?: CampaignDailyPublishMeta
 }
 
+/**
+ * Receipt of one poster-recipe attempt for an auto image post. Informational only:
+ * the publish gate never trusts it — it re-reads the poster's `client_assets` row.
+ */
+export interface CampaignDailyPosterMeta {
+  recipe_id: string
+  recipe_version: number
+  source_asset_id: string
+  /** composed = new poster; reused = an identical poster already existed (no new spend). */
+  status: 'composed' | 'reused' | 'fallback'
+  reason: string | null
+  poster_asset_id: string | null
+  has_price: boolean
+  /** Image-edit spend only. */
+  cost_usd: number | null
+  provider_request_id: string | null
+  created_at: string
+  /** Read-back of the poster text (null when the check never ran). */
+  text_check: {
+    status: 'match' | 'mismatch' | 'failed'
+    /** What the reader copied off the poster, truncated to 500 chars. */
+    transcribed: string | null
+    cost_usd: number | null
+  } | null
+}
+
 export type CampaignDailyPostReviewVerdict = 'PASS' | 'NEEDS_REVISION'
 
 export interface CampaignDailyPostReviewDecision {
   verdict: CampaignDailyPostReviewVerdict
   reason: string | null
   reviewed_at: string
+  /** The signed-in account that sent the decision. For an AI review that account is not the reviewer. */
   reviewed_by_user_id: string
-  reviewer_role: 'admin' | 'client-viewer'
+  /** 'ai-agent' = an agent reviewed the Post (see `ai_review`), no person did. */
+  reviewer_role: 'admin' | 'client-viewer' | 'ai-agent'
   checklist: ContentCheckItemResult[]
+  /** Present only on an AI review. */
+  ai_review?: CampaignDailyPostAiReview
+}
+
+/** Who reviewed, who made it and when. The agent names are declarations: the server cannot tell which agent called. */
+export interface CampaignDailyPostAiReview {
+  reviewer_agent: string
+  producer_agent: string
+  /** When the agent looked at the Post (`reviewed_at` on the decision is when the server saved it). */
+  reviewed_at: string
+  summary: string
+  submitted_by: string
+  /** sha256 of the Post's words, link and picture id as reviewed. Edit any of them and the approval stops counting. */
+  post_fingerprint: string
 }
 
 export interface CampaignDailyPostReviewMeta {
@@ -195,14 +246,22 @@ const postReviewDecisionSchema = z
     reviewed_by_user_id: uuidLike,
     // Legacy decisions are treated as client-viewer so old PASS records can
     // never pass the new internal-admin publication gate.
-    reviewer_role: z.enum(['admin', 'client-viewer']).default('client-viewer'),
+    reviewer_role: z.enum(['admin', 'client-viewer', 'ai-agent']).default('client-viewer'),
     checklist: z.array(z.object({
       key: z.enum(CONTENT_CHECK_KEYS),
-      judge: z.enum(['AUTO', 'HUMAN']),
+      judge: z.enum(['AUTO', 'HUMAN', 'AI']),
       outcome: z.enum(['PASS', 'FAIL', 'NOT_MEASURED']),
       detail: z.string().nullable(),
       source_ref: z.string().nullable(),
     }).strict()).default([]),
+    ai_review: z.object({
+      reviewer_agent: z.string(),
+      producer_agent: z.string(),
+      reviewed_at: z.string().datetime(),
+      summary: z.string(),
+      submitted_by: z.string(),
+      post_fingerprint: z.string(),
+    }).strict().optional(),
   })
   .strict()
   .superRefine((value, ctx) => {
@@ -261,6 +320,29 @@ export const CampaignDailyPostReviewCommandSchema = z
   })
 
 export type CampaignDailyPostReviewCommand = z.infer<typeof CampaignDailyPostReviewCommandSchema>
+
+/**
+ * An agent's approval of one Post. Approve only: a Post that fails an AI review stays unreviewed, which already
+ * blocks it. Strict, so a caller cannot add a human checklist, a role or a verdict of its own. The values of the
+ * agent fields are checked by `daily-plan-ai-review`.
+ */
+export const CampaignDailyPostAiReviewCommandSchema = z
+  .object({
+    action: z.literal('approve_ai'),
+    campaign_id: uuidLike,
+    plan_id: uuidLike,
+    expected_plan_revision: z.string().datetime(),
+    expected_review_revision: uuidLike.nullable(),
+    date: dateStringSchema,
+    /** `post_fingerprint` the plan GET returned with the text the agent read. */
+    expected_post_fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+    reviewer_agent: z.string(),
+    producer_agent: z.string(),
+    reviewed_at: z.string(),
+    summary: z.string(),
+    checklist_ai: z.array(z.unknown()),
+  })
+  .strict()
 
 export const CampaignDailyPublishQueueCommandSchema = z.object({
   campaign_id: uuidLike,
@@ -329,6 +411,7 @@ const bundleSchema = z.object({
     // NOT supply URL, MIME, or ownership here. Just the ID.
     image_asset_id: uuidLike,
     cta_url: httpsUrl,
+    publish_time: z.string().regex(PUBLISH_TIME_PATTERN, 'publish_time must be HH:MM (24h, NZ time)').optional(),
   }),
   story: z.object({
     frames: z

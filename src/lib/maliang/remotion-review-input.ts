@@ -92,6 +92,7 @@ export function remotionNineGridInput(args: {
   brandName: string
   brief: unknown
   caption: unknown
+  visualRedlines?: string[]
 }): NineGridInput {
   return {
     title: args.title,
@@ -99,5 +100,6 @@ export function remotionNineGridInput(args: {
     expectedCaptions: onScreenLines(args.brief, args.caption),
     visualNotes: remotionVisualNotes(args.brief),
     logoExpected: logoExpectedFromRemotionBrief(args.brief),
+    visualRedlines: args.visualRedlines ?? [],
   }
 }

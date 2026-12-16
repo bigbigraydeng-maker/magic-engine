@@ -22,6 +22,7 @@ interface Engagement {
   comment_text: string | null
   author_name: string | null
   public_reply_text: string | null
+  private_reply_text: string | null
   private_reply_sent: boolean
   hidden: boolean
   reply_status: string
@@ -42,6 +43,20 @@ const CATEGORY_META: Record<string, { label: string; cls: string }> = {
 const STATUS_LABEL: Record<string, string> = {
   replied: '已回帖', dm_sent: '已私信', hidden: '已隐藏',
   pending: '待人工', skipped: '未处理', reverted: '已撤回', failed: '失败',
+}
+
+/**
+ * 演练行：机器只把打算怎么回记了下来，什么都没发。
+ * `showPublic` 为 false 时不重复显示公开回复（它已经作为可发的草稿显示在上面了）。
+ */
+function DryRunPlan({ item, showPublic }: { item: Engagement; showPublic: boolean }) {
+  return (
+    <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
+      <p className="text-xs font-bold text-slate-600">演练：机器打算这样回，还没发出去</p>
+      {showPublic && item.public_reply_text && <p className="mt-1">公开回复：{item.public_reply_text}</p>}
+      {item.private_reply_text && <p className="mt-1">私信：{item.private_reply_text}</p>}
+    </div>
+  )
 }
 
 export function CommentAuditList({ clientId }: Props) {
@@ -115,6 +130,8 @@ export function CommentAuditList({ clientId }: Props) {
       {items.map(it => {
         const cat = CATEGORY_META[it.category ?? 'other'] ?? CATEGORY_META.other
         const isDraft = it.reply_status === 'pending' && it.reply_source === 'catalog_draft' && !!it.public_reply_text
+        // 演练：机器只把打算怎么回记了下来，什么都没发。不能显示成「已回」的样子。
+        const isDryRun = it.reply_status === 'pending' && (it.guardrail_flags ?? []).includes('auto_answer_dry_run')
         const draftText = edits[it.id] ?? it.public_reply_text ?? ''
         const draftTour = (it.guardrail_flags ?? []).find(f => f.startsWith('tour:'))?.slice(5) ?? null
         return (
@@ -171,7 +188,9 @@ export function CommentAuditList({ clientId }: Props) {
               </div>
             )}
 
-            {!isDraft && it.public_reply_text && (
+            {isDryRun && <DryRunPlan item={it} showPublic={!isDraft} />}
+
+            {!isDraft && !isDryRun && it.public_reply_text && (
               <p className="mt-1 rounded-lg bg-cyan-50 px-3 py-2 text-sm text-cyan-900">
                 ↳ {it.public_reply_text}
                 {it.private_reply_sent && <span className="ml-1 text-[11px] font-semibold text-cyan-600">· 已私信</span>}

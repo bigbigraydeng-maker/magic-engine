@@ -9,7 +9,17 @@
 import { createHash } from 'node:crypto'
 import { getStoredPageToken } from '@/lib/meta/token-manager'
 import { ensureFacebookFirstComment } from '@/lib/meta/first-comment'
-import type { PublishAdapter, PublishTarget, PublishedRef } from '../types'
+import type { PublishAdapter, PublishTarget, PublishedRef, StartedVideoCheck } from '../types'
+import { toUtcPublishedAt } from './reel-published-event'
+import {
+  describeMetaError,
+  judgeFinishReadback,
+  judgeStartedVideo,
+  localMetaError,
+  metaErrorFrom,
+  reelStateFrom,
+  type MetaGraphError,
+} from './reel-readback'
 
 export const GRAPH = 'https://graph.facebook.com/v25.0'
 const RUPLOAD = 'https://rupload.facebook.com/video-upload/v25.0'
@@ -133,7 +143,8 @@ export const facebookReelAdapter: PublishAdapter = {
       throw new Error(`FB upload 失败 ${upRes.status}: ${JSON.stringify(upJson)}`)
     }
 
-    // ③ finish + publish/draft
+    // ③ finish + publish/draft. The request flag is not proof: the receipt below
+    // comes from a read of the video object's published field.
     await graphPost(`/${pageId}/video_reels`, {
       access_token: accessToken,
       video_id: videoId,
@@ -142,26 +153,19 @@ export const facebookReelAdapter: PublishAdapter = {
       description,
     })
 
+    const confirmed = await confirmFinishState(videoId, accessToken, draft)
     // A draft is not public, so Graph cannot accept a comment yet. Live posts
     // receive the CTA in the first comment, using the stable work-order marker
     // to recover safely if the worker is interrupted after the Reel is live.
-    const firstCommentId = draft || !firstComment?.trim() ? undefined : await ensurePageFirstComment({
-      pageId,
-      videoId,
-      accessToken,
-      idempotencyTag,
-      message: firstComment,
-    })
-
-    // 拿 permalink(尽力,失败不阻塞——video_id 才是硬锚)
-    let permalink: string | undefined
-    try {
-      const meta = await fetch(`${GRAPH}/${videoId}?fields=permalink_url&access_token=${accessToken}`)
-      const mj = (await meta.json().catch(() => ({}))) as Record<string, unknown>
-      if (typeof mj['permalink_url'] === 'string') permalink = mj['permalink_url'] as string
-    } catch {
-      /* permalink 非关键 */
-    }
+    const firstCommentId = draft || confirmed.video_state !== 'PUBLISHED' || !firstComment?.trim()
+      ? undefined
+      : await ensurePageFirstComment({
+        pageId,
+        videoId,
+        accessToken,
+        idempotencyTag,
+        message: firstComment,
+      })
 
     return {
       platform: 'facebook',
@@ -169,9 +173,8 @@ export const facebookReelAdapter: PublishAdapter = {
       post_id: videoId, // Reel 的 media id 即 post 标识
       video_id: videoId,
       published_at: new Date().toISOString(),
-      permalink,
-      // 盖戳:草稿 vs 正式。publish-worker 只在 PUBLISHED 时 emit 发布信号,草稿绝不通知下游。
-      video_state: draft ? 'DRAFT' : 'PUBLISHED',
+      permalink: confirmed.permalink,
+      video_state: confirmed.video_state,
       ...(firstCommentId ? { first_comment_id: firstCommentId } : {}),
     }
   },
@@ -182,26 +185,117 @@ export const facebookReelAdapter: PublishAdapter = {
     return ensurePageFirstComment({ pageId, videoId, accessToken, idempotencyTag, message })
   },
 
-  // 幂等对账:扫该页最近 Reel 的 description,命中零宽标记 = 已发,返回回执(不重发)
+  // 幂等对账(没有本地锚时):扫该页最近 Reel 的 description,命中零宽标记 = 已发,返回回执(不重发)。
+  // 这份列表 Meta 只放已公开的 Reel,草稿靠本地锚走 recoverStarted 按视频号查。列表查不动 = 抛错(不是「没发过」)。
   async findExisting({ target, idempotencyTag }): Promise<PublishedRef | null> {
     const { accessToken, pageId } = await resolveToken(target)
     const tag = encodeIdemTag(idempotencyTag)
-    const res = await fetch(
-      `${GRAPH}/${pageId}/video_reels?fields=id,description,permalink_url,updated_time&limit=25&access_token=${accessToken}`,
-    )
-    const json = (await res.json().catch(() => ({}))) as { data?: Array<Record<string, unknown>> }
-    if (!res.ok || !Array.isArray(json.data)) return null
-    const hit = json.data.find((r) => typeof r['description'] === 'string' && (r['description'] as string).includes(tag))
+    let res: Response
+    try {
+      res = await fetch(
+        `${GRAPH}/${pageId}/video_reels?fields=id,description,permalink_url,updated_time&limit=25&access_token=${accessToken}`,
+      )
+    } catch (e) {
+      throw new Error(`FB 查最近 Reel 列表失败: ${describeMetaError(localMetaError('no response from Meta', e))}`)
+    }
+    const json = (await res.json().catch(() => ({}))) as { data?: unknown }
+    if (!res.ok) throw new Error(`FB 查最近 Reel 列表失败: ${describeMetaError(metaErrorFrom(res.status, json))}`)
+    if (!Array.isArray(json.data)) throw new Error('FB 最近 Reel 列表没有 data,当查询出错处理')
+    const rows = json.data as Array<Record<string, unknown>>
+    const hit = rows.find((r) => typeof r['description'] === 'string' && (r['description'] as string).includes(tag))
     if (!hit) return null
+    const videoId = String(hit['id'])
+    const read = await readVideo(videoId, accessToken, 'published,permalink_url')
+    if (!read.ok) throw new Error(`FB 回读公开状态失败: ${describeMetaError(read.error)}`)
     return {
       platform: 'facebook',
       page_id: pageId,
-      post_id: String(hit['id']),
-      video_id: String(hit['id']),
-      published_at: typeof hit['updated_time'] === 'string' ? (hit['updated_time'] as string) : new Date().toISOString(),
-      permalink: typeof hit['permalink_url'] === 'string' ? (hit['permalink_url'] as string) : undefined,
+      post_id: videoId,
+      video_id: videoId,
+      published_at: toUtcPublishedAt(typeof hit['updated_time'] === 'string' ? (hit['updated_time'] as string) : undefined),
+      permalink: typeof read.fields['permalink_url'] === 'string' ? (read.fields['permalink_url'] as string) : undefined,
+      video_state: reelStateFrom(read.fields) ?? undefined,
     }
   },
+
+  // 中断恢复:按本地锚里的视频号直接读这条视频(不扫列表),核对属于本页 + 描述里有本工单零宽标记。绝不上传。
+  async recoverStarted({ target, videoId, idempotencyTag }): Promise<StartedVideoCheck> {
+    let accessToken: string
+    let pageId: string
+    try {
+      ({ accessToken, pageId } = await resolveToken(target))
+    } catch (e) {
+      return { kind: 'lookup_failed', reason: describeMetaError(localMetaError('page key or page name unavailable', e)) }
+    }
+    // Same fields the go-public step reads (promote/meta-port.ts), proven on drafts in production.
+    const read = await readVideo(videoId, accessToken, 'published,from,description,updated_time,permalink_url')
+    if (!read.ok) return { kind: 'lookup_failed', reason: describeMetaError(read.error) }
+    const verdict = judgeStartedVideo({ videoId, fields: read.fields, pageId, tag: encodeIdemTag(idempotencyTag) })
+    if (verdict.kind !== 'confirmed') return verdict
+    return {
+      kind: 'confirmed',
+      ref: {
+        platform: 'facebook',
+        page_id: pageId,
+        post_id: videoId,
+        video_id: videoId,
+        published_at: toUtcPublishedAt(verdict.updatedTime),
+        permalink: verdict.permalink,
+        video_state: verdict.state,
+      },
+    }
+  },
+}
+
+/** Map a Graph video read to a receipt state. Missing `published` is not a confirmation. */
+export function videoStateFromReadback(body: Record<string, unknown>): 'DRAFT' | 'PUBLISHED' | null {
+  return reelStateFrom(body)
+}
+
+type VideoRead = { ok: true; fields: Record<string, unknown> } | { ok: false; error: MetaGraphError }
+
+/** One read of the video object. Keeps Meta's code / subcode / message on failure; never the request URL. */
+async function readVideo(videoId: string, accessToken: string, fields: string): Promise<VideoRead> {
+  let res: Response
+  try {
+    res = await fetch(`${GRAPH}/${videoId}?fields=${fields}&access_token=${accessToken}`)
+  } catch (e) {
+    return { ok: false, error: localMetaError('no response from Meta', e) }
+  }
+  const body = (await res.json().catch(() => ({}))) as unknown
+  if (!res.ok) return { ok: false, error: metaErrorFrom(res.status, body) }
+  const rec = body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : {}
+  return { ok: true, fields: rec }
+}
+
+const FINISH_READBACK_TRIES = 3
+
+/**
+ * After finish, read the state back up to three times (drafts too: a fresh upload can lag or a read can fail once).
+ * Draft requests accept DRAFT or PUBLISHED; live requests only PUBLISHED. Failure throws with Meta's error kept.
+ */
+async function confirmFinishState(
+  videoId: string,
+  accessToken: string,
+  draft: boolean,
+  delayMs: number = READBACK_DELAY_MS,
+): Promise<{ video_state: 'DRAFT' | 'PUBLISHED'; permalink?: string }> {
+  let lastFields: Record<string, unknown> | null = null
+  let lastError: MetaGraphError | null = null
+  for (let attempt = 0; attempt < FINISH_READBACK_TRIES; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, delayMs))
+    const read = await readVideo(videoId, accessToken, 'published,permalink_url')
+    if (!read.ok) {
+      lastError = read.error
+      continue
+    }
+    lastFields = read.fields
+    const state = reelStateFrom(read.fields)
+    if (state === 'PUBLISHED' || (draft && state === 'DRAFT')) break
+  }
+  const verdict = judgeFinishReadback(lastFields, draft, lastError, FINISH_READBACK_TRIES)
+  if (verdict.kind !== 'confirmed') throw new Error(verdict.reason)
+  return { video_state: verdict.state, permalink: verdict.permalink }
 }
 
 // 回读重试间隔:测试环境(VITEST)下置 0,免得单测白等 1.5s。
@@ -226,6 +320,9 @@ async function readBackPublished(
   }
   return last
 }
+
+/** Facebook took the go-public call, but its read-back never showed the reel public: it may still turn public. */
+export class ReelAcceptedNotPublicError extends Error {}
 
 /**
  * 把已经躺在主页后台的草稿正式发出去 —— 不重新上传。
@@ -281,7 +378,7 @@ export async function promoteReelToPublished(params: {
   }
   const j = await readBackPublished(params.videoId, accessToken)
   if (j['published'] !== true) {
-    throw new Error(`FB 草稿转正后回读 published 不是 true: ${JSON.stringify(j)}`)
+    throw new ReelAcceptedNotPublicError(`FB 草稿转正后回读 published 不是 true: ${JSON.stringify(j)}`)
   }
   return {
     platform: 'facebook',

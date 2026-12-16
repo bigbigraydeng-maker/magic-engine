@@ -10,6 +10,7 @@
  * 每个账户独立降级：一个账户读失败不影响其它账户；读不全的层级**不写快照行、也不判消失**。
  */
 
+import { filterRowsWithId } from '@/lib/clients/external-data-pull-allowlist'
 import { supabaseAdmin } from '@/lib/supabase'
 import { getMetaTokenForClient } from '@/lib/meta/token-manager'
 import { findSharedAdAccounts } from '@/lib/meta/client-ad-accounts'
@@ -156,9 +157,11 @@ export async function captureAccountSnapshots(
   clientId: string,
   adAccountId: string,
   accessToken: string,
-  opts: { shared: boolean; reason?: CaptureRunReason; now?: Date },
+  opts: { shared: boolean; reason?: CaptureRunReason; now?: Date; levels?: readonly SnapshotLevel[] },
 ): Promise<AccountSnapshotResult> {
   const reason: CaptureRunReason = opts.reason ?? 'scheduled'
+  // Levels left out are neither read nor recorded, so their latest capture stays whatever it was.
+  const wanted = ENTITY_LEVELS.filter(level => !opts.levels || opts.levels.includes(level))
   const capturedAt = (opts.now ?? new Date()).toISOString()
   const result: AccountSnapshotResult = { ad_account_id: adAccountId, shared_account: opts.shared, rows_written: 0, levels: [], error: null }
 
@@ -167,7 +170,7 @@ export async function captureAccountSnapshots(
     result.error = account.error?.message ?? 'account unreadable'
     result.levels = [
       { level: 'account', complete: false, skipped_shared: false, rows_written: 0, error: result.error },
-      ...ENTITY_LEVELS.map(level => ({ level, complete: false, skipped_shared: opts.shared, rows_written: 0, error: 'account unreadable' })),
+      ...wanted.map(level => ({ level, complete: false, skipped_shared: opts.shared, rows_written: 0, error: 'account unreadable' })),
     ]
     await recordCaptures(clientId, adAccountId, capturedAt, reason, result.levels)
     return result
@@ -178,18 +181,19 @@ export async function captureAccountSnapshots(
   const levels: LevelCapture[] = [{ level: 'account', complete: true, skipped_shared: false, rows_written: 0, error: null }]
 
   if (opts.shared) {
-    for (const level of ENTITY_LEVELS) levels.push({ level, complete: false, skipped_shared: true, rows_written: 0, error: null })
+    for (const level of wanted) levels.push({ level, complete: false, skipped_shared: true, rows_written: 0, error: null })
   } else {
+    const has = (level: SnapshotLevel) => wanted.includes(level)
     const [campaigns, adsets, ads, audiences] = await Promise.all([
-      fetchCampaignSettings(adAccountId, accessToken),
-      fetchAdsetSettings(adAccountId, accessToken),
-      fetchAdSettings(adAccountId, accessToken),
-      fetchCustomAudiences(adAccountId, accessToken),
+      has('campaign') ? fetchCampaignSettings(adAccountId, accessToken) : null,
+      has('adset') ? fetchAdsetSettings(adAccountId, accessToken) : null,
+      has('ad') ? fetchAdSettings(adAccountId, accessToken) : null,
+      has('audience') ? fetchCustomAudiences(adAccountId, accessToken) : null,
     ])
-    takeLevel('campaign', campaigns, c => normalizeCampaign(ctx, c), drafts, levels)
-    takeLevel('adset', adsets, s => normalizeAdset(ctx, s), drafts, levels)
-    takeLevel('ad', ads, a => normalizeAd(ctx, a), drafts, levels)
-    takeLevel('audience', audiences, a => normalizeAudience(ctx, a), drafts, levels)
+    if (campaigns) takeLevel('campaign', campaigns, c => normalizeCampaign(ctx, c), drafts, levels)
+    if (adsets) takeLevel('adset', adsets, s => normalizeAdset(ctx, s), drafts, levels)
+    if (ads) takeLevel('ad', ads, a => normalizeAd(ctx, a), drafts, levels)
+    if (audiences) takeLevel('audience', audiences, a => normalizeAudience(ctx, a), drafts, levels)
   }
   result.levels = levels
 
@@ -237,7 +241,7 @@ export async function captureAccountSnapshots(
 export async function captureClientSnapshots(
   clientId: string,
   accountIds: string[],
-  opts: { reason?: CaptureRunReason; now?: Date } = {},
+  opts: { reason?: CaptureRunReason; now?: Date; levels?: readonly SnapshotLevel[] } = {},
 ): Promise<ClientSnapshotResult> {
   // A multi-account capture is one evidence round. Share one timestamp so a
   // caller can prove that all account and entity levels came from that round.
@@ -252,6 +256,7 @@ export async function captureClientSnapshots(
       shared: shared.has(normalizeAccountId(id)),
       reason: opts.reason,
       now: capturedAt,
+      levels: opts.levels,
     }))
   }
   const success = !sharedError && accounts.every(a => !a.error && a.levels.every(l => l.complete || l.skipped_shared))
@@ -292,5 +297,8 @@ export async function listSnapshotClients(): Promise<SnapshotClient[]> {
     if (extra.error) throw new Error(`读客户列表失败：${extra.error.message}`)
     for (const c of (extra.data ?? []) as Array<{ id: string; name: string | null; client_status: string | null }>) byId.set(c.id, c)
   }
-  return [...byId.values()].filter(c => c.client_status !== 'archived').map(c => ({ id: c.id, name: c.name }))
+  const roster = [...byId.values()]
+    .filter(c => c.client_status !== 'archived')
+    .map(c => ({ id: c.id, name: c.name }))
+  return filterRowsWithId(roster)
 }

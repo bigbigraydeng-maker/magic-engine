@@ -198,7 +198,7 @@ describe('listContactNamesForClient', () => {
 // --- listPaidStageContactsWithoutBooking --------------------------------------
 
 describe('listPaidStageContactsWithoutBooking', () => {
-  it('counts the three paid stages (the 16-vs-29 trap)', async () => {
+  it('counts the four paid stages (the 16-vs-29 trap, plus back-from-trip)', async () => {
     const contacts: Row[] = []
     let n = 1
     for (let i = 0; i < 16; i += 1) {
@@ -213,6 +213,11 @@ describe('listPaidStageContactsWithoutBooking', () => {
       contacts.push(contactRow({ id: cid(n), client_id: CLIENT_A, display_name: `C${n}`, stage: 'traveling_soon' }))
       n += 1
     }
+    // Back from the trip: paid, so a missing order counts too (2026-11-29, 17 such guests were hidden).
+    for (let i = 0; i < 4; i += 1) {
+      contacts.push(contactRow({ id: cid(n), client_id: CLIENT_A, display_name: `T${n}`, stage: 'trip_completed' }))
+      n += 1
+    }
     for (let i = 0; i < 3; i += 1) {
       contacts.push(contactRow({ id: cid(n), client_id: CLIENT_A, display_name: `D${n}`, stage: 'contacted' }))
       n += 1
@@ -222,8 +227,8 @@ describe('listPaidStageContactsWithoutBooking', () => {
     seed('crm_bookings', [])
 
     const result = await paidWithoutBooking()
-    expect(result.total).toBe(29)
-    expect(result.rows).toHaveLength(29)
+    expect(result.total).toBe(33)
+    expect(result.rows).toHaveLength(33)
     const stages = new Set(result.rows.map((r) => r.stage))
     expect(stages).toEqual(new Set(PAID_STAGES))
   })

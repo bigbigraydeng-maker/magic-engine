@@ -29,7 +29,7 @@ function ports(store: InMemoryLiteStore): LiteServicePorts {
   return {
     store,
     adminEmails: { has: (e: string) => e === 'admin@example.com' },
-    checkFile: async () => 'OK',
+    checkFile: async () => 'OK', blockedItems: async () => new Map(),
     sendEvent: async () => undefined,
   }
 }

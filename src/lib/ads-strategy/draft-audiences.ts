@@ -174,9 +174,18 @@ function toFact(a: GraphCustomAudience): AudienceFact {
   }
 }
 
+/**
+ * operation_status 200 = 正常。441 = Meta 正在按规则找人，官方说明写明「现在就可以投放」
+ * （Custom Audience reference, operation_status 441）；只有投放状态同时读到 200 才认。
+ */
+function operationUsable(f: AudienceFact): boolean {
+  if (f.operationStatusCode === null || f.operationStatusCode === 200) return true
+  return f.operationStatusCode === 441 && f.deliveryStatusCode === 200
+}
+
 /** 包含受众：状态、投放状态、人数三道；人数读不到不拦（Meta 兜底），只记下来。 */
 function includedAudienceError(f: AudienceFact): string | null {
-  if (f.operationStatusCode !== null && f.operationStatusCode !== 200) {
+  if (!operationUsable(f)) {
     return `受众 ${f.id} 还没准备好（状态 ${f.operationStatusCode}），现在投不出去，所以没建`
   }
   if (f.deliveryStatusCode !== null && f.deliveryStatusCode !== 200) {
@@ -190,7 +199,7 @@ function includedAudienceError(f: AudienceFact): string | null {
 
 /** 排除受众：状态不可用、或状态和人数全读不到，都拒建 —— 排除名单失效等于老客人还会看到广告。 */
 function excludedAudienceError(f: AudienceFact): string | null {
-  if (f.operationStatusCode !== null && f.operationStatusCode !== 200) {
+  if (!operationUsable(f)) {
     return `排除名单 ${f.id} 还没准备好（状态 ${f.operationStatusCode}）。排除名单不可用 = 已付款的老客人仍会看到广告，所以没建`
   }
   if (f.deliveryStatusCode !== null && f.deliveryStatusCode !== 200) {

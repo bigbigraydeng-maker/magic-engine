@@ -15,6 +15,7 @@
  */
 
 import type { ReceiptKind } from '@/lib/messaging/provider-events/receipt-types'
+import { isLiveScope } from './trigger-scope'
 
 export type { ReceiptKind }
 
@@ -44,7 +45,14 @@ const RANK: Readonly<Record<string, number>> = {
 /** Statuses that mean the letter left the provider for the guest's mail server: they fix `sent_at` when it is empty. */
 const LEFT_PROVIDER: ReadonlySet<ReceiptKind> = new Set(['sent', 'delivery_delayed', 'delivered', 'bounced', 'complained'])
 
+/** The letter left the provider for the guest's mail server (`suppressed` / `failed`: it did not). One definition for all. */
+export function leftProvider(status: string): boolean {
+  return (LEFT_PROVIDER as ReadonlySet<string>).has(status)
+}
+
 export const NOT_SENT_CONFIRMED = 'not_sent_confirmed'
+/** A person checked a letter whose outcome was unknown and said it went (`resolve-unknown.ts`); it has no message id. */
+export const SENT_CONFIRMED = 'sent_confirmed'
 export const PROVIDER_FAILED_REASON = 'provider_failed'
 
 export function rankOf(status: string): number | null {
@@ -105,7 +113,7 @@ function isPersonNotSent(row: ReceiptRow): boolean {
 function moveAllowed(row: ReceiptRow, target: ReceiptKind): ReceiptDecision | null {
   const from = rankOf(row.status)
   const to = RANK[target]
-  if (row.dedupeScope !== 'lifetime' || from === null) return { kind: 'unchanged', reason: 'not_a_send' }
+  if (!isLiveScope(row.dedupeScope) || from === null) return { kind: 'unchanged', reason: 'not_a_send' }
   if (target === 'failed') {
     if (isPersonNotSent(row)) return { kind: 'unchanged', reason: 'person_marked_not_sent' }
     if (from >= RANK.delivered) return { kind: 'unchanged', reason: 'failed_after_delivery' }

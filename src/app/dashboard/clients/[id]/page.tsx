@@ -765,6 +765,14 @@ export default function ClientDetailPage() {
                   badge="in_house"
                 />
               )}
+              {industryFeatureFlags(client?.industry).tailor_made && (
+                <ToolCard
+                  href={`/dashboard/clients/${clientId}/confirmation`}
+                  title="确认单生成器"
+                  desc="地接确认单：填团号、航班、每天行程、酒店 → 一键出品牌 PDF / Word"
+                  badge="in_house"
+                />
+              )}
               {industryFeatureFlags(client?.industry).tour_catalog && (
                 <ToolCard
                   href={`/dashboard/clients/${clientId}/tour-catalog`}
@@ -797,6 +805,13 @@ export default function ClientDetailPage() {
                   badge="in_house"
                 />
               )}
+              {/* 资料库不分行业：每个客户都有。谁能看哪个文件由接口判断，入口卡片不做权限。 */}
+              <ToolCard
+                href={`/dashboard/clients/${clientId}/documents`}
+                title="资料库"
+                desc="手册、单页资料、价格表等文件，点一下就能下载。文件不公开，每次下载都会先核对账号。"
+                badge="in_house"
+              />
             </div>
           </section>
 

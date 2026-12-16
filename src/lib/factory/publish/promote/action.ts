@@ -12,8 +12,10 @@ import { mutatePayload, readAuth, withAuth } from './payload-lock'
 import { resumeContext, runResumeConfirm, type ResumeContext } from './resume'
 import {
   CLAIM_LEASE_MS, PREVIEW_TTL_MS,
-  type PreviewData, type PreviewSlot, type PromoteDeps, type PromoteInput, type PromoteResult, type PromotedData, type TrafficRow,
+  type PreviewData, type PreviewSlot, type PromoteClick, type PromoteDeps, type PromoteInput, type PromoteResult, type PromotedData,
+  type PromoteYouTube, type ScheduledRun, type TrafficRow,
 } from './types'
+import { readGrant } from './scheduled-grant'
 
 type Fail = Extract<PromoteResult, { ok: false }>
 const fail = (status: number, error: string): Fail => ({ ok: false, status, error })
@@ -116,16 +118,75 @@ export async function claim(deps: PromoteDeps, input: PromoteInput, t: ClaimTarg
 async function confirmStage(deps: PromoteDeps, input: PromoteInput, ctx: PromoteContext): Promise<PromoteResult> {
   const requestId = deps.uuid()
   const claimed = await claim(deps, input, claimTargetOf(ctx), { requestId, attemptId: requestId })
-  if ('ok' in claimed) return claimed
-  return executeClaimed(deps, ctx, claimed.payload, requestId)
+  if ('ok' in claimed) return claimed // preview, a failed claim or a used token never reach YouTube
+  const result = await runClaimed(deps, ctx, claimed.payload, requestId)
+  // This person's click on this film turned it public on Facebook just now: YouTube follows once.
+  await tellYouTube(deps, (yt) => yt.personConfirmed(clickOf(ctx, claimed.payload, requestId)), result)
+  return result
+}
+
+/**
+ * The scheduled executor's entry (scheduled-action.ts claims under a week-card grant, nobody clicking).
+ * Facebook runs exactly as on the person-confirmed path. YouTube follows only when this film's grant carries the
+ * week card's nod (PM 2026-12-07 「跟」) and Facebook really turned it public just now; otherwise only a YouTube
+ * receipt says it did not follow.
+ */
+export async function executeClaimed(deps: PromoteDeps, ctx: PromoteContext, claimedPayload: Record<string, unknown>, requestId: string): Promise<PromoteResult> {
+  const result = await runClaimed(deps, ctx, claimedPayload, requestId)
+  await tellYouTube(deps, (yt) => yt.scheduledRan(runOf(ctx, claimedPayload, requestId)), result)
+  return result
+}
+
+function clickOf(ctx: PromoteContext, claimedPayload: Record<string, unknown>, requestId: string): PromoteClick {
+  const auth = readAuth(claimedPayload)
+  return { clientId: ctx.order.client_id, workOrderId: ctx.order.id, requestId, by: auth.authorized_by ?? '', at: auth.claimed_at ?? '' }
+}
+
+/** The week card's nod, only from the grant this very run claimed (same attempt id). */
+function runOf(ctx: PromoteContext, claimedPayload: Record<string, unknown>, requestId: string): ScheduledRun {
+  const grant = readGrant(claimedPayload)
+  const nod = grant?.youtube_follows && grant.attempt_id === requestId
+    ? { weekCardRunId: grant.youtube_follows.week_card_run_id, approvedBy: grant.authorized_by, approvedAt: grant.authorized_at }
+    : null
+  return { ...clickOf(ctx, claimedPayload, requestId), weekCard: nod }
+}
+
+/** How long Facebook's answer to the page may wait on the YouTube side before it is returned anyway. */
+export const YOUTUBE_NOTIFY_TIMEOUT_MS = 3_000
+
+/**
+ * YouTube side, after Facebook. Only when Facebook really turned this film public just now (not a sync of an
+ * already-public reel, not a failure, not a throw): fail closed. Bounded in time; anything it throws or a timeout
+ * is only logged — Facebook's result is returned unchanged either way.
+ */
+async function tellYouTube(deps: PromoteDeps, call: (yt: PromoteYouTube) => Promise<void>, result: PromoteResult): Promise<void> {
+  const youtube = deps.youtube
+  if (!youtube || !result.ok || result.kind !== 'promoted') return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timedOut = new Promise<'timeout'>((resolve) => { timer = setTimeout(() => resolve('timeout'), YOUTUBE_NOTIFY_TIMEOUT_MS) })
+  try {
+    const sent = call(youtube).then(() => 'done' as const)
+    if ((await Promise.race([sent, timedOut])) === 'timeout') {
+      sent.catch(() => undefined) // a late rejection must not surface as unhandled
+      alertSafely(deps, `YouTube 侧 ${YOUTUBE_NOTIFY_TIMEOUT_MS / 1000} 秒没回音,Facebook 已照常返回;YouTube 结果看回执`)
+    }
+  } catch (e) {
+    alertSafely(deps, `YouTube 侧没通知上(不影响 Facebook): ${sanitizeFailReason(e instanceof Error ? e.message : String(e))}`)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function alertSafely(deps: PromoteDeps, message: string): void {
+  try { deps.alert(message) } catch { /* logging must not break Facebook */ }
 }
 
 /**
  * Everything after a successful claim: call the platform (or sync an already-public reel), write the traffic
  * row then the order, the completion books, the first comment and the close-out. Shared by the person-confirmed
- * path above and the scheduled executor (scheduled-action.ts), which claims under a week-card grant instead.
+ * path above and the scheduled executor (through executeClaimed).
  */
-export async function executeClaimed(deps: PromoteDeps, ctx: PromoteContext, claimedPayload: Record<string, unknown>, requestId: string): Promise<PromoteResult> {
+async function runClaimed(deps: PromoteDeps, ctx: PromoteContext, claimedPayload: Record<string, unknown>, requestId: string): Promise<PromoteResult> {
   const facts = await decidePublished(deps, ctx, claimedPayload, requestId)
   if ('ok' in facts) return facts
   const trafficFail = await writeTraffic(deps, ctx, facts, requestId)

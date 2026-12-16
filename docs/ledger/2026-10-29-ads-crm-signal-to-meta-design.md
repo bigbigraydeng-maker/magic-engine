@@ -1,11 +1,13 @@
 ---
 id: 2026-10-29-ads-crm-signal-to-meta-design
 title: 把客户系统里的客人进展告诉 Meta——按行业挑对信号：旅游用真付钱的客人当相似受众种子、种草窗口对齐决策周期（先出设计稿）
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-29
 source: doc:docs/specs/2026-10-29-ads-crm-signal-to-meta-design-v0.3.md
 verify_how: 方案 A 演练——按阶段挑出的买家与排除名单人数与客户系统按阶段计数一致，AI 填的阶段不进名单，且一个都没上传；之后每一步首次对外发送都要有 PM 本人授权记录
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 PM 2026-10-29 回「开」，随后指出旅游没有报价环节：填表即潜在客人，后续持续种草。
 实测：CTS 付钱客人从填表到付定金中位数 41 天，表单来的 10 个买家只有 4 个在 28 天内付钱，所以 Meta"转化线索"优化暂不适合 CTS，继续按留资优化。

@@ -37,13 +37,19 @@ import { pushTourCatalogPublishRequestItems } from './tour-catalog-publish-reque
 import { pushAutoPublishItems } from './auto-publish-items'
 import { pushStoryLiteItems } from './story-lite-items'
 import { pushWeekPackItems } from './week-pack-items'
+import { pushWeekPlanApprovalItems } from './week-plan-items'
 import { pushEmailReplyItems } from './email-reply-items'
 import { pushLeadFollowupItems } from './lead-followup-items'
+import { pushCatalogueFollowupItems } from './catalogue-followup-items'
+import { pushCatalogueAskItems } from './catalogue-ask-items'
+import { pushAiPickupWaitingItems } from './ai-pickup-waiting-items'
+import { pushTriggeredSendItems } from './triggered-send-items'
 import { pushBindingRequestItems } from './binding-request-items'
 import { pushPageBindingItems } from './page-binding-items'
 import { pushFacebookSyncFailingItems } from './facebook-sync-items'
 import { pushBrokenPageHoldItems } from './broken-page-hold-items'
 import { pushLeadSheetItems } from './lead-sheet-items'
+import { pushAdSignalWindowItems } from './ad-signal-window-items'
 import { foldRootCauseDuplicates } from './dedupe-root-cause'
 import { pushCalendarClosureItems } from './calendar-closure-items'
 import { pushToolLeadItems } from './tool-lead-items'
@@ -51,6 +57,10 @@ import { pushDistributorApplicationItems } from './distributor-application-items
 import { pushToolsWideBudgetItems } from './tools-wide-budget-items'
 import { pushAdsAutonomySyncItems } from './ads-autonomy-items'
 import { pushAdsRuleFindingItems } from './ads-rule-finding-items'
+import { pushTuneContentTickets } from '@/lib/ads-tune/ticket'
+import { pushAdsHealthPatrolItems } from './ads-health-patrol-items'
+import { pushAdsTrendCheckItems } from './ads-trend-check-items'
+import { pushAdsPredictiveEarlyWarningItems } from './ads-predictive-early-warning-items'
 import { pushAdsCircuitItems } from './ads-circuit-items'
 import { pushAdsCircuitBreakerItems } from './ads-circuit-breaker-items'
 import { pushAdsServicePauseItems } from './ads-service-pause-items'
@@ -317,6 +327,11 @@ function infraPushers(supabase: SupabaseClient, clients: Map<string, ClientRow>,
     (b) => pushLeadSheetItems(supabase, b, now).catch((e) =>
       console.warn('[manual-items] 线索表格同步待办检查失败（不阻塞其他待办）:', e),
     ),
+    // 往 Meta 回报线索进展的每日任务停了 —— Meta 只收 7 天内的事件，过了截止日永远补不回
+    // （2026-11-15 Inngest 额度用完停了 8 天，两天的表单线索就这样丢了）
+    (b) => pushAdSignalWindowItems(supabase, b, now).catch((e) =>
+      console.warn('[manual-items] 回传时限检查失败（不阻塞其他待办）:', e),
+    ),
     // 日历上带日期的验证事项每天核对一遍 —— 读不到日历 / 巡检没跑成 / 没法自动核对都要摆到人眼前
     (b) => pushCalendarClosureItems(supabase, b, now).catch((e) =>
       console.warn('[manual-items] 日历到期事项巡检待办检查失败（不阻塞其他待办）:', e),
@@ -383,6 +398,9 @@ function clientPushers(supabase: SupabaseClient, clients: Map<string, ClientRow>
     }, ids).catch((e) =>
       console.warn('[manual-items] 每周整包待办检查失败（不阻塞其他待办）:', e),
     ),
+    (b) => pushWeekPlanApprovalItems(supabase, b, ids, nameOf, now).catch((e) =>
+      console.warn('[manual-items] 本周方案待批待办检查失败（不阻塞其他待办）:', e),
+    ),
     // 本周已批准方案的进度复查 —— 只通知建议，不要求按这条去改方案
     (b) => pushPrescriptionItems(supabase, b, now, nameOf).catch((e) =>
       console.warn('[manual-items] 方案复查通知读取失败（不阻塞其他待办）:', e),
@@ -444,6 +462,18 @@ function clientPushers(supabase: SupabaseClient, clients: Map<string, ClientRow>
     // 每日广告巡检的广告级规则（D2 / D10）—— 只读，要不要改由人定；同一件事按 remind-cadence 节奏提醒
     (b) => pushAdsRuleFindingItems(supabase, b, now, nameOf).catch((e) =>
       console.warn('[manual-items] 广告级规则待办生成失败（不阻塞其他待办）:', e),
+    ),
+    (b) => pushTuneContentTickets(supabase, b, now, nameOf).catch((e) =>
+      console.warn('[manual-items] 调方缺素材待办读不出来（不阻塞其他待办）:', e),
+    ),
+    (b) => pushAdsHealthPatrolItems(supabase, b, now, nameOf).catch((e) =>
+      console.warn('[manual-items] 广告体检警报待办生成失败（不阻塞其他待办）:', e),
+    ),
+    (b) => pushAdsTrendCheckItems(supabase, b, now, nameOf).catch((e) =>
+      console.warn('[manual-items] 广告趋势检查待办生成失败（不阻塞其他待办）:', e),
+    ),
+    (b) => pushAdsPredictiveEarlyWarningItems(supabase, b, now, nameOf).catch((e) =>
+      console.warn('[manual-items] 广告预警待办生成失败（不阻塞其他待办）:', e),
     ),
     // 广告熔断中的账户 —— 判据是"现在还处在熔断中吗"，不是时间窗口（v2.5 §6.2 派生态）
     (b) => pushAdsCircuitItems(supabase, b, nameOf).catch((e) =>
@@ -541,6 +571,22 @@ function clientPushers(supabase: SupabaseClient, clients: Map<string, ClientRow>
     // 客人填了表超过 24 小时没人回 —— 汇总信的开关一直关着，没有任何人被指派（CTS 积压 170 条）。
     (b) => pushLeadFollowupItems(supabase, b, ids, now, nameOf).catch((e) =>
       console.warn('[manual-items] 线索没人回待办生成失败（不阻塞其他待办）:', e),
+    ),
+    // 发出目录之后挂着「AI 跟进中」却没人跟的客人 —— AI 的后续动作还没做成程序（跟进流程整套重排的第 0 刀）
+    (b) => pushCatalogueFollowupItems(supabase, b, ids, now, nameOf).catch((e) =>
+      console.warn('[manual-items] 发目录之后没人跟待办生成失败（不阻塞其他待办）:', e),
+    ),
+    // 员工留言写了要发目录、目录还没发出去 —— 留言本身不发信，要有人去「交给 AI 跟进」页点一次
+    (b) => pushCatalogueAskItems(supabase, b, ids, now, nameOf).catch((e) =>
+      console.warn('[manual-items] 留言要目录待办生成失败（不阻塞其他待办）:', e),
+    ),
+    // 有客人符合「交给 AI」的规则在等放行、最近几天没人点 —— 放行要有人点，没人点时得有东西喊
+    (b) => pushAiPickupWaitingItems(supabase, b, ids, now, nameOf).catch((e) =>
+      console.warn('[manual-items] 等放行待办生成失败（不阻塞其他待办）:', e),
+    ),
+    // ME 自己发出的信：结果不明 / 退信 / 投诉 / 回执没回来 / 钥匙出错 / 系统自动停了授权。读失败自己出一条待办。
+    (b) => pushTriggeredSendItems(supabase, b, ids, now, nameOf).catch((e) =>
+      console.warn('[manual-items] 自动发信待办生成失败（不阻塞其他待办）:', e),
     ),
     // 客户交了广告账户号等核实 —— 客户以为交上去了，不下发就没人知道（AD-SEC-3）
     (b) => pushBindingRequestItems(supabase, b, ids, now, nameOf).catch((e) =>

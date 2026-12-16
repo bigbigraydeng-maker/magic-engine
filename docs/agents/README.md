@@ -9,6 +9,7 @@
 **Agent 名单以上面 spec 的 §4 为准**（§4.1 支柱与运营 · §4.2 审查团 · §4.3 常驻 · §4.4 代码对照）。本索引只补代号、互链和手册对应，**不改** §4.1–§4.3 的内容。
 
 - [`00-architecture.md`](./00-architecture.md) §二 的 9 Agent 表已自标过时；[`CODEX.md`](./CODEX.md) 的速查表已改为指向本索引。
+- 2026-12-10 起的派活入口是 [`raybot.md`](./raybot.md)，交接单格式是 [`handoff-template.md`](./handoff-template.md)。规矩正文在 CLAUDE.md。
 - `docs/ARCHITECTURE.md` 如需列 agent，请只链到本索引，不再另列一份名单（PR #3104 如有同类名单，合并时请改成链接）。
 
 ## 代号规则

@@ -5,39 +5,38 @@
  */
 import { NextResponse } from 'next/server'
 
-import { EXECUTION_REVIEW_DEFAULT_LIMIT } from '@/lib/ads-execution-review/panel'
-import { loadAdsExecutionReviewPanel } from '@/lib/ads-execution-review/load'
-import { requirePaidClientAccess } from '@/lib/auth/client-access'
+import { loadAdsExecutionReviewPanel } from '@/lib/ads/ads-execution-review-load'
+import { EXECUTION_REVIEW_DEFAULT_LIMIT } from '@/lib/ads/ads-execution-review-panel'
+import { requireOperatorAccess } from '@/lib/auth/client-access'
 import { isUuid } from '@/lib/validation-utils'
 import { supabaseAdmin } from '@/lib/supabase'
 
 export const dynamic = 'force-dynamic'
 
-function refused(status: number, error: string) {
-  return NextResponse.json({ success: false, error }, { status })
-}
-
 export async function GET(req: Request, { params }: { params: { id: string } }): Promise<NextResponse> {
-  if (!isUuid(params.id)) return refused(400, '这个地址不对。')
-  const access = await requirePaidClientAccess(params.id)
+  if (!isUuid(params.id)) {
+    return NextResponse.json({ success: false, error: '这个地址不对。' }, { status: 400 })
+  }
+
+  const access = await requireOperatorAccess(params.id)
   if (!access.ok) {
-    return refused(access.status, access.status === 401 ? '请先登录。' : '你不能看这位客户的改后结论。')
+    const message = access.status === 401 ? '请先登录。' : '你不能看这位客户。'
+    return NextResponse.json({ success: false, error: message }, { status: access.status })
   }
 
   const url = new URL(req.url)
   const limitRaw = url.searchParams.get('limit')
   const limitParsed = limitRaw !== null ? Number(limitRaw) : EXECUTION_REVIEW_DEFAULT_LIMIT
-  const limit = Number.isFinite(limitParsed) && limitParsed > 0 ? Math.min(limitParsed, 30) : EXECUTION_REVIEW_DEFAULT_LIMIT
+  const limit = Number.isFinite(limitParsed) && limitParsed > 0 ? limitParsed : EXECUTION_REVIEW_DEFAULT_LIMIT
 
   try {
     const panel = await loadAdsExecutionReviewPanel(supabaseAdmin, {
       clientId: params.id,
       limit,
-      now: new Date(),
     })
     return NextResponse.json({ success: true, panel })
   } catch (error: unknown) {
     console.error('[ads-execution-review] failed', error instanceof Error ? error.message : 'unknown')
-    return NextResponse.json({ success: false, error: '读取失败，请刷新后再看。' }, { status: 500 })
+    return NextResponse.json({ success: false, error: '改完后的成绩读取失败，请刷新。' }, { status: 500 })
   }
 }

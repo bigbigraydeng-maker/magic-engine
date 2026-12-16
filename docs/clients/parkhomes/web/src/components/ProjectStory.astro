@@ -77,6 +77,51 @@ const specLine = (l) =>
     </div>
   </section>
 
+  {s.update && (
+  <section class="tint">
+    <div class="wrap">
+      <p class="eyebrow sec-eyebrow">{s.update.eyebrow}</p>
+      <h2 class="sec-h">{s.update.heading}</h2>
+      <p class="lead">{s.update.copy}</p>
+      <div class="plog-grid" style="margin-top:34px">
+        {s.update.images.map((im) => (
+          <figure>
+            <img src={im.src} alt={im.alt} width={im.width} height={im.height} loading="lazy" data-cap={im.caption} />
+            <figcaption>{im.caption}</figcaption>
+          </figure>
+        ))}
+      </div>
+      {s.update.video && (
+        <div class="story-video" style="margin-top:34px">
+          <video controls preload="metadata" playsinline poster={s.update.video.poster} aria-label={s.update.video.title} style="width:100%;height:auto;aspect-ratio:16/9;border-radius:4px;background:#000;display:block">
+            <source src={s.update.video.src} type="video/mp4" />
+          </video>
+          <p style="font-size:13px;color:var(--mute);margin-top:12px">{s.update.video.caption}</p>
+        </div>
+      )}
+    </div>
+  </section>
+  )}
+
+  {s.nearby && (
+  <section>
+    <div class="wrap">
+      <p class="eyebrow sec-eyebrow" set:html={s.nearby.eyebrow} />
+      <h2 class="sec-h">{s.nearby.heading}</h2>
+      <p class="lead">{s.nearby.copy}</p>
+      {s.nearby.copy2 && <p class="lead">{s.nearby.copy2}</p>}
+      <div class="plog-grid plog-grid-2" style="margin-top:34px">
+        {s.nearby.images.map((im) => (
+          <figure>
+            <img src={im.src} alt={im.alt} width={im.width} height={im.height} loading="lazy" data-cap={im.caption} />
+            <figcaption>{im.caption}</figcaption>
+          </figure>
+        ))}
+      </div>
+    </div>
+  </section>
+  )}
+
   <section class="tint">
     <div class="wrap">
       <p class="eyebrow sec-eyebrow">Development progress</p>

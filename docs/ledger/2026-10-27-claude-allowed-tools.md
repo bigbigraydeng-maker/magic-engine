@@ -1,12 +1,14 @@
 ---
 id: 2026-10-27-claude-allowed-tools
 title: Claude 在工单里可以建分支、开草稿合并请求、跑测试
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-27
 source: doc:.github/workflows/claude.yml
 verify_by: 2026-11-03
 verify_how: 这张改动合进主干后，在一条测试工单里叫 Claude，确认它能切换分支、跑测试、并且只开草稿合并请求；确认它仍不能合并、强推，也不能把审查意见勾掉。
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 Ray 定：只多放行建分支、开草稿合并请求、跑测试这三件事。
 开合并请求只走主干上的草稿包装：先核对参数是否带齐，再把草稿标记放在最前面，并拒绝关掉草稿的参数；运行中改仓库副本不会生效。

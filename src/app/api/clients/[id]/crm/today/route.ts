@@ -19,7 +19,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requirePaidClientAccess } from '@/lib/auth/client-access'
 import { supabaseAdmin } from '@/lib/supabase'
-import {
+import { storedCallbackAt } from '@/lib/crm/contact-model'
+import { isUnansweredCall,
   segmentCounts,
   segmentContact,
   SEGMENT_ACTION_META,
@@ -48,7 +49,9 @@ import {
   readDomainRules,
   type ContactKind,
 } from '@/lib/crm/contact-kind'
-import { fetchAll } from '@/lib/supabase-paginate'
+import { fetchAll, fetchAllParallel } from '@/lib/supabase-paginate'
+import { finishShadowCompare, readListVersion, shadowEnabled } from '@/lib/crm/list-read-shadow'
+import { loadSiteReading } from '@/lib/crm/email-templates/link-tracking/site-reading-prod'
 
 interface RouteParams {
   params: { id: string }
@@ -138,6 +141,9 @@ export async function GET(_req: NextRequest, { params }: RouteParams): Promise<N
   let emailIdentities: IdentityRow[]
   let touches: TouchRow[]
   let stageRows: StageRow[]
+  // Shadow comparison (design slice 2): read the list version before any data read starts.
+  const shadow = shadowEnabled()
+  const versionBefore = shadow ? await readListVersion(supabaseAdmin, clientId) : null
   try {
     ;[contacts, emailIdentities, touches, stageRows] = await Promise.all([
       fetchAll<ContactRow>((from, to) =>
@@ -162,13 +168,18 @@ export async function GET(_req: NextRequest, { params }: RouteParams): Promise<N
           .order('contact_id', { ascending: true })
           .range(from, to),
       ),
-      fetchAll<TouchRow>((from, to) =>
-        supabaseAdmin
-          .from('contact_touchpoints')
-          .select('contact_id, channel, direction, occurred_at, summary, raw, metadata, source')
-          .eq('client_id', clientId)
-          .order('occurred_at', { ascending: false })
-          .range(from, to),
+      // Ten pages for CTS: read them at once instead of one after another.
+      // `id` is the tie-break that keeps page boundaries stable and proves completeness.
+      fetchAllParallel<TouchRow & { id: string }>(
+        (from, to, withCount) =>
+          supabaseAdmin
+            .from('contact_touchpoints')
+            .select('id, contact_id, channel, direction, occurred_at, summary, raw, metadata, source', withCount ? { count: 'exact' } : undefined)
+            .eq('client_id', clientId)
+            .order('occurred_at', { ascending: false })
+            .order('id', { ascending: false })
+            .range(from, to),
+        (row) => row.id,
       ),
       fetchAll<StageRow>((from, to) =>
         supabaseAdmin
@@ -224,6 +235,17 @@ export async function GET(_req: NextRequest, { params }: RouteParams): Promise<N
     // 同上：读不到就按没配处理
   }
 
+  if (shadow) {
+    finishShadowCompare(supabaseAdmin, 'today', clientId, versionBefore, {
+      contacts,
+      identities: emailIdentities,
+      touchpoints: touches,
+      stages: stageRows,
+      quotedNames: [...quotedNames].sort(),
+      client: [clientRow],
+    })
+  }
+
   const byContact = new Map<string, TouchRow[]>()
   for (const t of touches) {
     const list = byContact.get(t.contact_id) ?? []
@@ -257,6 +279,8 @@ export async function GET(_req: NextRequest, { params }: RouteParams): Promise<N
    * 判据全在 lib/crm/contact-kind，按域名算，不存列（域名清单一改就该跟着变）。
    */
   const rules = readDomainRules(clientRow?.leads_config)
+  // 近 7 天谁在官网看手册 / 团页面 —— 读不到就是空的，名单照常出。
+  const siteReading = await loadSiteReading(supabaseAdmin, clientId, new Date())
   const emailsByContact = new Map<string, string[]>()
   for (const c of contacts) if (c.primary_email) emailsByContact.set(c.id, [c.primary_email])
   for (const i of emailIdentities) {
@@ -303,7 +327,9 @@ export async function GET(_req: NextRequest, { params }: RouteParams): Promise<N
         // 判「电话线通不通」要靠它分清真打通了和手打出来的 spoke（见 isPhoneVerdict）
         source: t.source,
         travelWindow: (t.metadata?.travel_window as string) ?? null,
-        callbackAt: (t.metadata?.callback_at as string) ?? null,
+        callbackAt: storedCallbackAt(t),
+        // 语音信箱 / 没人接：不算联系上，也不算把回电约定做完（跟 contact-model 同一份判据）。
+        unansweredCall: t.channel === 'phone' && t.direction === 'outbound' && isUnansweredCall(t.metadata),
         // 邮件被打开 / 链接被点 = 行为信号，不是真人消息。分段逻辑必须区分，
         // 否则「打开了邮件」会冒充「客户回话了」挤进最高优先桶。
         engagement: engagementFromMetadata(t.metadata),
@@ -327,6 +353,7 @@ export async function GET(_req: NextRequest, { params }: RouteParams): Promise<N
       hasPhone: !!c.primary_phone,
       hasEmail: !!c.primary_email,
       hasMessenger: tps.some((t) => t.channel === 'messenger'),
+      siteReading: siteReading.get(c.id) ?? null,
     }
   })
 
@@ -424,6 +451,7 @@ export async function GET(_req: NextRequest, { params }: RouteParams): Promise<N
     touchesOf: (id) => (byContact.get(id) ?? []).map(toReengageTouchRow),
     dayStartMs: localDayStartMs(now, timeZone),
     now,
+    lastClickAt: (id) => siteReading.get(id)?.lastClickAt,
   })
 
   /**

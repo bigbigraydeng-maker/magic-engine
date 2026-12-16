@@ -49,10 +49,26 @@ export interface PublishCandidate extends CampaignDailyPublishPlannedPost {
   message: string
   /** The first comment text (CTA + tracked link) posted after the Post. */
   firstCommentText: string
+  /** The Post's own NZ send time ("HH:MM", already validated); absent = 08:00. */
+  publishTime?: string
+  /** The photo an AI poster was made from (posters only): judged by the blocked-asset list with the image itself. */
+  imageParentAssetId?: string | null
   /** What the price gates judge: the Post body *and* the first comment. */
   judgedText: string
   imageUrl: string
   imageSource: string | null
+  /** AI posters only (see daily-plan-poster-backing): the image is a poster… */
+  imageIsPoster?: boolean
+  /** …whether it can back a real price (parent's current source + team sign-off)… */
+  imageBacksRealPrice?: boolean
+  /** …and whether the poster itself shows a price. */
+  imagePriceClaim?: boolean
+  /** Poster signed off by the team. */
+  imageSigned?: boolean
+  /** Text printed on the poster, its departure date, and whether it has a departure line. */
+  posterTextLines?: string[]
+  posterNextDepartOn?: string | null
+  posterHasDepartureLine?: boolean
 }
 
 export interface LiveOutcome {
@@ -89,16 +105,22 @@ export async function publishPending(
   const eventIds: string[] = []
 
   for (const candidate of candidates) {
-    // Each Post carries the calendar date the client planned it for. Ask
-    // Facebook to hold it until 08:00 NZ on that date, rather than firing
+    // Each Post carries the calendar date the client planned it for (and may
+    // carry its own NZ send time; default 08:00). Ask Facebook to hold it until
+    // that time on that date, rather than firing
     // immediately — otherwise a "7-day plan" becomes "7 posts in one minute",
     // which is exactly the 2026-09-03 incident this contract now guards.
     // For today / past dates, resolvePublishSchedule returns publishNow: true.
     // The command's date_offset_days shifts every post by the same number of
     // days first, so a "recall + reschedule" batch after morning has passed
     // can push the whole rhythm forward by 1 day and keep every post landing
-    // at 08:00 NZ instead of "today afternoon + morning tomorrow onward".
-    const schedule = resolvePublishSchedule(candidate.date, context.now ?? new Date(), context.command.date_offset_days)
+    // at its own time instead of "today afternoon + morning tomorrow onward".
+    const schedule = resolvePublishSchedule(
+      candidate.date,
+      context.now ?? new Date(),
+      context.command.date_offset_days,
+      candidate.publishTime,
+    )
     if (schedule.publishNow && context.allowImmediate === false) {
       failed.push({
         date: candidate.date,

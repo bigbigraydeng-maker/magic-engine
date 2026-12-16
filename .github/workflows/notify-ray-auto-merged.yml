@@ -1,0 +1,44 @@
+name: Tell Ray a pull request auto-merged
+
+# After GitHub merges a revertible pull request, mention Ray once.
+# A merge he did himself, or a pull request still labeled needs-ray-merge,
+# does not get this note. The mention uses OPS_REVIEW_PAT so it notifies him.
+# This workflow never merges, pushes, or labels.
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  notify:
+    if: |
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Check the comment identity is configured
+        env:
+          OPS_REVIEW_PAT: ${{ secrets.OPS_REVIEW_PAT }}
+        run: |
+          if [ -z "$OPS_REVIEW_PAT" ]; then
+            echo "::error::Repository secret OPS_REVIEW_PAT is not set."
+            echo "::error::Refusing to mention Ray as github-actions[bot]."
+            exit 1
+          fi
+
+      - name: Mention Ray once after an automatic merge
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REVIEW_REQUEST_TOKEN: ${{ secrets.OPS_REVIEW_PAT }}
+        run: node tools/ops-review-loop/src/notify-ray-auto-merged.mjs

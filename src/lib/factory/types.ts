@@ -17,6 +17,8 @@ export type OrderType = 'variant_from_winner' | 'fresh_angle' | 'clip_generation
  * (statusMeta.ts,两者都有编译期穷举断言会报错兜底)。这是 CLAUDE.md「改 enum 必全仓
  * grep 同步」的着力点——以前是裸 string,没地方 grep。
  * 分段:M1 生产 → M2 审核 → M3 发布/归因 → 终态。
+ * 'platform_draft' 先只进类型和读侧:草稿已上传、未公开。旧行仍是 published + video_state=DRAFT。
+ * 放宽 CHECK、以及发布 worker 改写成这个状态,都不在这次。
  */
 export type WorkOrderStatus =
   // ⚠️ 'rendered' 已停止产出(2026-07-23):交付直接落 'in_review'。原先靠 factory-review-sweeper
@@ -24,7 +26,7 @@ export type WorkOrderStatus =
   //    保留此值仅为读取历史行,**不要再往里写**——写进去的工单不会出现在任何审片队列。
   | 'queued' | 'claimed' | 'producing' | 'rendered'          // M1/M2 生产
   | 'in_review' | 'review_rejected' | 'approved'             // 审核
-  | 'publishing' | 'publish_failed' | 'published' | 'measuring' | 'closed' // M3 发布/归因
+  | 'publishing' | 'publish_failed' | 'platform_draft' | 'published' | 'measuring' | 'closed' // M3
   | 'failed' | 'dead_letter' | 'archived' | 'superseded'     // 终态
 
 /** 打回分类(migration content_work_orders.reject_category CHECK) */
@@ -246,9 +248,9 @@ export interface PublishedRef {
   first_comment_id?: string
   /**
    * 这条回执对应的是真·公开发布(PUBLISHED)还是草稿(DRAFT)。
-   * 由 adapter 按 draft 参数盖戳 —— publish-worker 只在 PUBLISHED 时才 emit 发布信号,
-   * 草稿绝不通知下游建广告(草稿不可 promote 成广告)。undefined = 来路不明(如 findExisting
-   * 补记),保守当作"不确定" —— 不 emit、不补发,等真查过 video_state 再说。
+   * 只认 Meta 回读到的 published 字段:true=PUBLISHED,false=DRAFT。
+   * publish-worker 只在 PUBLISHED 时才记成已公开并发读数。undefined = 没确认,
+   * 记失败并写明原因,不当已发布。
    */
   video_state?: 'DRAFT' | 'PUBLISHED'
   /**
@@ -270,6 +272,13 @@ export interface PublishedRef {
  * 发布适配器契约(子牙 B8):publish-worker 主体只认 adapter + 状态机 + 三落库,平台差异全塞进 adapter。
  * 加新平台 = 多写个 adapter,worker 一行不改。
  */
+/** Outcome of PublishAdapter.recoverStarted. `lookup_failed` = the read failed, which is never "it is not there". */
+export type StartedVideoCheck =
+  | { kind: 'confirmed'; ref: PublishedRef }
+  | { kind: 'mismatch'; reason: string }
+  | { kind: 'unconfirmed'; reason: string }
+  | { kind: 'lookup_failed'; reason: string }
+
 export interface PublishAdapter {
   readonly platform: 'facebook' | 'instagram'
   /**
@@ -286,8 +295,14 @@ export interface PublishAdapter {
     draft: boolean
     onStarted?: (videoId: string) => Promise<void>
   }): Promise<PublishedRef>
-  /** 幂等对账(魏征 B9 防双发):查平台侧该 wo(靠 idempotencyTag)是否已发。已发→回执,未发→null。 */
+  /** 幂等对账(魏征 B9 防双发):查平台侧该 wo(靠 idempotencyTag)是否已发。已发→回执,未发→null。查询出错→抛错。 */
   findExisting(args: { target: PublishTarget; idempotencyTag: string }): Promise<PublishedRef | null>
+  /**
+   * Recovery of an interrupted publish: read the video this order already started, by its own id (never a list),
+   * and confirm it belongs to the page and carries the order's tag. Never uploads. Without it, the worker hands
+   * interrupted orders to a person.
+   */
+  recoverStarted?(args: { target: PublishTarget; videoId: string; idempotencyTag: string }): Promise<StartedVideoCheck>
   /**
    * 可选:平台侧「处理中」的临时回执(如 Instagram 容器)需要事后对账时由 adapter 提供;
    * worker 暂不调用,Facebook 无此钩子。返回 null = 仍在处理或查不到,不得据此判定失败。

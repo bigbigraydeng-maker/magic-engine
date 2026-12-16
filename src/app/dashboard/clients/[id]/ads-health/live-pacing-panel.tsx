@@ -145,9 +145,16 @@ export default function LivePacingPanel({ clientId }: { clientId: string }) {
   useEffect(() => {
     void load()
     const id = window.setInterval(() => {
-      void load()
+      if (document.visibilityState === 'visible') void load()
     }, REFRESH_MS)
-    return () => window.clearInterval(id)
+    const onVis = () => {
+      if (document.visibilityState === 'visible') void load()
+    }
+    document.addEventListener('visibilitychange', onVis)
+    return () => {
+      window.clearInterval(id)
+      document.removeEventListener('visibilitychange', onVis)
+    }
   }, [load])
 
   const dataLabel = useMemo(() => fmtNzdt(view?.readAtIso ?? null), [view?.readAtIso])
@@ -189,7 +196,7 @@ export default function LivePacingPanel({ clientId }: { clientId: string }) {
       )}
       <p className="mt-3 text-xs text-gray-500">
         需要处理投放问题？
-        <Link href={`/dashboard/clients/${clientId}/ads-health?tab=approvals`} className="ml-1 text-sky-700 hover:underline">
+        <Link href={`/dashboard/clients/${clientId}/ad-health/auto-pause`} className="ml-1 text-sky-700 hover:underline">
           去已有动作卡 / 待批准
         </Link>
       </p>

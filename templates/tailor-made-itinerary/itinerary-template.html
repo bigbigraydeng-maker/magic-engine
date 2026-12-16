@@ -514,7 +514,7 @@ function coverSheet(d){
   const s = el(`<section class="sheet sheet--cover"></section>`);
   s.innerHTML = `
     <div class="cover__img" style="background-image:url('${hero}')">
-      <div class="cover__eyebrow">Tailor-made journey</div>
+      <div class="cover__eyebrow">${d.trip.productType === 'sic' ? 'Seat-in-coach (SIC) journey' : 'Tailor-made journey'}</div>
     </div>
     <div class="cover__panel">
       <img class="cover__logo" src="${CTS_ASSETS.logo}" alt="CTS Tours">
@@ -632,10 +632,14 @@ function blocks(d){
 
   /* --- price --- */
   const p = d.pricing;
-  const amount = (p.amount === null || p.amount === undefined || p.amount === '')
+  const noAmount = (p.amount === null || p.amount === undefined || p.amount === '');
+  // 金额、说明、计价方式全空 = 顾问有意不报价（价格另谈）：整块不画，
+  // 不再印一个「Your price — Quotation to follow」框（CTS 2026-12-08 客户反馈）。
+  const noPrice = noAmount && !String(p.amountNote || '').trim() && !String(p.basis || '').trim();
+  const amount = noAmount
     ? `<b>Your price</b><span class="tbc">${esc(p.amountNote || 'Quotation to follow')}</span>`
     : `<b>Your price</b>${esc(p.currency)} $${Number(p.amount).toLocaleString('en-NZ')}<small>per person</small>`;
-  push(`<div class="blk price"><div class="amt">${amount}</div><div class="basis">${esc(p.basis)}</div></div>`, true);
+  if (!noPrice) push(`<div class="blk price"><div class="amt">${amount}</div><div class="basis">${esc(p.basis)}</div></div>`, true);
 
   if (p.optional && p.optional.length){
     push(`<div class="blk">

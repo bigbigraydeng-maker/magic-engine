@@ -70,6 +70,9 @@ export const LANE_OF_KIND: Record<ManualItemKind, TodoLane> = {
   ads_account_closed_weekly: 'decide', // 账户已关闭：要不要从客户名下解绑，由 PM 定（每周一提醒）
   goal_rollover_missing: 'dev', // 月循环目标没自动续上：广告自治/日报失去目标口径，是系统没跑通，转开发
   ads_rule_finding: 'decide', // 改不改在投的广告
+  ads_tune_content_ticket: 'review', // 调方没有可加的新图，请内容侧出一条，不改广告
+  ads_health_patrol_alert: 'decide', // 广告体检亮了警报或给了处方
+  ads_trend_check_alert: 'decide', // 日趋势 Check 命中（素材疲劳 / 成本走强）
   ad_readback_blocker: 'decide', // 正在花钱的广告组撞上已知坑，要改设置
   outcome_rows_orphaned: 'decide', // 旧效果数据删还是留（删了撤不回）
   maliang_render_failed: 'decide', // 成片不过关：返工（花钱）还是放弃
@@ -85,6 +88,14 @@ export const LANE_OF_KIND: Record<ManualItemKind, TodoLane> = {
   tools_wide_budget_warning: 'decide',
   // 推广计划每日检查：草稿等你批准 / 批准后内容被改 / 到期阶段检查没过 / 对账偏差——都是批准、花钱、改计划，要 PM 拍板
   promo_plan_watch: 'decide',
+  catalogue_ask_check_failed: 'dev', // 「员工留言要目录、还没发」这一栏没算出来：我们这边的欠账
+  ai_pickup_waiting_check_failed: 'dev', // 「符合交给 AI 的规则、在等放行」这一栏没算出来：我们这边的欠账
+  catalogue_followup_check_failed: 'dev', // 「发目录之后没人跟」这一栏没算出来：我们这边的欠账
+  // ME 自己发出的信（triggered-send-items.ts）
+  triggered_send_complained: 'decide', // 客人投诉了 ME 自动发的信：要不要改信 / 先停发，由 PM 定
+  triggered_send_system_revoked: 'decide', // 系统自动停了自动发信：要不要重新授权，只有 PM 本人能批
+  triggered_send_receipts_missing: 'dev', // 发出 30 分钟没回执：回执链路断了，开发去查
+  triggered_send_check_failed: 'dev', // 这一栏没算出来：我们这边的欠账
   lead_followup_check_failed: 'dev', // 「填了表没人回」这一栏没算出来：我们这边的欠账
   promo_plan_watch_broken: 'dev', // 每日检查自己没跑成：我们这边的欠账，PM 那一栏会留一句「今天没查成」
   plan_draft_auto_failed: 'dev', // 同意前自动起草连续失败：系统没写成，不占批准决定
@@ -93,6 +104,7 @@ export const LANE_OF_KIND: Record<ManualItemKind, TodoLane> = {
 
   // ── 2 · 系统进不去、要人点一次的 ─────────────────────────────────────
   ai_provider_exhausted: 'one_click', // 充值
+  triggered_send_account_error: 'one_click', // 发信钥匙出错：钥匙只能 PM 本人粘进 Render
   // 某客户 AI 可见度探测整周全挂，多数是余额用光/钥匙失效，需要人去充值/换钥匙
   // （Codex 复审 2026-09-28 抓到：漏了这条会让 LANE_OF_KIND 穷举表类型检查过不了，
   // laneOf() 拿到 undefined，所有新告警从 PM 清单和邮件里彻底消失）
@@ -141,6 +153,11 @@ export const LANE_OF_KIND: Record<ManualItemKind, TodoLane> = {
   // ── 3 · 要转给客户那边的 ─────────────────────────────────────────────
   email_reply_due: 'client_side', // 客人来信没回
   lead_followup_due: 'client_side', // 客人填了表超过 24 小时没人回，转给客户的销售
+  catalogue_ask_waiting: 'client_side', // 员工留言要发目录、还没发：转给客户的销售去名单页点一次
+  ai_pickup_waiting: 'client_side', // 有客人在等放行、最近几天没人点：转给客户的销售去名单页点一次
+  catalogue_followup_clicked: 'client_side', // 看了目录的客人挂着 AI 跟进却没人跟：转给客户的销售打电话
+  catalogue_followup_quiet: 'client_side', // 发目录满 7 天没动静：转给客户的销售换个方式联系
+  triggered_send_hard_bounced: 'client_side', // ME 自动发的信被退回：转给客户的销售要一个能用的邮箱
   email_first_contact: 'client_side', // 陌生地址第一次来信：扫一眼主题，真询价就回
   lead_sheet_lead_skipped: 'client_side', // 线索没联系方式，去 Meta 后台查原始提交再补进客户的表
   // 线索写不进客户的表（不是授权问题）：先确认客户那张表还在、账号能编辑 —— 新线索没到销售手上
@@ -175,6 +192,7 @@ export const LANE_OF_KIND: Record<ManualItemKind, TodoLane> = {
   story_unknown_outcome: 'truth', // 系统判不了真假：Story 到底有没有发出去，只有看主页的人知道
   story_unarmed: 'review', // 已授权却没动静：发布器可能没跑
   week_pack_needs_approval: 'review', // 下一周整包还没批
+  week_plan_needs_approval: 'review', // 本周周计划包还没批
   week_pack_items_held: 'review', // 有条目被单独拦住
   social_weekly_loop_needs_human: 'review', // 下周的社媒视频排不出来，要人补片或改片
   reel_scheduled_needs_human: 'review', // 周卡批过的 Reel 到日没发出去，要人重批或撤回
@@ -184,6 +202,7 @@ export const LANE_OF_KIND: Record<ManualItemKind, TodoLane> = {
   auto_publish_record_conflict: 'truth', // 记录说撤回了、回执说又发了：帖子到底在不在主页，只有看主页的人知道
 
   // ── 5 · 系统判不了真假的 ─────────────────────────────────────────────
+  triggered_send_unknown_outcome: 'truth', // ME 自动发的信结果不明：系统判不了发没发出去，要人核对后标
   cross_client_leak: 'truth',
   dnc_maybe_wrong: 'truth',
   dm_maybe_stop: 'truth',
@@ -210,6 +229,8 @@ export const LANE_OF_KIND: Record<ManualItemKind, TodoLane> = {
   ads_config_unreadable: 'dev', // 广告回拉读不出广告设置，字段没对齐或临时故障，都是我们的活
   ads_agent_sync_stale: 'dev', // 广告 Agent 后台同步太久没成功：开发排查，不占客户操作
   ads_agent_daily_pull_gap: 'dev', // 每日回拉里日结果/体检局部失败：开发排查
+  ad_signal_window_at_risk: 'decide', // 回报 Meta 的任务停了、有丢数据截止日：多半是额度用完，升不升级是钱的决定
+  ad_signal_window_check_failed: 'dev',
   ads_daily_spend_over_cap_notice: 'decide', // 花费超日上限只读提醒，不自动暂停
   ads_circuit_breaker_pause: 'decide', // 异常只出暂停确认卡，等人点了才停
   ads_circuit_breaker_alert: 'decide', // 快照或花费太旧，只提醒，不出卡
@@ -305,6 +326,7 @@ export const BLIND_SPOT_NOTE: Partial<Record<ManualItemKind, string>> = {
   simaqian_patrol_failed: '口碑周巡没跑成，这周的评价回复草稿可能没出来',
   todo_items_unreadable: '人工待办今天整个没读出来 —— 下面的清单不全',
   lead_sheet_check_failed: '「线索进客户表格」的检查今天没跑成，表格缺没缺人看不出来',
+  ad_signal_window_check_failed: '「线索进展报回 Meta」有没有停的检查今天没跑成，停了可能没报出来',
   calendar_closure_check_failed: '日历到期事项巡检今天没跑成，带日期的验证事项可能没人查',
   calendar_closure_calendar_unreadable: '今天读不到 PM 日历，带日期的验证事项没人查',
   maliang_check_missing: '有成片出来后没做自检，「等你审片」可能没列全',

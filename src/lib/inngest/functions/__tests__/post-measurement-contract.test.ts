@@ -76,7 +76,8 @@ function steps() {
     }),
   }
 }
-function measurement(row: unknown = action(), body: unknown = { reactions: { summary: { total_count: 1 } }, comments: { summary: { total_count: 0 } } }) {
+// 工厂片读的是视频那层：Meta 文档里视频只有 likes、comments 两个计数边（没有 reactions），假回包照这个形状给。
+function measurement(row: unknown = action(), body: unknown = { likes: { summary: { total_count: 1 } }, comments: { summary: { total_count: 0 } } }) {
   const db = database(row)
   const fetcher = vi.fn(async () => new Response(JSON.stringify(body)))
   const fn = createMeasureFunction({ supabase: db.db, fetcher }) as unknown as Harness
