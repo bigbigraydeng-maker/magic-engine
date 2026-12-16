@@ -25,3 +25,42 @@ describe('Shanghai Disneyland cover', () => {
     expect(matchHeroName('Universal Beijing Resort')).toBe('family-theme-parks')
   })
 })
+
+describe('Zhangjiajie attraction covers', () => {
+  it('Tianmen days get the gate or the glass walkway, Bailong days get the lift', () => {
+    expect(matchHeroName('Tianmen Cave, also known as Heaven\'s Gate')).toBe('tianmen-gate')
+    expect(matchHeroName('Walk the Tianmen Glass Walkway (shoe covers provided)')).toBe('tianmen-glass-walkway')
+    expect(matchHeroName('Ride the Bailong Elevator up the cliff')).toBe('bailong-elevator')
+  })
+
+  it('a glass bridge is not the Tianmen walkway, and a Zhangjiajie trip still opens on the peaks', () => {
+    expect(matchHeroName('Zhangjiajie Grand Canyon Glass Bridge')).toBe('zhangjiajie')
+    expect(pickHeroName({ title: 'Avita Mountains Discovery', route: ['Zhangjiajie'] })).toBe('zhangjiajie')
+  })
+})
+
+describe('Japan covers', () => {
+  it('each region gets its own cover, and Kyoto is not mistaken for Tokyo', () => {
+    expect(matchHeroName('Arrival in Tokyo')).toBe('tokyo')
+    expect(matchHeroName('Kyoto temples')).toBe('kyoto')
+    expect(matchHeroName('Osaka Castle')).toBe('osaka')
+    expect(matchHeroName('Kenrokuen Garden, Kanazawa')).toBe('kanazawa')
+    expect(matchHeroName('Shirakawa-go gassho-zukuri village')).toBe('shirakawa-go')
+    expect(matchHeroName('Takayama old town')).toBe('takayama')
+    expect(matchHeroName('Hida beef dinner')).toBe('takayama')
+  })
+
+  it('ordinary words do not pull in a Japan image', () => {
+    expect(matchHeroName('A hidden gem in the old quarter')).toBeNull()
+    expect(matchHeroName('云南高山草甸徒步')).toBe('yunnan')
+  })
+
+  it('a Tokyo Disneyland day does not get the Shanghai castle', () => {
+    expect(matchHeroName('Full day at Tokyo Disneyland')).toBe('tokyo')
+    expect(matchHeroName('Full day at Shanghai Disneyland')).toBe('shanghai-disneyland')
+  })
+
+  it('a Japan trip opens on its first stop instead of falling back to Beijing', () => {
+    expect(pickHeroName({ title: 'Japan Independent Travel Itinerary', route: ['Tokyo', 'Kanazawa', 'Kyoto'] })).toBe('tokyo')
+  })
+})

@@ -228,6 +228,12 @@ export const CampaignDailyPublishMetaSchema = z.object({
     recalled_at: z.string().datetime(),
     already_gone: z.boolean(),
   })).optional(),
+  /** Dates sent with no approved weekly plan because the client waived it (publish-gate.ts). */
+  week_pack_waived: z.array(z.object({
+    date: dateStringSchema,
+    basis: z.string().min(1).max(300),
+    at: z.string().datetime(),
+  })).optional(),
 })
 
 /**
@@ -282,7 +288,7 @@ export function partitionByIdempotency<T extends { idempotency_key: string }>(
  *
  * Uses UTC midnight so DST transitions and local-timezone quirks never bump
  * the date. The date field is a calendar label, not a wall-clock instant —
- * timezone comes into play later in nzMorningUtc when we resolve to a slot.
+ * timezone comes into play later in nzLocalUtc when we resolve to a slot.
  */
 export function shiftDateString(dateString: string, days: number): string {
   const [y, m, d] = dateString.split('-').map(Number)
@@ -293,11 +299,39 @@ export function shiftDateString(dateString: string, days: number): string {
   return `${yy}-${mm}-${dd}`
 }
 
-function nzMorningUtc(dateString: string): Date {
+/** A Post's own send time: "HH:MM", 24h, New Zealand wall clock. */
+export const PUBLISH_TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/
+/** The send time of a Post that does not carry its own. */
+export const DEFAULT_PUBLISH_TIME = '08:00'
+
+/** `{ hour, minute }` of a valid "HH:MM", or null. Absent → the default time; malformed → null (never guessed). */
+export function parsePublishTime(value: unknown): { hour: number; minute: number } | null {
+  const raw = value === undefined || value === null ? DEFAULT_PUBLISH_TIME : value
+  if (typeof raw !== 'string' || !PUBLISH_TIME_PATTERN.test(raw)) return null
+  const [hour, minute] = raw.split(':').map(Number)
+  return { hour, minute }
+}
+
+/**
+ * True when `value` is a valid "HH:MM" (absent = the default) that exists on `date` on the New Zealand wall clock.
+ * False for a malformed time and for one in the hour skipped when daylight saving starts (e.g. 02:30 on the last
+ * Sunday of September): such a time is refused, never moved to a nearby hour.
+ */
+export function isSendablePublishTime(date: string, value: unknown): boolean {
+  const time = parsePublishTime(value)
+  if (time === null) return false
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Pacific/Auckland', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(nzLocalUtc(date, time.hour, time.minute))
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find(p => p.type === type)?.value ?? ''
+  return `${part('year')}-${part('month')}-${part('day')}` === date && Number(part('hour')) === time.hour && Number(part('minute')) === time.minute
+}
+
+function nzLocalUtc(dateString: string, hour: number, minute: number): Date {
   const [y, m, d] = dateString.split('-').map(Number)
-  // Guess: interpret 08:00 as if NZ were UTC+12; then correct against the
-  // actual offset by inspecting the local hour Intl reports.
-  let instant = new Date(Date.UTC(y, m - 1, d, 8 - 12, 0, 0))
+  // Guess: interpret the time as if NZ were UTC+12; then correct against the
+  // actual offset by inspecting the local hour Intl reports (NZ offsets are whole hours).
+  let instant = new Date(Date.UTC(y, m - 1, d, hour - 12, minute, 0))
   for (let i = 0; i < 3; i++) {
     const hourStr = new Intl.DateTimeFormat('en-US', {
       timeZone: 'Pacific/Auckland',
@@ -305,9 +339,12 @@ function nzMorningUtc(dateString: string): Date {
       hour12: false,
     }).format(instant)
     // en-US with hour12:false can return "24" for midnight; normalise.
-    const hour = Number(hourStr) % 24
-    if (hour === 8) return instant
-    instant = new Date(instant.getTime() - (hour - 8) * 3_600_000)
+    const localHour = Number(hourStr) % 24
+    if (localHour === hour) return instant
+    let diff = localHour - hour
+    if (diff > 12) diff -= 24
+    if (diff < -12) diff += 24
+    instant = new Date(instant.getTime() - diff * 3_600_000)
   }
   return instant
 }
@@ -321,7 +358,8 @@ function nzMorningUtc(dateString: string): Date {
  * minute", which is exactly what happened on 2026-09-03 (see PR history).
  *
  * Rules:
- *  - Target = 08:00 Pacific/Auckland on `candidateDate`.
+ *  - Target = the Post's own time (`publishTime`, "HH:MM"; default 08:00) Pacific/Auckland on `candidateDate`.
+ *    A malformed time is never guessed: callers refuse it before scheduling (see `parsePublishTime`).
  *  - If the target is < 15 minutes from `now` (Facebook's own floor is 10min;
  *    the extra 5 buys margin for clock skew), publish immediately.
  *  - If it's > 6 months out, also publish immediately — Facebook's ceiling is
@@ -333,9 +371,11 @@ export function resolvePublishSchedule(
   candidateDate: string,
   now: Date,
   offsetDays = 0,
+  publishTime?: string,
 ): { publishNow: true } | { publishNow: false; scheduledPublishTime: Date } {
   const effectiveDate = offsetDays === 0 ? candidateDate : shiftDateString(candidateDate, offsetDays)
-  const target = nzMorningUtc(effectiveDate)
+  const time = parsePublishTime(publishTime) ?? parsePublishTime(DEFAULT_PUBLISH_TIME)!
+  const target = nzLocalUtc(effectiveDate, time.hour, time.minute)
   const leadMs = target.getTime() - now.getTime()
   const MIN_LEAD_MS = 15 * 60 * 1000
   const MAX_LEAD_MS = 175 * 24 * 3_600_000 // 175 days, well inside Meta's ~6 month ceiling

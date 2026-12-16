@@ -23,6 +23,7 @@ import { supabaseAdmin } from '@/lib/supabase'
 import { getCampaignById } from '@/lib/content/campaign-injector'
 import { CampaignDailyPostReviewMetaSchema, CampaignDailyPublishQueueMetaSchema } from '@/lib/campaign/daily-plan'
 import { CampaignDailyPublishMetaSchema } from '@/lib/campaign/daily-plan-publish'
+import { postFingerprint } from '@/lib/campaign/daily-plan-ai-review'
 
 const mockAccess = vi.mocked(requireDashboardClientAccess)
 const mockFrom = vi.mocked(supabaseAdmin.from)
@@ -714,6 +715,7 @@ describe('campaign-daily-plan GET — multi-day bundles, provenance and readines
       reason: null,
       reviewed_at: '2026-08-24T01:00:00.000Z',
       is_current: false,
+      reviewed_by: 'person',
     })
     expect(passed.post_review.reviewed_by_user_id).toBeUndefined()
     expect(revise.post_review).toMatchObject({ verdict: 'NEEDS_REVISION', reason: 'Replace the image' })
@@ -721,6 +723,48 @@ describe('campaign-daily-plan GET — multi-day bundles, provenance and readines
     expect(json.review_summary).toEqual({ passed: 0, needs_revision: 1, total: 2 })
     expect(json.review_revision).toBe('10000000-0000-0000-0000-000000000001')
     expect(json.publishing_plan.status).toBe('NOT_AUTHORIZED')
+  })
+
+  it('🔴 counts a Post an agent passed, says an agent did it, and gives out neither its name nor the account', async () => {
+    allow()
+    mockGetCampaign.mockResolvedValue(CAMPAIGN)
+    const check = (key: string, judge: string) => ({ key, judge, outcome: 'PASS', detail: null, source_ref: key.startsWith('factual_') ? 'https://example.test/s' : null })
+    const aiPass = {
+      verdict: 'PASS', reason: null, reviewed_at: '2026-08-24T01:00:00.000Z', reviewed_by_user_id: '20000000-0000-0000-0000-000000000001', reviewer_role: 'ai-agent',
+      checklist: [
+        ...['factual_claims_have_source', 'factual_claims_source_verified', 'logo_watermark_present', 'asset_provenance_labeled', 'asset_provenance_matches_claim_context'].map(key => check(key, 'AI')),
+        ...['cta_in_first_comment_not_body', 'first_comment_link_has_tracking_params'].map(key => check(key, 'AUTO')),
+      ],
+      ai_review: { reviewer_agent: 'review-window', producer_agent: 'copy-window', reviewed_at: '2026-08-24T00:30:00.000Z', summary: 'checked', submitted_by: 'staff@example.test', post_fingerprint: postFingerprint(day1.post) },
+    }
+    const reviewedPlan = {
+      ...persistedPlanData,
+      review_meta: { schema_version: 1, plan_revision: persistedPlanData.command_meta.received_at, revision: '10000000-0000-0000-0000-000000000001', updated_at: '2026-08-24T01:00:00.000Z', posts: { '2026-08-24': aiPass } },
+    }
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'master_briefs') return tableStub({ maybeSingle: vi.fn().mockResolvedValue({ data: { id: BRIEF_ID, version: 2 } }) }) as never
+      if (table === 'social_plans') return tableStub({ limit: vi.fn().mockResolvedValue({ data: [{ id: 'plan-1', plan_data: reviewedPlan }] }) }) as never
+      if (table === 'client_assets') {
+        return tableStub({ in: vi.fn().mockResolvedValue({ data: [usableGetAsset({
+          id: day1.post.image_asset_id, storage_url: 'https://assets.test/day1.jpg', original_filename: 'day1.jpg', source: 'client_provided', ownership: 'client_exclusive',
+        })] }) }) as never
+      }
+      return tableStub({}) as never
+    })
+
+    const json = await (await GET(getRequest(CAMPAIGN_ID), params())).json()
+    const passed = json.bundles.find((b: { date: string }) => b.date === '2026-08-24')
+
+    expect(passed.post_review).toEqual({ verdict: 'PASS', reason: null, reviewed_at: '2026-08-24T01:00:00.000Z', is_current: true, reviewed_by: 'ai' })
+    expect(json.review_summary).toEqual({ passed: 1, needs_revision: 0, total: 2 })
+    expect(passed.post_fingerprint).toBe(postFingerprint(day1.post))
+    expect(JSON.stringify(json)).not.toContain('staff@example.test')
+
+    // The same record on a Post whose text was edited in place: shown as expired, not counted.
+    aiPass.ai_review.post_fingerprint = postFingerprint({ ...day1.post, body: 'the text the agent read' })
+    const edited = await (await GET(getRequest(CAMPAIGN_ID), params())).json()
+    expect(edited.bundles.find((b: { date: string }) => b.date === '2026-08-24').post_review).toMatchObject({ verdict: 'PASS', is_current: false })
+    expect(edited.review_summary.passed).toBe(0)
   })
 
   it('does not display or count an old PASS as current after its image becomes unusable', async () => {
@@ -1671,8 +1715,25 @@ describe('campaign-daily-plan POST — never erases a publish or publish-queue r
     expect(res.status).toBe(200)
     expect(plans.rows).toHaveLength(1)
     expect(plans.rows[0].plan_data.review_meta).toBeUndefined()
+    expect(plans.rows[0].plan_data).not.toHaveProperty('human_rejected_posts')
     expect((plans.rows[0].plan_data.command_meta as { received_at: string }).received_at)
       .not.toBe(STORED_PLAN_REVISION)
+  })
+
+  it('🔴 remembers the Posts a person sent back, through one save and the next', async () => {
+    allow()
+    mockGetCampaign.mockResolvedValue(CAMPAIGN)
+    const review = storedReviewMeta()
+    const [first] = fullSevenDays()
+    Object.assign(review.posts[first.date], { verdict: 'NEEDS_REVISION', reason: 'Wrong city', reviewer_role: 'admin' })
+    const plans = socialPlansTable([storedPlanRow({ review_meta: review })])
+    mockPostTables(plans)
+
+    for (const save of ['first', 'second']) {
+      expect((await POST(postRequest(validCommand()), params())).status, save).toBe(200)
+      expect(plans.rows[0].plan_data.review_meta).toBeUndefined()
+      expect(plans.rows[0].plan_data.human_rejected_posts, save).toEqual([postFingerprint(first.post)])
+    }
   })
 
   it('does not erase a publish receipt that lands between the read and the write (409 PLAN_CHANGED_DURING_SAVE)', async () => {

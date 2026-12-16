@@ -495,6 +495,8 @@ async function getPaged(
   // 全客户 AI 摘要跟搜什么、翻哪页无关，是这次请求里最慢的一段（实测约 0.7 秒）：
   // 一进来就开跑（跟下面的页查询并行），且 30 秒内同一客户只查一次——搜索框每敲一个字都会进来。
   const briefsPromise = loadLatestBriefByContactCached(clientId)
+  // 「谁在看官网」只看客户、跟翻哪页无关：同样一进来就开跑，别排在最后。它读失败只回空表，不会抛。
+  const siteReadingRead = loadSiteReading(supabaseAdmin, clientId, new Date())
   let total = 0
   let pageContacts: ContactRow[] = []
   let stageRows: StageRow[] = []
@@ -745,7 +747,7 @@ async function getPaged(
   timer.step('touches_briefs')
   const enrichedPage = await enrichForDisplay(clientId, pageContacts, touches, true, enrichInputsEarly ?? undefined)
   timer.step('enrich')
-  const { out, customPerContact } = assembleRows(enrichedPage.contacts, enrichedPage.touches, stageRows, briefs, enrichedPage.sources, await loadSiteReading(supabaseAdmin, clientId, new Date()))
+  const { out, customPerContact } = assembleRows(enrichedPage.contacts, enrichedPage.touches, stageRows, briefs, enrichedPage.sources, await siteReadingRead)
   timer.step('assemble')
 
   const res = NextResponse.json({
@@ -761,6 +763,11 @@ async function getPaged(
   })
   res.headers.set('Server-Timing', timer.header())
   return res
+}
+
+/** 名单里的「今天」按哪个时区算。读不到国家就按 NZ，猜错最多差两小时。 */
+function listTimeZone(country: string): string {
+  return country.toUpperCase() === 'AU' ? 'Australia/Sydney' : 'Pacific/Auckland'
 }
 
 /**
@@ -834,6 +841,34 @@ async function getPriority(clientId: string, query: ListQuery, viewerEmail: stri
   })
   // 客户自己定的合格阶段（已报价及以后）。和别的读并行；自己兜住错误，读不到就是空集合。
   const qualifiedRead = loadQualifiedStageKeys(clientId)
+  // 「谁在看官网」和今天的阶段变更都不用等整批名单：跟整批读取同时跑。原来它们排在后面一个接一个读
+  // （2026-12-04 量过一遍，见 docs/ledger/evidence/2026-11-16-crm-list-read-shadow-compare--2026-12-04.md）。
+  const siteReadingRead = loadSiteReading(supabaseAdmin, clientId, new Date())
+  const stageRowsRead = fetchAll<StageRow>((from, to) =>
+    supabaseAdmin
+      .from('client_pipeline_stages')
+      .select('stage_key, label, marketing_action, is_terminal')
+      .eq('client_id', clientId)
+      .order('sort_order', { ascending: true })
+      .range(from, to),
+  )
+  const clientRead = Promise.resolve(
+    supabaseAdmin.from('clients').select('leads_config, country').eq('id', clientId).maybeSingle(),
+  ).then((r) => {
+    const d = r.data as { leads_config: unknown; country: string | null } | null
+    return { leadsConfig: d?.leads_config ?? null, country: d?.country ?? '' }
+  })
+  // 今天被推到成交 / 停止营销的人也要就地变灰（和今天要联系页同一份读取）。
+  // 它只要客户所在国家和阶段模型，这两样很快就回来。
+  const stageSuppressedRead = Promise.all([clientRead, stageRowsRead]).then(([client, rows]) => {
+    const meta = stageMetaOf(rows)
+    return loadStageSuppressedTodayIds(
+      clientId,
+      localDayStartMs(new Date(), listTimeZone(client.country)),
+      (k) => meta.get(k)?.suppressed ?? false,
+    )
+  })
+  stageSuppressedRead.catch(() => undefined)
   try {
     ;[contacts, touches, stageRows, briefs, { leadsConfig, country: clientCountry }, allNoteContacts] = await Promise.all([
       selectedContacts,
@@ -844,24 +879,9 @@ async function getPriority(clientId: string, query: ListQuery, viewerEmail: stri
         const parts = await Promise.all(Array.from({ length: Math.ceil(ids.length / 100) }, (_, i) => fetchTouchesFor(clientId, ids.slice(i * 100, i * 100 + 100))))
         return parts.flat().map((row) => ({ ...row, summary: null }))
       }) : loadPriorityTouchpoints(supabaseAdmin, clientId),
-      fetchAll<StageRow>((from, to) =>
-        supabaseAdmin
-          .from('client_pipeline_stages')
-          .select('stage_key, label, marketing_action, is_terminal')
-          .eq('client_id', clientId)
-          .order('sort_order', { ascending: true })
-          .range(from, to),
-      ),
+      stageRowsRead,
       loadLatestBriefByContact(clientId, sharedConversations),
-      supabaseAdmin
-        .from('clients')
-        .select('leads_config, country')
-        .eq('id', clientId)
-        .maybeSingle()
-        .then((r) => {
-          const d = r.data as { leads_config: unknown; country: string | null } | null
-          return { leadsConfig: d?.leads_config ?? null, country: d?.country ?? '' }
-        }),
+      clientRead,
       noteContactsRead,
     ])
   } catch (err) {
@@ -913,19 +933,13 @@ async function getPriority(clientId: string, query: ListQuery, viewerEmail: stri
 
   // 「今天」按客户所在地算（同 today 路由）：员工今天记的笔记 / 打的电话不许把人从
   // 「今天要联系」挪走 —— 2026-10-30 CTS 员工记完笔记人掉进「先放着」，以为没存上。
-  // 读不到国家就按 NZ，猜错最多差两小时。
-  const timeZone = clientCountry.toUpperCase() === 'AU' ? 'Australia/Sydney' : 'Pacific/Auckland'
+  const timeZone = listTimeZone(clientCountry)
   const nowPri = new Date()
-  // 今天被推到成交 / 停止营销的人也要就地变灰（和今天要联系页同一份读取）。
-  const stageSuppressedTodayIds = await loadStageSuppressedTodayIds(
-    clientId,
-    localDayStartMs(nowPri, timeZone),
-    (k) => stageMeta.get(k)?.suppressed ?? false,
-  )
-
+  const stageSuppressedTodayIds = await stageSuppressedRead
   const takeoverSince = await takeoverRead
   const qualifiedStageKeys = await qualifiedRead
-  const siteReading = await loadSiteReading(supabaseAdmin, clientId, nowPri)
+  const siteReading = await siteReadingRead
+  timer.step('priority_side_wait')
   const customPerContact: Array<Record<CustomColumnKey, string | null>> = []
   const { sections, focus, qualified } = buildPriorityView(
     {

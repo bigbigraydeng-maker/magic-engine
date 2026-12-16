@@ -12,7 +12,7 @@ import { PLATFORM_PROVIDERS } from '@/lib/platform-oauth/vocabulary'
 import { getValidTokenForConnection, PlatformConnectionNotFoundError } from '@/lib/platform-oauth/token-manager'
 import { getClientChannelId } from './store'
 
-interface ActiveYouTubeConnection {
+export interface ActiveYouTubeConnection {
   id: string
   account_id: string
 }
@@ -23,7 +23,8 @@ export interface YouTubeTokenDeps {
   tokenForConnection: (connectionId: string) => Promise<string>
 }
 
-async function listActive(clientId: string): Promise<ActiveYouTubeConnection[]> {
+/** Active YouTube authorizations for a client: connection id and the channel it is for only, never their contents. */
+export async function listActive(clientId: string): Promise<ActiveYouTubeConnection[]> {
   const { data, error } = await supabaseAdmin
     .from('platform_oauth_connections')
     .select('id, account_id')

@@ -118,7 +118,14 @@ export async function retestBrokenConnections(
   supabase: SupabaseClient,
   deps: RetestDeps,
   now: Date,
-): Promise<{ checked: number; recovered: number; stillBroken: number; outcomes: RetestOutcome[] }> {
+): Promise<{
+  checked: number
+  recovered: number
+  stillBroken: number
+  /** 通道指错客户：没测、只能人工改配置，不算当天的运行失败 */
+  misconfigured: number
+  outcomes: RetestOutcome[]
+}> {
   const { data, error } = await supabase
     .from('cms_connections')
     .select('client_id, provider, status, last_tested_at, site_url, clients(domain)')
@@ -178,7 +185,8 @@ export async function retestBrokenConnections(
   return {
     checked: outcomes.length,
     recovered: outcomes.filter((o) => o.ok).length,
-    stillBroken: outcomes.filter((o) => !o.ok).length,
+    stillBroken: outcomes.filter((o) => !o.ok && !o.mismatched).length,
+    misconfigured: outcomes.filter((o) => o.mismatched).length,
     outcomes,
   }
 }

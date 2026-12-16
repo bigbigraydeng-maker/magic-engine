@@ -1,7 +1,7 @@
 ---
 id: 2026-11-10-cts-crm-stage-signals-quoted-deposit
 title: CTS 表单进来的客人走到「已报价」「已付定金」时，ME 每天自动把这一档报给 Facebook，好对回是哪条广告带来的（代码已写，等数据库改动合并和 Facebook 后台建数据集）
-status: done
+status: expired
 owner: pm
 decided_on: 2026-11-10
 source: session:f2f2eb69
@@ -9,6 +9,8 @@ verify_by: 2026-11-17
 verify_how: 打开后第一个早上 6 点那次运行记录里线索阶段这一段成功、试运行预览里每条都带线索编号且预检通过；切正式后 Facebook 事件管理工具的线索阶段数据集里能看到 Lead / Quoted / Deposit Paid 三种事件，同一条线索同一档只出现一次；NAL 回传行为不变；CTS 普通留资不再被发
 done_on: 2026-11-10
 done_ref: pr:3769
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 PM 11-10 原话「到达已报价这个阶段的，也可以回传」+「开始」。按 Meta 官方线索阶段集成格式发（只认即时表单线索，要线索编号），所以付定金这一档也自动发、不带金额；带金额的成交仍走原来的邮箱识别+PM 点批准。
 同一 PR 补上 10-21 那张卡要的「按客户允许的事件种类」发送闸，所有发送入口共用。

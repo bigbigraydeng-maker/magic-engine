@@ -145,9 +145,16 @@ export default function LivePacingPanel({ clientId }: { clientId: string }) {
   useEffect(() => {
     void load()
     const id = window.setInterval(() => {
-      void load()
+      if (document.visibilityState === 'visible') void load()
     }, REFRESH_MS)
-    return () => window.clearInterval(id)
+    const onVis = () => {
+      if (document.visibilityState === 'visible') void load()
+    }
+    document.addEventListener('visibilitychange', onVis)
+    return () => {
+      window.clearInterval(id)
+      document.removeEventListener('visibilitychange', onVis)
+    }
   }, [load])
 
   const dataLabel = useMemo(() => fmtNzdt(view?.readAtIso ?? null), [view?.readAtIso])

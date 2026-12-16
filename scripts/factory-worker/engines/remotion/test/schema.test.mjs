@@ -840,3 +840,45 @@ describe('revealTitleSize', () => {
     }
   })
 })
+
+describe('official-page citations (optional, for the material-only fact check)', () => {
+  const cited = () => {
+    const p = valid()
+    const url = 'https://example.com/tour'
+    p.sourceUrl = url
+    p.itemLabelSourceQuote = 'Tour highlights'
+    p.revealTitleSourceQuote = 'Harbour living made simple'
+    p.hook.sourceUrl = url
+    p.hook.sourceQuote = 'A quote for the hook'
+    p.items.forEach((item) => { item.sourceUrl = url; item.sourceQuote = `About ${item.text}` })
+    p.price.sourceUrl = url
+    p.price.sourceQuote = 'From A$899'
+    p.price.footnoteSourceQuote = 'Footnote quote'
+    return p
+  }
+
+  test('old props without any citation still parse', () => {
+    assert.doesNotThrow(() => parseListReelProps(valid()))
+  })
+
+  test('accepts citations on hook, items, titles and price and keeps them', () => {
+    const parsed = parseListReelProps(cited())
+    assert.equal(parsed.items[0].sourceUrl, 'https://example.com/tour')
+    assert.equal(parsed.price.footnoteSourceQuote, 'Footnote quote')
+    assert.equal(parsed.revealTitleSourceQuote, 'Harbour living made simple')
+  })
+
+  test('rejects a quote without a page, a page without a quote, and a non-http page', () => {
+    rejects((p) => { p.items[0].sourceQuote = 'orphan quote' }, '要么都填')
+    rejects((p) => { p.hook.sourceUrl = 'https://example.com/tour' }, '要么都填')
+    rejects((p) => { p.revealTitleSourceQuote = 'orphan' }, '要么都填')
+    rejects((p) => { p.price.dateLineSourceQuote = 'orphan' }, '要么都填')
+    const bad = cited()
+    bad.items[1].sourceUrl = 'ftp://example.com/tour'
+    assert.throws(() => parseListReelProps(bad), /http 或 https/)
+  })
+
+  test('still refuses unknown keys on items', () => {
+    rejects((p) => { p.items[0].quoteSupports = true }, 'quoteSupports')
+  })
+})

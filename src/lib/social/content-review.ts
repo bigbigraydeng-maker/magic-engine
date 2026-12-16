@@ -20,7 +20,9 @@ export const CONTENT_CHECK_KEYS = [
 ] as const
 
 export type ContentCheckItemKey = (typeof CONTENT_CHECK_KEYS)[number]
-export type CheckItemJudge = 'AUTO' | 'HUMAN'
+// 'AI' = a reviewing agent, never a person. Films store it under review_ref.checklist_ai, never checklist_human;
+// daily-plan Posts store it only in a decision whose reviewer_role is 'ai-agent'.
+export type CheckItemJudge = 'AUTO' | 'HUMAN' | 'AI'
 export type CheckItemOutcome = 'PASS' | 'FAIL' | 'NOT_MEASURED'
 
 export interface ContentCheckItemResult {
@@ -168,7 +170,7 @@ export function validateContentChecklist(
     // A failed factual check may mean there is no source to cite. Requiring a
     // source in that case prevents reviewers from recording the exact defect.
     // Passing a factual check still requires evidence.
-    if (FACTUAL_KEYS.has(result.key) && judge === 'HUMAN' && result.outcome === 'PASS' && !result.source_ref) {
+    if (FACTUAL_KEYS.has(result.key) && judge !== 'AUTO' && result.outcome === 'PASS' && !result.source_ref) {
       return { ok: false, error: `checklist ${result.key} requires source_ref` }
     }
     if (!FACTUAL_KEYS.has(result.key) && result.source_ref !== null) {
@@ -211,6 +213,14 @@ export function splitPostChecklist(items: readonly ContentCheckItemResult[]): {
 export function postChecklistPasses(items: readonly ContentCheckItemResult[]): boolean {
   const split = splitPostChecklist(items)
   return split.valid && checklistPasses(split.human) && checklistPasses(split.auto)
+}
+
+/** The same post checklist answered by a reviewing agent (judge 'AI'). One item signed by a person fails it. */
+export function aiPostChecklistPasses(items: readonly ContentCheckItemResult[]): boolean {
+  const ai = validateContentChecklist(items.filter(item => item.judge === 'AI'), POST_HUMAN_CHECK_KEYS, 'AI')
+  const auto = validateContentChecklist(items.filter(item => item.judge === 'AUTO'), POST_AUTO_CHECK_KEYS, 'AUTO')
+  return ai.ok && auto.ok && items.length === ai.items.length + auto.items.length &&
+    checklistPasses(ai.items) && checklistPasses(auto.items)
 }
 
 export function isValidContentSourceRef(value: string): boolean {

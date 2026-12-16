@@ -158,7 +158,8 @@
 | `RESEND_API_KEY_<账号>`（如 `RESEND_API_KEY_CTS`） | ME 自动发给客人的信（欢迎信等）用的发信钥匙，按发信账号分开；**缺了宁可不发，绝不借系统那把**。PM 11-10 回「共用」：CTS 这把是 ME 系统 Resend 账号里新建、只限 news. 域名的钥匙。只能 PM 本人填 | Render-web | ✅ |
 | `UNSUBSCRIBE_SIGNING_SECRET` / `_PREV` | 自动信里一键退订链接的签名密钥（至少 32 位；`_PREV` 只在换密钥时短暂保留旧的）。缺了退订页显示「Sorry, that did not work」、自动信不会发 | Render-web | ✅ |
 | `TELEGRAM_BOT_TOKEN_ME` | FDE 广告预警 Telegram 机器人（BotFather token；未配则 Telegram 通道返回 `telegram_unconfigured`） | Render-web | ✅ |
-| `TELEGRAM_WEBHOOK_SECRET_ME` | Telegram webhook `secret_token`（可选；设了则 `/api/webhooks/telegram/me-ads-alerts` 校验 `X-Telegram-Bot-Api-Secret-Token`） | Render-web | ❌ |
+| `ADS_ALERT_OPS_CHAT_IDS` | 广告预警发给 ME 自己人的 Telegram 对话编号（逗号分隔，只收数字）。任何打开了「广告当天变差的提醒」的客户都会推到这里；空 = 只发给该客户的 FDE | Render-web | ❌ |
+| `TELEGRAM_WEBHOOK_SECRET_ME` | Telegram webhook `secret_token`（`/api/webhooks/telegram/me-ads-alerts` 校验 `X-Telegram-Bot-Api-Secret-Token`；没配 = 该接口一律拒绝，FDE 自助绑定不可用，发预警不受影响） | Render-web | ❌ |
 | `ME_MAIL_FROM` / `ME_MAIL_TO` | ME 内部通知收发件人 | Render-web | ❌ |
 | `FACTORY_REVIEWER_EMAILS` | Factory 审核通知收件人 | Render-web | ❌ |
 | `OUTREACH_FROM_EMAIL` / `_REPLY_EMAIL` | 线索外联邮件收发地址（P35） | Render-web | ❌ |
@@ -212,6 +213,7 @@
 | `WEEKLY_PACK_REEL_GO_PUBLIC` | Reel「批准即转公开」闸。必须严格等于 `true`。**未配 = 关**。关掉时整包同意不会调用转公开；要等草稿被记成已发布的问题合并后再开。 | Render-web |
 | `DAILY_PLAN_AUTO_PUBLISH_CLIENTS` | 🔴 允许自动真发的客户 id 白名单（逗号分隔，小写）。**不在名单里的客户永远只演练**，即使上面的总开关打开了 | Render-web |
 | `FACTORY_WORKER_CLIENT_IDS` | Factory 认领工单的客户白名单。**不是 worker 自己读的** —— worker 调 `/api/factory/worker/claim`，白名单在那条路由里由 `src/lib/factory/worker-guard.ts` 读并 fail-closed（未配则拒绝全部 claim） | Render-web |
+| `PROSPECT_POOL_ENABLED` | 出海客户池后台采集（Inngest `cloud-prospect-pool-collect`，每天新西兰 02:10）总闸。必须严格等于 `true`。**未配 = 关**：每天只写一行 disabled 回执，不搜索、不读网站、不碰新表。手动发 `prospecting/pool.run_requested` 事件且带 `dry_run: true` 的试跑不受它限制，但不写池表、每天最多 3 次，花费照样计入每日 US$1 上限。读它的是 Inngest 函数，跑在 web 进程 | Render-web |
 | `PROSPECTING_SWEEP_ENABLED` | 线索挖掘总闸（默认 **关**）。`/api/cron/prospecting-sweep` 路由里读 —— 那是 web 进程，prospecting-sweep 这个 cron 只负责 `curl` | Render-web |
 | `VIRAL_ANALYZER_ENABLED` | 爆款分析 + 爆款发现总闸（默认 **关**，必须严格等于 `true` 才跑）。`/api/cron/viral-analyzer-worker` 和 `/api/cron/viral-discovery-weekly` 里读 —— 都是 web 进程。后台手动按钮不读这个开关 | Render-web |
 | `JOB_SIGNAL_INGEST_ENABLED` / `JOB_SIGNAL_KEYWORDS` | 招聘信号采集开关（默认 **关**）+ 关键词。开关在 `/api/cron/job-boards-weekly` 路由里读，同样是 web 进程 | Render-web |

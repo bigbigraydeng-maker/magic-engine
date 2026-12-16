@@ -12,6 +12,7 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { INDUSTRY_CATEGORIES, CITY_COORDS } from '@/lib/dataforseo/business-listings'
 import OutreachQueue from './_components/OutreachQueue'
 import PipelineCRM from './_components/PipelineCRM'
+import PoolTab from './_components/PoolTab'
 
 interface ProspectRow {
   id: string
@@ -70,7 +71,7 @@ interface AiReport {
 }
 
 export default function ProspectingPage() {
-  const [tab, setTab] = useState<'crm' | 'pipeline' | 'outreach'>('crm')
+  const [tab, setTab] = useState<'crm' | 'pipeline' | 'outreach' | 'pool'>('crm')
   const [industry, setIndustry] = useState('flooring')
   const [city, setCity] = useState('brisbane')
   const [rows, setRows] = useState<ProspectRow[]>([])
@@ -250,11 +251,16 @@ export default function ProspectingPage() {
             className={`rounded-md px-4 py-1.5 ${tab === 'outreach' ? 'bg-me-charcoal text-white' : 'text-me-charcoal/60'}`}>
             📮 外呼审核
           </button>
+          <button onClick={() => setTab('pool')}
+            className={`rounded-md px-4 py-1.5 ${tab === 'pool' ? 'bg-me-charcoal text-white' : 'text-me-charcoal/60'}`}>
+            🌏 出海客户池
+          </button>
         </div>
       </div>
 
       {tab === 'crm' && <PipelineCRM />}
       {tab === 'outreach' && <OutreachQueue />}
+      {tab === 'pool' && <PoolTab />}
 
       {tab === 'pipeline' && <>
       {/* Seed controls */}

@@ -1,11 +1,13 @@
 ---
 id: 2026-11-10-twinme-external-engine-data-and-publishing-stay-in-me
 title: 数字人产品（暂名 TwinMe）只当外部出片引擎；客户档案、素材、发布、数据都留在 ME；客户用一个只讲数字人的简单界面（PM 11-10 定）
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-11-10
 source: session:6610c9ad
 verify_how: 打开 https://github.com/jundongGit/digital-human/pull/1 看到改动单存在且写着 49 条测试通过；新 ME 那一头（接入件、分身登记、简单界面）开出改动单后，再在这张卡上补链接。两头都有了才算第一阶段的代码空白补上。
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 PM 2026-11-10 原话：「我们就把 twinme 当做是一个外部引擎；数据，发布都留在 ME 内，便于客户今后真的升级为 FDE 客户，也会需要 Twinme 制作的东西；或者就是都坐在 ME 内，只是把数字人这部分单独做一个映射的界面在体系外，给客户来。这么做的原因是在于，单纯说数字人容易让客户理解，而不是一上来就进入 me 这个复杂的后台。」随后：「不需要试跑，冲击代码空白，冲击试运行。」
 落地口径：「ME」指新 ME（magic-engine-platform，portal.magicengine.com.au）；出片引擎是 jundongGit/digital-human；分销走 Magic Network。开发计划 v0.3（过了子牙、魏征两轮复审）：https://claude.ai/artifact/HaZKLk6b5QfhjjW7N1CZCq 。PM 取消了计划里的「试跑一周」，直接进第一阶段。

@@ -132,3 +132,59 @@
 - 证据：生产库 `cron_run_logs` `job_name='seo-weekly-list'` 2026-11-30 `summary.per_client[]`；`execution_items` `steps_json->>'loop'='seo_goal_v1'` 按创建周与状态分组（2026-12-01 取数）。
 - 建议的规则或检查：因名额满而不出新卡时，回执和今日待办要带上「占名额的卡有几张、最老几天、负责人是谁（没有就写没有）」；连续 ≥2 周 `inserted=0 且 withheld=wip_cap` → 升给 PM。
 - 与现有手册关系：印证本候选区 11-24 第 1 条（新数字：本周 0 新增、8 张占满名额）。
+
+## 2026-12-08 · 周循环第 8 轮零上线：这周过闸 3 页（比上周多 1 页），3 页全在最后一步被拦；兵马俑页连续第 2 周占名额后才发现改不进去
+- 层级：客户·CTS（单客户候选）
+- 发生了什么：W50（12-07）6 步回执全部 `completed`，`applied=[]`、`logged_rows=0`、`auto_applied=0`、`manual_routed=2`；W41–W46、W49、W50 共 8 轮零上线，`seo_meta_log` 仍是 65 行，最后一行 2026-09-28，近 7 天新增 0、判定 0，排名采样 7 天每天派 0 条。第 3 步看了 6 个候选就停（每轮上限 3 页过闸即停，另 3 个没看），3 个在生成前失败：受保护页 `china-visa-guide-for-new-zealanders`（连续第 2 周）、`liziba-monorail-chongqing-guide` 无关键词数据（连续第 2 周）、`visa-requirements` 数据文件里找不到（第 3 周以上）。过闸的 3 页：`terracotta-warriors-history` 第 4 步又是 `slug_not_in_file`（12-01 第 2 条说的同一页同一原因，前置检查仍没改）；`liziba-station-chongqing-guide` 被判官拦，见下一条；`forbidden-city-travel-guide`（月搜 1900，是这几轮过闸页里搜索量最大的）判官打 0.74 拦下，新描述保留了原文全部数字（980 栋、72 公顷、24 位皇帝），只删掉了「visa-free entry, NZD pricing」，判官仍不给理由，看不出是真矛盾还是误判。
+- 证据：生产库 `cron_run_logs` `job_name like 'seo-meta-cycle-step%'`、`started_at` 2026-12-07，`step3-prescribed` 的 `summary.failures[]` / `summary.passed`，`step4-applied` 的 `summary.proposals[]`（`skipReason`、`factCheckReason`、`oldDesc`/`newDesc`）；`seo-meta-rank-sampler` 11-29 至 12-06 回执；`seo_meta_log` 总数 / `max(created_at)`（2026-12-08 取数）；`src/lib/seo-meta/cycle/runner.ts:287`（过闸满额即停）。
+- 建议的规则或检查：同本候选区 12-01 第 2 条（前置检查先试替换一次，失败在花钱前跳过）与 11-03 第 2 条（判官拦截必须带出是哪一句、哪个事实）；本轮仍未生效。另：同一 slug 连续 2 周因同一个「改不进去」原因失败，下一轮自动排除并开一张开发待办，别再占名额。
+- 与现有手册关系：印证本候选区 10-29 第 1 条、11-03 第 1、2 条、12-01 第 1、2 条（新数字：第 8 轮零上线、过闸 3/3 全拦、兵马俑页第 2 周同因失败、故宫页 1900 月搜首次过闸即被无理由拦）。
+
+## 2026-12-08 · 生成器把原文的「可能」改成了「就是」：李子坝第 4 次被拦，这次判官拦得对
+- 层级：客户·CTS（单客户候选；生成和核对的代码是共用的）
+- 发生了什么：W50 `liziba-station-chongqing-guide` 原描述是「the most photographed railway station in China — and possibly the world」，新描述写成「the world's most photographed railway station」，把原文的留余地说法（possibly）改成了确定的说法。判官给 0.92（W45 0.89、W46 0.70、W49 0.69、W50 0.92，第 4 次拦这一页）。这一次能从文字上直接看出矛盾在哪，属于拦得对；但现有的硬规则核对里没有任何检查留余地词的逻辑，全靠判官打分兜底，打分又不说原因，所以生成端从来学不到「不许去掉 possibly」。
+- 证据：生产库 `cron_run_logs` `job_name='seo-meta-cycle-step4-applied'`，W50 `summary.proposals[0]` 的 `oldDesc` / `newDesc` / `factCheckReason`（2026-12-08 取数）；`src/lib/seo-meta/cycle/hard-fact-check.ts`、`ai-meta.ts` 里搜 possibly / perhaps / arguably 零命中。
+- 建议的规则或检查：做成机器检查——原文含留余地词（possibly、perhaps、arguably、one of the、may、might、可能、之一）而新文案没有、且新文案出现最高级（most、best、largest、world's）时，硬规则直接判「夸大」并写明是哪个词，不进判官；同时把这条写进生成提示：「原文留余地的说法必须保留」。回归测试用这一对真实原文和新文案。
+- 与现有手册关系：新增。补充本候选区 11-03 第 2 条（判官不说理由：这次给出一个能做成硬规则、不靠判官的具体类型）。
+
+## 2026-12-08 · 每周 SEO 待办给 CTS 派了「写日本团文章」，可 CTS 没有日本团
+- 层级：客户·CTS（单客户候选；出卡程序是共用的）
+- 发生了什么：12-07 `seo-weekly-list` 新出 5 张卡，其中一张是「写新文章：japan tours from nz（第30名，月搜170）」。PM 2026-12-07 已确认 CTS 只卖中国团、没有日本团。CTS 的关键词周快照里目前有 10 个日本相关词（japan tours、tour japan、tours japan、japan tours from nz、japan holiday package、japanese cherry blossom 等），其中 4 个是 11-30 才第一次出现的新词，所以以后每周都可能再派日本卡。同批另一张「写新文章：chinese visa（第24名）」：卡里写着「站内标题含全部词的页面 0 个」，但 GSC 显示 11-08 起这个词已有 3 个自家页面在出现：`/faq/visa-requirements` 展示 68、平均第 8.6 名，`/china-visa-guide-for-new-zealanders`（受保护页）展示 38、第 8.1 名，`/blog/china-visa-free-nz-2026` 展示 1。只做文字匹配，china 和 chinese 对不上；照卡再写一篇会让第 4 个自家页面抢同一个词。
+- 证据：生产库 `execution_items`，`steps_json->>'loop'='seo_goal_v1'`、`created_at` 2026-12-07（id `9e7e09db-604a-4869-930d-09f2674a01a1`、`6ce6cbd0-3647-4d6b-ad79-62bc9075e9aa`）；`keyword_snapshots` CTS `keyword ilike '%japan%'` 按词取 `min/max(snapshot_date)`；`gsc_query_page_daily` CTS `query='chinese visa'`、`day>='2026-11-08'` 按 `page_url` 汇总（2026-12-08 取数）；PM 结论记在开发侧记忆 `project-cts-no-japan-tour-2026-12-07`。
+- 建议的规则或检查：①客户的关键词名单进周快照前，要对照这个客户实际在卖的产品（CTS 读团目录里在卖的目的地，且要先修正团目录里那条日本团），不在卖的目的地的词不进名单、不出卡；②「写新文章」卡出卡前，除了文字全匹配，还要查这个词在 GSC 里实际给哪一页带来展示，有就改成「优化这一页」或不出卡；③已经出的日本卡由开发侧作废，并写明原因。
+- 与现有手册关系：新增。与 PM 2026-12-07 的结论（CTS 没有日本团）冲突，已按任务规则另发卡片。
+
+## 2026-12-08 · 待办名额是靠「到期作废」腾出来的，不是靠有人做完：29 张卡 0 张做完
+- 层级：客户·CTS（单客户候选；名额上限是共用清单程序的）
+- 发生了什么：12-07 `seo-weekly-list` 回执 `expired=5`、`inserted=5`：11-16 那批 5 张到期作废，空出的名额立刻被 5 张新卡填上（上周因名额满 0 新增）。到今天这条线一共出过 29 张卡：21 张到期作废、8 张仍是 `pending`、0 张做完。这种进出相抵会让回执看起来「这周又出了 5 张」，掩盖没有人在做的事实。
+- 证据：生产库 `cron_run_logs` `job_name='seo-weekly-list'` 2026-11-30 与 2026-12-07 的 `summary`；`execution_items` `steps_json->>'loop'='seo_goal_v1'` 按创建周与状态分组（2026-12-08 取数）。
+- 建议的规则或检查：回执里加「这周新增几张 / 这周作废几张 / 累计做完几张」；作废数 ≥ 新增数且累计做完 = 0 时，不再自动出新卡，改成一条给 PM 的话：这条线要不要继续、由谁来做。
+- 与现有手册关系：印证本候选区 11-24 第 1 条、12-01 最后一条（新数字：29 张 0 完成；名额靠作废腾出）。
+
+## 2026-12-15 · 第一次自动改标题上线了，新描述删掉了这一页排得最好的那批问题的答案，事实核对全部放行
+- 层级：客户·CTS（单客户候选；核对代码是所有客户共用的）
+- 发生了什么：W51（12-14）`terracotta-warriors-history` 自动合并上线（chinatravel PR 331，12-15 读线上页面确认是新标题和新描述）。原描述写着「1974 年农民打井时发现、至今仍在挖掘……以及怎么去看」，新描述改成「1974 年出土……来规划行程」，删掉了「农民打井」和「仍在挖掘」。同一页 11-15 至 12-12 的谷歌搜索词里，含 excavat 的有 9 个词、89 次曝光、平均第 7.4 名（好于全部可见词的平均第 8.8 名）；含 found / find / discover 的有 49 个词、159 次曝光、第 9.3 名（两组可能有重叠，不能相加）。硬规则第一稿拦了多出的「NZ」，重写稿以 0.16 分通过：现有核对只看矛盾、数字、专名、币种和条件词，看不出「删掉了人正在搜的内容」。对排名有没有影响现在还不知道。
+- 证据：生产库 `seo_meta_log` id `de57829f-d382-47ce-a3c1-72a7344c168c`（`old_desc` / `new_desc`）；`gsc_query_page_daily`，该页、`day` 2026-11-15～12-12 按词汇总；`cron_run_logs` `job_name='seo-meta-cycle-step4-applied'` W51 `proposals[1].attempts`（2026-12-15 取数）；https://github.com/bigbigraydeng-maker/chinatravel/pull/331
+- 建议的规则或检查：上线前取这一页曝光最高的一批搜索词，原标题加描述里回答得到、新文案回答不到的（本例 still being excavated、how were they found），判「丢了搜索内容」，带着词重写一次。做成机器检查时先拿历史提案跑一遍看误拦。
+- 与现有手册关系：补充 playbook-seo-general.md 第五节（范围被缩小判官看不出来），本条是另一种缩小：内容点被删；新增。
+
+## 2026-12-15 · 选中的目标词是 28 天只有 12 次曝光的长尾词，改后的名次核对也只盯它
+- 层级：客户·CTS（单客户候选；选词代码是所有客户共用的）
+- 发生了什么：上面那页选的词是 `history of the terracotta warriors`（12 次曝光、平均第 16.7 名，月搜 140 用的是澳洲数据）。同期同页含 army 的词有 82 个、430 次曝光、第 6.9 名；`terracotta warriors history` 同样含 3 个页面词、44 次曝光、第 8.8 名，没被选中。代码先按「命中几个网址词」排、再按曝光排，所以命中多的长尾词压过大词；44 次那个为什么没选中**没有查实**（可能是单页取词只取 50 行、而接口按点击排序，0 点击的词取到哪些不固定，这一点未实测）。改后名次基线是 `not_in_top_n`（前 30 名没有），以后的判定只回答「长尾词进没进前 30」，主力词掉了也看不见。
+- 证据：`src/lib/seo-meta/cycle/gate.ts` 的 `deriveTopicMatchedKeyword`；`src/lib/gsc/client.ts` 的 `fetchGscQueriesForPage`；`seo_meta_log` 同上一条（`keyword`、`baseline_rank_status`、`baseline_serp_depth`）；`gsc_query_page_daily` 同上一条（2026-12-15 取数）。
+- 建议的规则或检查：①选中词的曝光不到同页最高相关词的某个比例（如四分之一）就跳过或转人工；②改动当时把这一页曝光前 5 的词和名次一起记下，验收时连它们一起比；③核一次单页取词返回的行和归档表是否一致。
+- 与现有手册关系：印证 playbook-seo-general.md 第九节陷阱一（别把小词换掉大词），新数字：12 对 430；补充第十四节（验收用目标词排名时，还要看没被选中的主力词）。
+
+## 2026-12-15 · 标题长度检查不算网站自动加的后缀，通过检查的标题上线后是 65 个字符
+- 层级：通用·候选（共用检查；目前只有 CTS 一个页面的实例）
+- 发生了什么：W51 上线的新标题本身 53 个字符，过了 60 的上限（PR 4206 的完整性检查）；线上页面的 `<title>` 是它再加 ` | CTS Tours`，共 65 个字符。谷歌会不会截掉这一页，本次没查搜索结果，不下结论。
+- 证据：https://www.ctstours.co.nz/blog/terracotta-warriors-history 页面源码（2026-12-15 读取）；`src/lib/seo-meta/cycle/title-completeness.ts`（`MAX_TITLE_LENGTH = 60`，只量不带后缀的文字）。
+- 建议的规则或检查：长度上限改成「标题 + 这个站实际加的后缀」，后缀按客户配置；或先读线上 `<title>` 算出后缀长度。超了只要求品牌后缀可被截掉、前 60 字符是完整的话，也可以。
+- 与现有手册关系：补充 playbook-seo-general.md 第十二节（超过约 60 字符会截断）。
+
+## 2026-12-15 · 连续 8 轮零上线之后出了第 1 页：靠的是修两个卡点，只修一个不够
+- 层级：客户·CTS（单客户候选）
+- 发生了什么：W41～W46、W49、W50 共 8 轮零上线；W51 上线 1 页。这一页 12-01、12-08 两次卡在「网站文件里标题用双引号、替换程序只认单引号」（PR 4162 修好），W51 首稿又被硬规则拦下，带着理由重写一次后通过（PR 4128）。本轮重写 2 页、救回 1 页。另 1 页 `liziba-station-chongqing-guide` 重写后描述几乎照抄原文（保留了 possibly），判官仍给 0.60；两稿标题都不是原意：首稿超长，二稿「Most Photographed Train」丢了「China's」和「Station」（车站变成了火车）。问题很可能在标题，但判官没给理由，**没法证实**。
+- 证据：`cron_run_logs` `job_name like 'seo-meta-cycle-step%'` 2026-12-07 与 12-14 两轮；`seo_meta_log` 总数 66、最新一行 2026-12-14（2026-12-15 取数）；https://github.com/bigbigraydeng-maker/magic-engine/pull/4128 ；https://github.com/bigbigraydeng-maker/magic-engine/pull/4162
+- 建议的规则或检查：①周回执按「卡在哪一层」分开计数（改不进文件 / 硬规则 / 判官 / 前置闸门），修完一层立刻能看到下一层；②重写时只改被点名的部分，反馈里分开说标题和描述；标题里的限定词（China's、Station 这类）丢了要算丢事实。
+- 与现有手册关系：印证本候选区 11-03 第 2 条、12-01 第 2 条、12-08 第 1、2 条（建议里的前两项已见效）。
