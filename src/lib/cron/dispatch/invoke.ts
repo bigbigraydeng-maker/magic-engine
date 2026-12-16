@@ -48,6 +48,7 @@ const LOADERS: Record<string, () => Promise<RouteModule>> = {
   'social-comment-autoreply': () => import('@/app/api/cron/social-comment-autoreply/route'),
   'factory-publish-worker': () => import('@/app/api/cron/factory-publish-worker/route'),
   'factory-dead-letter-rerun': () => import('@/app/api/cron/factory-dead-letter-rerun/route'),
+  'factory-asset-dual-review-retry': () => import('@/app/api/cron/factory-asset-dual-review-retry/route'),
   'factory-order-scheduler': () => import('@/app/api/cron/factory-order-scheduler/route'),
   'factory-publish-sweeper': () => import('@/app/api/cron/factory-publish-sweeper/route'),
   'factory-worker-sweeper': () => import('@/app/api/cron/factory-worker-sweeper/route'),
