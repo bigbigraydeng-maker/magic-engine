@@ -3,6 +3,8 @@
  * Every check returns pass / fail / unreadable. Anything but pass blocks the launch.
  */
 import type { AdDraft } from '../ad-draft'
+import type { CreativePoolEntry } from '../config'
+import { matchPoolEntry, promoVerdict } from '../promo-window'
 import type { FrameReviewProfile } from './review-profile'
 
 export type CheckStatus = 'pass' | 'fail' | 'unreadable'
@@ -221,6 +223,39 @@ export function checkBlockedAssets(draft: AdDraft, profile: FrameReviewProfile):
     : { key: 'no_blacklisted_media', status: 'fail', detail: `用了黑名单素材：${hits.join('、')}` }
 }
 
+const POOL_VERDICT_WORDS: Record<string, string> = {
+  expired: '推广期已过',
+  not_started: '推广期还没开始',
+  undeclared: '没写推广期',
+  expires_before_use_end: '推广期比投放先结束',
+}
+
+/**
+ * Every creative must be a video the PM already approved into this client's creative pool, inside its
+ * promo window. The client frame says new ad content needs the PM's eyes first; the pool is where that
+ * approval is recorded. A creative with no video (image only) is not in the pool, so it fails: a person
+ * opens those from the go-live card. `pool === null` means the pool could not be read.
+ */
+export function checkPoolApproved(draft: AdDraft, pool: readonly CreativePoolEntry[] | null, today: string): ReviewCheck {
+  const key = 'creative_in_approved_pool'
+  if (pool === null) return { key, status: 'unreadable', detail: '素材池读不到，没法确认素材批过' }
+  const approved = pool.filter((e) => e.status === 'approved')
+  const problems: string[] = []
+  draft.creatives.forEach((c, i) => {
+    const label = c.name || `第 ${i + 1} 条`
+    if (!c.videoId) return void problems.push(`${label} 没有视频，图片素材不在素材池里`)
+    const match = matchPoolEntry(approved, c.videoId)
+    if (match.kind === 'none') return void problems.push(`${label} 的视频 ${c.videoId} 不在已批准的素材池里`)
+    if (match.kind === 'ambiguous') return void problems.push(`${label} 的视频 ${c.videoId} 在素材池里对上了不止一条`)
+    const verdict = promoVerdict(match.entry.promo_window, today)
+    if (verdict !== 'ok') problems.push(`${label} 的视频 ${c.videoId} ${POOL_VERDICT_WORDS[verdict] ?? verdict}`)
+  })
+  if (draft.creatives.length === 0) problems.push('没有创意')
+  return problems.length === 0
+    ? { key, status: 'pass', detail: '每条素材都是已批入池、在推广期内的视频' }
+    : { key, status: 'fail', detail: problems.join('；') }
+}
+
 /**
  * Kinds this line may open by itself: lead forms and message ads. Page likes, partner pages and reels
  * leads were built on the assumption that a person opens them from the go-live card; they stay there.
@@ -259,6 +294,10 @@ export function deterministicChecks(input: {
   pageText: string | null
   producer: string
   reviewer: string
+  /** Client creative pool; null = could not be read. */
+  pool: readonly CreativePoolEntry[] | null
+  /** New Zealand date YYYY-MM-DD, for promo windows. */
+  today: string
 }): ReviewCheck[] {
   const { draft, profile } = input
   return [
@@ -271,6 +310,7 @@ export function deterministicChecks(input: {
     checkPriceWording(draft, profile),
     checkAgainstSite(draft, input.pageText),
     checkBlockedAssets(draft, profile),
+    checkPoolApproved(draft, input.pool, input.today),
   ]
 }
 
