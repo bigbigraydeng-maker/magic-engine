@@ -1,6 +1,8 @@
 # 网站作品集（静态页）
 
-交接单 [#4291](https://github.com/bigbigraydeng-maker/magic-engine/issues/4291) · 12 个站名称、一句话说明与首页截图，可点击进入对应网址。
+交接单 [#4291](https://github.com/bigbigraydeng-maker/magic-engine/issues/4291) 及后续调整 · 各站名称、一句话说明与首页截图，可点击进入对应网址。
+
+公开页：https://client-sites-portfolio.pages.dev/
 
 ## 本地预览
 

@@ -67,9 +67,15 @@ const SITES = [
     image: 'images/workvisas.png',
   },
   {
-    name: 'Compass',
-    description: '布里斯班华人房产数据平台',
-    url: 'https://aucompass.com.au/',
-    image: 'images/compass-au.png',
+    name: 'ChinaExpress',
+    description: '中国到新西兰跨境物流与集运平台',
+    url: 'https://chinaexpress.co.nz/',
+    image: 'images/china-express.png',
+  },
+  {
+    name: 'TradePlus',
+    description: '布里斯班工厂直营 SPC 防水地板批发',
+    url: 'https://tradeplusflooring.com.au/',
+    image: 'images/tradeplus-flooring.png',
   },
 ];
