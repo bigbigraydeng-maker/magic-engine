@@ -24,6 +24,8 @@ import { supabaseAdmin } from '@/lib/supabase'
 import { getValidTokenForConnection } from '@/lib/platform-oauth/token-manager'
 import { checkReplyUnsubscribe } from '@/lib/crm/reply-unsubscribe-gate'
 import { isHumanFollowup } from '@/lib/crm/lead-followup-due'
+import { isAutomatedTouch } from '@/lib/crm/automated-touch'
+import { isQuoteEmailSubject } from '@/lib/crm/advance-after-quote'
 import { callWithRetry, sendMailReply, mailReplyWindow, writeTouchpoint } from '../mail-send'
 
 const INPUT = {
@@ -147,7 +149,7 @@ function mockDb(opts: DbOpts) {
 }
 
 function mockGraph(steps: {
-  createReply?: Array<{ ok: boolean; status?: number; id?: string }>
+  createReply?: Array<{ ok: boolean; status?: number; id?: string; subject?: string }>
   send?: Array<{ ok: boolean; status?: number }>
 }) {
   const createReplySteps = [...(steps.createReply ?? [{ ok: true, id: 'draft-1' }])]
@@ -160,7 +162,7 @@ function mockGraph(steps: {
         return {
           ok: s.ok,
           status: s.status ?? (s.ok ? 201 : 400),
-          json: async () => ({ id: s.id }),
+          json: async () => (s.subject === undefined ? { id: s.id } : { id: s.id, subject: s.subject }),
           text: async () => 'createReply failed',
         }
       }
@@ -515,5 +517,65 @@ describe('writeTouchpoint: who sent decides whether it counts as a person follow
     const r = await sendMailReply({ ...INPUT, sentByEmail: 'system:test-rule' })
     expect(r.ok).toBe(true)
     expect(touchpointUpserts[0]).toMatchObject({ metadata: { automated: true, logged_by_system: 'system:test-rule' } })
+  })
+})
+
+/**
+ * 2026-12-17: staff mail sent from inside the CRM stored no subject. This row wins the idempotency key over the later
+ * mailbox sync, so the subject never arrived and the quote rule (`advance-after-quote.ts`, reads `metadata.subject`
+ * only) never fired for CRM-sent mail.
+ */
+describe('writeTouchpoint: the subject actually sent is stored', () => {
+  const QUOTE_SUBJECT = 'My recommendation for your travel to China - Best of China departing on 11 March 2027'
+  type Row = { source: string; metadata: Record<string, unknown> }
+  /** The same two checks `quoteMailsSent` applies to each stored touch. */
+  const quoteRuleSees = (row: Row) => {
+    const subject = typeof row.metadata.subject === 'string' ? row.metadata.subject.trim() : ''
+    return !isAutomatedTouch(row.source, row.metadata) && isQuoteEmailSubject(subject)
+  }
+
+  it('a reply stores the subject Graph gave the draft, and the quote rule picks it up', async () => {
+    mockDb({ conversation: CONNECTED, lastInboundMessageId: 'm-in', connection: CONNECTION })
+    mockGraph({ createReply: [{ ok: true, id: 'g-quote', subject: QUOTE_SUBJECT }] })
+    const r = await sendMailReply(INPUT)
+    expect(r.ok).toBe(true)
+    const row = touchpointUpserts[0] as Row & { source_ref: string }
+    expect(row.source_ref).toBe('g-quote')
+    expect(row.metadata).toEqual({ automated: false, logged_by: null, subject: QUOTE_SUBJECT })
+    expect(quoteRuleSees(row)).toBe(true)
+  })
+
+  it('a reply whose draft came back without a subject stores no subject key (no guessing)', async () => {
+    mockDb({ conversation: CONNECTED, lastInboundMessageId: 'm-in', connection: CONNECTION })
+    mockGraph({ createReply: [{ ok: true, id: 'g-nosub' }] })
+    const r = await sendMailReply(INPUT)
+    expect(r.ok).toBe(true)
+    const row = touchpointUpserts[0] as Row
+    expect(row.metadata).toEqual({ automated: false, logged_by: null })
+    expect('subject' in row.metadata).toBe(false)
+    expect(quoteRuleSees(row)).toBe(false)
+  })
+
+  it('a new CRM email with a recommendation and a departure date in its subject is picked up via the stored row', async () => {
+    mockDb({})
+    await writeTouchpoint('c1', 'ct1', 'msg-new', 'Hi Andrea, here is my recommendation', 'amy@cts.co.nz', QUOTE_SUBJECT)
+    const row = touchpointUpserts[0] as Row
+    expect(row.source).toBe('microsoft_mail')
+    expect(row.metadata).toEqual({ automated: false, logged_by: null, subject: QUOTE_SUBJECT })
+    expect(quoteRuleSees(row)).toBe(true)
+  })
+
+  it('a system sender keeps its automated marks next to the subject, and stays out of the quote rule', async () => {
+    mockDb({})
+    await writeTouchpoint('c1', 'ct1', 'msg-sys', 'Catalogue', 'system:auto-catalogue', QUOTE_SUBJECT)
+    const row = touchpointUpserts[0] as Row
+    expect(row.metadata).toEqual({ automated: true, logged_by: null, logged_by_system: 'system:auto-catalogue', subject: QUOTE_SUBJECT })
+    expect(quoteRuleSees(row)).toBe(false)
+  })
+
+  it.each([undefined, null, '', '   '])('no known subject (%j) → no subject key', async (subject) => {
+    mockDb({})
+    await writeTouchpoint('c1', 'ct1', 'msg-x', 'Hello', 'amy@cts.co.nz', subject)
+    expect((touchpointUpserts[0] as Row).metadata).toEqual({ automated: false, logged_by: null })
   })
 })
