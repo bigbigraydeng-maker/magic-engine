@@ -22,6 +22,7 @@ import ScorecardSection from './scorecard-section'
 import QualifiedPanel from './qualified-panel'
 import type { GrowthStateView } from './growth-panel'
 import { goalLiveNote } from './growth-panel'
+import { AdsExecutionReviewPanel } from '../_components/AdsExecutionReviewPanel'
 
 type Verdict = 'healthy' | 'watch' | 'alert' | 'insufficient_history' | 'paused'
 
@@ -228,7 +229,9 @@ export function AdsHealthTodayTab(props: TodayTabProps) {
         <HeldCards clientId={clientId} refreshKey={refreshKey + (cardFocus?.nonce ?? 0)} hideWhenEmpty focus={cardFocus} onWaitingCount={setConfirmCardCount} />
       </section>
 
-      {/* 「改完后的成绩」已并进上面的「自动处理记录」（每条带改前 / 改后 7 天）。PM 2026-12-06 */}
+      <div className="mb-6">
+        <AdsExecutionReviewPanel clientId={clientId} variant="today" />
+      </div>
 
       <AdsNextStepCard clientId={clientId} refreshKey={refreshKey} />
 

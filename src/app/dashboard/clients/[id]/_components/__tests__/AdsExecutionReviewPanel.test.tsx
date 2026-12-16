@@ -22,4 +22,21 @@ describe('AdsExecutionReviewPanel', () => {
     })
     vi.unstubAllGlobals()
   })
+
+  it('uses today copy when variant is today', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        success: true,
+        panel: { client_id: CLIENT, limit: 15, generated_at: '2026-11-10T00:00:00.000Z', items: [] },
+      }),
+    }))
+
+    render(<AdsExecutionReviewPanel clientId={CLIENT} variant="today" />)
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: '改后结论' })).toBeTruthy()
+    })
+    vi.unstubAllGlobals()
+  })
 })
