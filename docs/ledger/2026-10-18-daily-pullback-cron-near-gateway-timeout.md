@@ -1,12 +1,14 @@
 ---
 id: 2026-10-18-daily-pullback-cron-near-gateway-timeout
 title: 每天拉广告数据那个任务已经贴着网关超时跑（常态 100-118 秒，10-15 跑到 150 秒越线），再加东西就会开始漏报 —— 按 §11 打分 P2
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-18
 source: session:c668eb35
 verify_by: 2026-10-27
 verify_how: 看两件：①最近 14 天这个任务的耗时有没有再超过 125 秒（库里 cron_run_logs 直接查）②越线那几天 hc-ping 的健康检查有没有收到上报。处理方向是把客户循环拆成分批或改成异步，不是把超时调大。先别急着改，先确认越线频率。
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 生产库实查（10-18）最近 10 轮耗时：10-17=118s · 10-16=109s · 10-15=150s · 其余 100-107s。
 PITFALLS F8 实测的网关掐断线约 125 秒；10-15 那轮服务端跑完了（completed），但发健康检查那一步大概率已经收不到响应。

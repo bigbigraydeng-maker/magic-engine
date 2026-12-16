@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
-import { guardAdmin } from '@/lib/auth/require-admin'
+import { guardGlobalAdmin } from '@/lib/auth/require-admin'
 import {
   loadTodoCounts,
   buildTodoView,
@@ -25,7 +25,7 @@ export const dynamic = 'force-dynamic'
 const LINK_CHECK_BUDGET_MS = 2_500
 
 export async function GET() {
-  const guard = await guardAdmin()
+  const guard = await guardGlobalAdmin()
   if (guard) return guard
 
   const now = new Date()

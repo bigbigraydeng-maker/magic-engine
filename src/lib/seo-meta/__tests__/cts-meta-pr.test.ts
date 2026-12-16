@@ -5,6 +5,9 @@
  */
 
 import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import ts from 'typescript'
 import {
   replaceMetaForSlug,
   readMetaForSlug,
@@ -316,5 +319,76 @@ describe('replaceMetaForSlug — special characters in the NEW text never corrup
     expect(r!.updated).toContain("title: 'Line one Line two Line three'")
     expect(r!.updated).toContain("description: 'Desc one Desc two'")
     expect(r!.updated).not.toMatch(/title: '[^'\n]*\n/)
+  })
+})
+
+describe('double-quoted title / excerpt literals (2026-12-10: three pages failed with slug_not_in_file every week)', () => {
+  // A verbatim copy of the site's data file that holds the three affected pages.
+  const REAL = readFileSync(join(__dirname, 'fixtures', 'cts-blogs-phase3-line-a.txt'), 'utf8')
+  const AFFECTED = ['terracotta-warriors-history', 'xian-street-food-adventure', 'beijing-hutong-culture']
+
+  function parsesAsTypeScript(source: string): boolean {
+    const out = ts.transpileModule(source, { reportDiagnostics: true, compilerOptions: { target: ts.ScriptTarget.ES2020 } })
+    return (out.diagnostics ?? []).length === 0
+  }
+
+  it('reads the current title and excerpt of each affected page, apostrophes intact', () => {
+    expect(readMetaForSlug(REAL, 'terracotta-warriors-history')?.title).toBe("Terracotta Warriors: History, Discovery, and What You'll Actually See")
+    expect(readMetaForSlug(REAL, 'xian-street-food-adventure')?.title).toBe("Xi'an Street Food Adventure: A Guide to the Muslim Quarter")
+    expect(readMetaForSlug(REAL, 'xian-street-food-adventure')?.desc.startsWith("Xi'an's Muslim Quarter")).toBe(true)
+    // Mixed: double-quoted title, single-quoted excerpt with an escaped apostrophe.
+    expect(readMetaForSlug(REAL, 'beijing-hutong-culture')?.title).toBe("Beijing Hutong Culture: A Deep Dive Into Old Peking's Hidden Laneways")
+    expect(readMetaForSlug(REAL, 'beijing-hutong-culture')?.desc.startsWith("Beijing's hutongs")).toBe(true)
+  })
+
+  it.each(AFFECTED)('%s: replaces only that entry, and the file is still valid TypeScript', (slug) => {
+    expect(parsesAsTypeScript(REAL)).toBe(true)
+    const before = readMetaForSlug(REAL, slug)
+    const r = replaceMetaForSlug(REAL, slug, "New Title: It's \"Quoted\"", "New desc — Xi'an's best, \"really\".")
+    expect(r).not.toBeNull()
+    expect(r?.oldTitle).toBe(before?.title)
+    expect(r?.oldDesc).toBe(before?.desc)
+    const updated = r?.updated ?? ''
+    expect(readMetaForSlug(updated, slug)).toEqual({ title: "New Title: It's \"Quoted\"", desc: "New desc — Xi'an's best, \"really\"." })
+    for (const other of AFFECTED.filter((s) => s !== slug).concat(['great-wall-trekking-guide', 'forbidden-city-insider-tips'])) {
+      expect(readMetaForSlug(updated, other)).toEqual(readMetaForSlug(REAL, other))
+    }
+    expect(parsesAsTypeScript(updated)).toBe(true)
+    // Only the two literals changed: every other line of the file is byte-identical.
+    const a = REAL.split('\n')
+    const b = updated.split('\n')
+    expect(b.length).toBe(a.length)
+    expect(a.filter((line, i) => line !== b[i])).toHaveLength(2)
+  })
+
+  it('a template-literal title is still skipped, and a double-quoted string further down is never taken for it', () => {
+    const src = `export const posts = [
+  {
+    slug: 'templated',
+    title: \`Built \${'from'} parts\`,
+    excerpt: "Plain excerpt",
+    content: \`Body\`,
+    tags: ["title: \\"not this\\""],
+  },
+]
+`
+    expect(readMetaForSlug(src, 'templated')).toBeNull()
+    expect(replaceMetaForSlug(src, 'templated', 'X', 'Y')).toBeNull()
+  })
+
+  it('guide style also reads and replaces double-quoted metaTitle / metaDescription', () => {
+    const src = `export const xianGuide = {
+  id: 'guide-xian',
+  slug: 'xian-guide',
+  metaTitle: "Xi'an Travel Guide",
+  metaDescription: "Xi'an in one page.",
+  sections: [{ title: "Don't miss" }],
+};
+`
+    expect(readMetaForSlug(src, 'xian-guide', 'guide')).toEqual({ title: "Xi'an Travel Guide", desc: "Xi'an in one page." })
+    const r = replaceMetaForSlug(src, 'xian-guide', 'New', 'Newer', 'guide')
+    expect(r?.updated).toContain("metaTitle: 'New'")
+    expect(r?.updated).toContain("sections: [{ title: \"Don't miss\" }]")
+    expect(parsesAsTypeScript(r?.updated ?? '')).toBe(true)
   })
 })

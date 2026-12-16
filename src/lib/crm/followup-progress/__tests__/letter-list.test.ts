@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
-import { activityFacts, checkLetterRelease, DEFAULT_LETTER_RULES, letterRequestId, letterStatus, loadLetterList, RELEASE_REFUSAL, type GuestRows, type LetterFacts, type LetterListDeps } from '../letter-list'
+import { activityFacts, checkLetterRelease, DEFAULT_LETTER_RULES, latestStaffMailAt, letterRequestId, letterStatus, loadLetterList, staffMailWaiting, RELEASE_REFUSAL, type GuestRows, type LetterFacts, type LetterListDeps } from '../letter-list'
 import { emptyCounts, type GroupVerdict } from '../groups'
 import type { FollowupProgressDetail } from '../load'
 import type { ContactRowLike, TouchpointRowLike } from '@/lib/crm/contact-model'
 import { buildTouchpointLike } from '@/lib/crm/contact-model'
 import type { ComposePreview } from '@/lib/microsoft/mail-send-new'
+import { bookedIdentity, bookedStageKeys, looseName, normPhone, sameAsBookedGuest, type PersonRow } from '../booked-identity'
 
 const NOW = new Date('2026-11-28T02:00:00Z') // 15:00 on 28 Nov in Auckland
 const TZ = 'Pacific/Auckland'
@@ -114,7 +115,7 @@ describe('letterRequestId', () => {
 
 // ── the loader, with a small world ─────────────────────────────────────────────────────────────────────────────────
 
-type G = { id: string; verdict?: GroupVerdict; engaged?: string; bulk?: number; touches?: TouchpointRowLike[]; sends?: string[]; snooze?: string }
+type G = { id: string; staffAt?: string; verdict?: GroupVerdict; engaged?: string; bulk?: number; touches?: TouchpointRowLike[]; sends?: string[]; snooze?: string }
 const warm: GroupVerdict = { inScope: true, group: 'warm' }
 /** A guest we spoke with 40 days ago and nothing since: the staff list calls this a conversation that went quiet. */
 const quiet = (id: string): TouchpointRowLike[] => [
@@ -130,7 +131,7 @@ function world(guests: G[], over: Partial<LetterListDeps> = {}): LetterListDeps 
     for (const g of guests) {
       if (only !== null && g.id !== only) continue
       verdicts.set(g.id, g.verdict ?? warm)
-      dates.set(g.id, { lastEnquiryAt: ago(60), lastGuestMessageAt: null, lastStaffAt: ago(40), lastEngagedAt: g.engaged ?? ago(3), bulkLast7Days: g.bulk ?? 0 })
+      dates.set(g.id, { lastEnquiryAt: ago(60), lastGuestMessageAt: null, lastStaffAt: g.staffAt ?? ago(40), lastEngagedAt: g.engaged ?? ago(3), bulkLast7Days: g.bulk ?? 0 })
     }
     return { clientId: 'c', at: NOW.toISOString(), counts: emptyCounts(), week: { guestsContactedByStaff: 0, guestsWhoReplied: 0, newEnquiries: 0, movedToQualified: 0, newBookings: 0, takenByAi: 0 }, verdicts, dates }
   }
@@ -146,6 +147,7 @@ function world(guests: G[], over: Partial<LetterListDeps> = {}): LetterListDeps 
     loadProgress: async (only) => detail(only),
     loadGuestRows: async (ids) => rows(ids),
     loadSendTimes: async (ids) => new Map(guests.filter((g) => ids.includes(g.id) && g.sends).map((g) => [g.id, g.sends ?? []])),
+    loadBookedIdentity: async () => bookedIdentity([]),
     countSentSince: async () => 0,
     loadNames: async (ids) => new Map(ids.map((id) => [id, `Guest ${id}`])),
     compose: vi.fn(async () => ok()),
@@ -294,5 +296,236 @@ describe('checkLetterRelease — the judgement again, at the moment of release',
   it('a read error stops the release', async () => {
     const deps = world([{ id: 'a' }])
     await expect(checkLetterRelease({ ...deps, loadGuestRows: async () => { throw new Error('rows unreadable') } }, { contactId: 'a', requestId: 'x' }, NOW)).rejects.toThrow('rows unreadable')
+  })
+})
+
+// ── the same person as a guest who already booked ──────────────────────────────────────────────────────────────────
+
+describe('sameAsBookedGuest', () => {
+  const person = (id: string, over: Partial<PersonRow> = {}): PersonRow => ({ id, display_name: null, primary_email: null, primary_phone: null, ...over })
+  const booked = bookedIdentity([person('b1', { display_name: 'Margaret Thompson', primary_email: 'Marg@Example.com', primary_phone: '+64 21 555 1234' })])
+
+  it('matches by email (case and spaces ignored), by the last digits of the phone, by full name and by loose name', () => {
+    expect(sameAsBookedGuest(person('g', { primary_email: ' marg@example.com ' }), booked)).toBe(true)
+    expect(sameAsBookedGuest(person('g', { primary_phone: '021 555 1234' }), booked)).toBe(true)
+    expect(sameAsBookedGuest(person('g', { display_name: 'margaret  THOMPSON' }), booked)).toBe(true)
+    expect(sameAsBookedGuest(person('g', { display_name: 'Marg Thompson' }), booked)).toBe(true)
+  })
+
+  it('the booked record itself is not its own duplicate', () => {
+    expect(sameAsBookedGuest(person('b1', { primary_email: 'marg@example.com' }), booked)).toBe(false)
+  })
+
+  it('a different person, a short name or an empty field never matches', () => {
+    expect(sameAsBookedGuest(person('g', { display_name: 'Peter Smith', primary_email: 'p@example.com', primary_phone: '+64 21 999 0000' }), booked)).toBe(false)
+    expect(sameAsBookedGuest(person('g', { display_name: 'Ann' }), bookedIdentity([person('b2', { display_name: 'Ann' })]))).toBe(false)
+    expect(sameAsBookedGuest(person('g'), bookedIdentity([person('b3')]))).toBe(false)
+    expect(normPhone('123')).toBe('')
+    expect(looseName('Madonna')).toBe('')
+  })
+})
+
+describe('bookedStageKeys — which of the client\'s own stages mean "already booked"', () => {
+  const st = (stage_key: string, sort_order: number | null, marketing_action: string, is_terminal = false) => ({ stage_key, sort_order, marketing_action, is_terminal })
+  // A generic pipeline: the stage keys are made up, only the order and the actions matter.
+  const pipeline = [
+    st('s1', 10, 'nurture'), st('s2', 20, 'nurture'), st('commit', 40, 'suppress'), st('done', 50, 'won', true),
+    st('later', 60, 'nurture'), st('lost', 80, 'suppress', true), st('after', 90, 'postsale'), st('junk', 100, 'suppress'),
+  ]
+
+  it('won, after-sale, and the stop-marketing step right before won (a deposit with no order yet)', () => {
+    expect([...bookedStageKeys(pipeline)].sort()).toEqual(['after', 'commit', 'done'])
+  })
+
+  it('an end state before won ("not interested") is never booked; neither is a stage without an order', () => {
+    expect(bookedStageKeys([st('lost', 40, 'suppress', true), st('done', 50, 'won', true)])).toEqual(new Set(['done']))
+    expect(bookedStageKeys([st('x', null, 'suppress'), st('done', 50, 'won', true)])).toEqual(new Set(['done']))
+    expect(bookedStageKeys([st('s', 40, 'nurture'), st('done', 50, 'won', true)])).toEqual(new Set(['done']))
+  })
+})
+
+describe('the letter list leaves out the same person as a booked guest', () => {
+  const bookedTwin = async () => bookedIdentity([{ id: 'paid', display_name: 'Someone Else', primary_email: 'dup@example.com', primary_phone: null }])
+
+  it('a quiet guest whose email belongs to a booked guest is counted, never listed or mail-checked', async () => {
+    const compose = vi.fn(async () => ok())
+    const list = await loadLetterList(world([{ id: 'dup' }, { id: 'fine' }], { loadBookedIdentity: bookedTwin, compose }), NOW)
+    expect(list.rows.map((r) => r.contactId)).toEqual(['fine'])
+    expect(list.counts).toMatchObject({ due: 1, same_as_booked: 1 })
+    expect(compose).toHaveBeenCalledTimes(1)
+  })
+
+  it('a booking entered after the page opened stops the release', async () => {
+    const id = (await loadLetterList(world([{ id: 'dup' }]), NOW)).rows[0].requestId
+    const r = await checkLetterRelease(world([{ id: 'dup' }], { loadBookedIdentity: bookedTwin }), { contactId: 'dup', requestId: id }, NOW)
+    expect(r).toMatchObject({ ok: false, reason: 'same_as_booked', message: RELEASE_REFUSAL.same_as_booked })
+  })
+
+  it('no booked list, no letter list: a read error throws', async () => {
+    await expect(loadLetterList(world([{ id: 'a' }], { loadBookedIdentity: async () => { throw new Error('bookings unreadable') } }), NOW)).rejects.toThrow('bookings unreadable')
+  })
+})
+
+// ── our own letter got no answer (PM 2026-12-15) ────────────────────────────────────────────────────────────────────
+
+/** Staff wrote a personal mail from the mailbox `days` ago (the sync stores the other party). */
+const staffMail = (id: string, days: number, over: Partial<TouchpointRowLike> = {}): TouchpointRowLike =>
+  touch({ contact_id: id, channel: 'email', source: 'microsoft_mail', direction: 'outbound', occurred_at: ago(days), metadata: { counterparty: `${id}@example.com` }, ...over })
+const enquiry = (id: string, days = 20): TouchpointRowLike => touch({ contact_id: id, channel: 'meta_lead_form', source: 'meta_lead_form', direction: 'inbound', occurred_at: ago(days) })
+const cold: GroupVerdict = { inScope: true, group: 'cold' }
+
+describe('staffMailWaiting / letterStatus — our personal mail got no answer', () => {
+  const base: LetterFacts = { segment: 'stale_conversation', lastActivityAt: ago(6), callbackAt: null, declined: false, sendTimes: [], lastGuestSignalAt: ago(20), bulkLast7Days: 0, staffMailAt: ago(6) }
+  const st = (over: Partial<LetterFacts>) => letterStatus({ ...base, ...over }, NOW)
+
+  it('due from day 5 to day 14 after the mail, without waiting the quiet days', () => {
+    expect(st({})).toBe('due')
+    expect(st({ staffMailAt: ago(R.staffMailDays), lastActivityAt: ago(R.staffMailDays) })).toBe('due')
+    expect(st({ staffMailAt: ago(R.staffMailDays - 1), lastActivityAt: ago(R.staffMailDays - 1) })).toBe('recent_activity')
+    expect(staffMailWaiting({ staffMailAt: ago(R.staffMailMaxDays), lastActivityAt: ago(R.staffMailMaxDays) }, NOW)).toBe(true)
+    expect(staffMailWaiting({ staffMailAt: ago(R.staffMailMaxDays + 1), lastActivityAt: ago(R.staffMailMaxDays + 1) }, NOW)).toBe(false)
+  })
+
+  it('anything human after the mail, on either side, ends the wait: the ordinary quiet rule applies', () => {
+    expect(st({ lastActivityAt: ago(2) })).toBe('recent_activity')
+    expect(staffMailWaiting({ staffMailAt: ago(6), lastActivityAt: ago(2) }, NOW)).toBe(false)
+  })
+
+  it('no mail on record, or a date that cannot be read: not waiting', () => {
+    expect(staffMailWaiting({ staffMailAt: null, lastActivityAt: ago(6) }, NOW)).toBe(false)
+    expect(staffMailWaiting({ lastActivityAt: ago(6) }, NOW)).toBe(false)
+    expect(staffMailWaiting({ staffMailAt: 'not a date', lastActivityAt: ago(6) }, NOW)).toBe(false)
+    expect(staffMailWaiting({ staffMailAt: ago(6), lastActivityAt: null }, NOW)).toBe(false)
+  })
+
+  it('a "staff mail" the send log knows is the CRM\'s own letter: not waiting, and one per 30 days stops a second one', () => {
+    for (const offsetMin of [0, 10, -10, 29, -300]) {
+      const sendTimes = [new Date(Date.parse(ago(6)) + offsetMin * 60_000).toISOString()]
+      expect(staffMailWaiting({ staffMailAt: ago(6), lastActivityAt: ago(6), sendTimes }, NOW), String(offsetMin)).toBe(false)
+      expect(st({ sendTimes }), String(offsetMin)).toBe('recent_activity')
+    }
+    expect(staffMailWaiting({ staffMailAt: ago(6), lastActivityAt: ago(6), sendTimes: ['not a date'] }, NOW)).toBe(false)
+  })
+
+  it('a letter from before the staff mail does not hold the follow-up back; one sent after it does', () => {
+    expect(st({ sendTimes: [ago(8)] })).toBe('due')
+    expect(st({ sendTimes: [new Date(Date.parse(ago(6)) - 7 * 3_600_000).toISOString()] })).toBe('due')
+    expect(st({ sendTimes: [new Date(Date.parse(ago(6)) + 31 * 60_000).toISOString()] })).toBe('already_written')
+    expect(st({ sendTimes: [ago(3)] })).toBe('already_written')
+  })
+
+  it('while the staff mail is under a week old it counts toward the weekly limit itself', () => {
+    expect(st({ bulkLast7Days: R.weeklyMax - 1 })).toBe('weekly_limit')
+    expect(st({ staffMailAt: ago(8), lastActivityAt: ago(8), bulkLast7Days: R.weeklyMax - 1 })).toBe('due')
+    // two mails in a row from staff, or any other mail on record that week: the send check would refuse
+    expect(st({ mailsLast7Days: R.weeklyMax })).toBe('weekly_limit')
+    expect(st({ mailsLast7Days: R.weeklyMax - 1 })).toBe('due')
+  })
+
+  it('every other reason to stay out still wins', () => {
+    expect(st({ segment: 'replied' })).toBe('staff_today')
+    expect(st({ segment: 'excluded' })).toBe('parked')
+    expect(st({ declined: true })).toBe('declined')
+    expect(st({ callbackAt: ahead(3) })).toBe('callback_set')
+    expect(st({ sendTimes: [ago(80), ago(40)], lastGuestSignalAt: ago(100) })).toBe('no_reply_stop')
+    expect(st({ bulkLast7Days: R.weeklyMax })).toBe('weekly_limit')
+  })
+})
+
+describe('latestStaffMailAt', () => {
+  it('reads only a personal outbound mail written in the mailbox', () => {
+    expect(latestStaffMailAt([staffMail('g', 9), staffMail('g', 6)])).toBe(ago(6))
+    expect(latestStaffMailAt([
+      staffMail('g', 6, { metadata: { counterparty: 'g@example.com', automated: true } }), // an automatic reply
+      staffMail('g', 6, { metadata: {} }), // sent from a CRM template or an AI draft: a follow-up itself
+      staffMail('g', 6, { source: 'mailchimp' }), // a bulk mail
+      staffMail('g', 6, { direction: 'inbound' }),
+      staffMail('g', 6, { channel: 'whatsapp' }),
+      staffMail('g', 6, { metadata: { counterparty: 'g@example.com', subject: 'FW: rooming list' } }), // forwarded to a supplier in the guest's thread
+      staffMail('g', 6, { metadata: { counterparty: 'g@example.com', subject: ' fwd : your enquiry' } }),
+      staffMail('g', 6, { metadata: { counterparty: 'g@example.com', subject: '轉寄：行程' } }),
+    ])).toBeNull()
+    expect(latestStaffMailAt([staffMail('g', 6, { metadata: { counterparty: 'g@example.com', subject: 'RE: Fwd your quote' } })])).toBe(ago(6))
+  })
+})
+
+describe('loadLetterList — guests waiting on our own mail', () => {
+  const waiting = (id: string, days: number, verdict: GroupVerdict = cold): G => ({ id, verdict, staffAt: ago(days), touches: [enquiry(id), staffMail(id, days)] })
+
+  it('listed from the "cold" and "qualified" groups too, first and longest wait first, with the reason', async () => {
+    const list = await loadLetterList(world([{ id: 'quiet' }, waiting('six', 6), waiting('ten', 10, { inScope: true, group: 'qualified' }), waiting('warm7', 7, warm)]), NOW)
+    expect(list.rows.map((r) => [r.contactId, r.reason])).toEqual([['ten', 'staff_mail'], ['warm7', 'staff_mail'], ['six', 'staff_mail'], ['quiet', 'quiet']])
+    expect(list.rows[0].staffMailAt).toBe(ago(10))
+    expect(list.rows[3].staffMailAt).toBeNull()
+    expect(list.counts).toMatchObject({ due: 4, dueStaffMail: 3 })
+  })
+
+  it('not listed: too early, too late (the backlog), answered, rung since, a machine or template mail, other groups', async () => {
+    const compose = vi.fn(async () => ok())
+    const list = await loadLetterList(world([
+      waiting('early', 4),
+      waiting('late', 15),
+      waiting('backlog', 60),
+      { id: 'answered', verdict: cold, staffAt: ago(6), touches: [enquiry('answered'), staffMail('answered', 6), touch({ contact_id: 'answered', channel: 'email', direction: 'inbound', occurred_at: ago(2) })] },
+      { id: 'rung', verdict: cold, staffAt: ago(1), touches: [enquiry('rung'), staffMail('rung', 6), touch({ contact_id: 'rung', channel: 'phone', source: 'twilio', occurred_at: ago(1), metadata: { answered: false, outcome: 'no_answer' } })] },
+      { id: 'template', verdict: cold, staffAt: ago(6), touches: [enquiry('template'), staffMail('template', 6, { metadata: {} })] },
+      { id: 'auto', verdict: cold, staffAt: ago(6), touches: [enquiry('auto'), staffMail('auto', 6, { metadata: { counterparty: 'a@example.com', automated: true } })] },
+      waiting('ai', 6, { inScope: true, group: 'ai' }),
+      waiting('later', 6, { inScope: true, group: 'later' }),
+      waiting('waiting-reply', 6, { inScope: true, group: 'awaiting_reply' }),
+      waiting('booked', 6, { inScope: false, why: 'booked' }),
+      waiting('dnc', 6, { inScope: false, why: 'do_not_contact' }),
+    ], { compose }), NOW)
+    expect(list.rows).toEqual([])
+    expect(compose).not.toHaveBeenCalled()
+    expect(list.counts.due).toBe(0)
+  })
+
+  it('a guest outside the long-quiet group whom nobody contacted lately is not even read', async () => {
+    const loadGuestRows = vi.fn(async () => ({ contacts: [], touches: [], stageMeta: new Map(), siteReading: new Map() }))
+    await loadLetterList(world([{ id: 'c1', verdict: cold }, { id: 'c2', verdict: cold, staffAt: ago(R.staffMailMaxDays + 2) }], { loadGuestRows }), NOW)
+    expect(loadGuestRows).not.toHaveBeenCalled()
+  })
+
+  it('a CRM letter the sync stored like a mailbox mail is not a staff mail: no second letter', async () => {
+    const list = await loadLetterList(world([{ ...waiting('crm', 6), sends: [ago(6)] }, { ...waiting('crmWarm', 6, warm), sends: [ago(6)] }]), NOW)
+    expect(list.rows).toEqual([])
+    expect(list.counts).toMatchObject({ due: 0, recent_activity: 1 })
+  })
+
+  it('guests waiting on our mail never push the list past the daily number', async () => {
+    const many: G[] = []
+    for (let i = 0; i < 15; i++) many.push(waiting(`m${String(i).padStart(2, '0')}`, 8))
+    const list = await loadLetterList(world([{ id: 'quiet' }, ...many]), NOW)
+    expect(list.rows).toHaveLength(R.dailyMax)
+    expect(list.rows.every((r) => r.reason === 'staff_mail')).toBe(true)
+    expect(list.counts).toMatchObject({ due: 16, dueStaffMail: 15, room: R.dailyMax })
+  })
+
+  it('staff wrote twice in a row this week: not listed, the weekly limit would refuse the letter', async () => {
+    const twice: G = { id: 'twice', verdict: cold, staffAt: ago(5), touches: [enquiry('twice'), staffMail('twice', 5), touch({ contact_id: 'twice', channel: 'email', source: 'microsoft_mail', direction: 'outbound', occurred_at: new Date(Date.parse(ago(5)) - 5 * 60_000).toISOString(), metadata: { counterparty: 'twice@example.com' } })] }
+    const list = await loadLetterList(world([twice]), NOW)
+    expect(list.rows).toEqual([])
+    expect(list.counts.weekly_limit).toBe(1)
+  })
+
+  it('the same person as a booked guest is never listed', async () => {
+    const booked = bookedIdentity([{ id: 'other', display_name: 'Someone', primary_email: 'six@example.com', primary_phone: null }])
+    const list = await loadLetterList(world([waiting('six', 6)], { loadBookedIdentity: async () => booked }), NOW)
+    expect(list.rows).toEqual([])
+    expect(list.counts.same_as_booked).toBe(1)
+  })
+
+  it('release judges again: a reply or a call after the page was opened stops the letter; nothing since lets it go', async () => {
+    const g = waiting('six', 6)
+    const list = await loadLetterList(world([g]), NOW)
+    const requestId = list.rows[0].requestId
+    expect(await checkLetterRelease(world([g]), { contactId: 'six', requestId }, NOW)).toEqual({ ok: true })
+    const replied: G = { ...g, touches: [...(g.touches ?? []), touch({ contact_id: 'six', channel: 'email', direction: 'inbound', occurred_at: ago(0) })] }
+    expect(await checkLetterRelease(world([replied]), { contactId: 'six', requestId }, NOW)).toMatchObject({ ok: false, reason: 'not_in_group' })
+    const sentMeanwhile: G = { ...g, sends: [ago(1)] }
+    expect(await checkLetterRelease(world([sentMeanwhile]), { contactId: 'six', requestId }, NOW)).toMatchObject({ ok: false, reason: 'already_written' })
+    const tooLate = waiting('six', 15)
+    expect(await checkLetterRelease(world([tooLate]), { contactId: 'six', requestId }, NOW)).toMatchObject({ ok: false, reason: 'not_in_group' })
   })
 })

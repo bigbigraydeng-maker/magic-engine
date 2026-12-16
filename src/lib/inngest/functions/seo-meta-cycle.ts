@@ -201,6 +201,12 @@ async function runSixSteps(
     checked: step1.checked, improved: step1.improved, regressed: step1.regressed,
     candidates: step2.candidates.length,
     auto_applied: step4.applied.length, manual_routed: step4.routedManual + step1.routedToManual,
+    // 2026-12-08: of the pages whose first draft a fact check blocked, how many got a rewrite and how
+    // many of those ended up changed on the site — "did the rewrite step rescue anything this week".
+    rewrite_attempted: step4.rewrite?.attempted ?? 0,
+    rewrite_rescued: step4.rewrite?.appliedAfterRewrite ?? 0,
+    rewrite_still_blocked: step4.rewrite?.stillBlocked ?? 0,
+    rewrite_passed_not_applied: step4.rewrite?.passedNotApplied ?? 0,
   }
   await step.run('log-step6-receipt', async () => writeStepReceipt(supabaseAdmin, {
     jobName: STEP6_JOB_NAME, clientId, weekKey, status: 'completed',

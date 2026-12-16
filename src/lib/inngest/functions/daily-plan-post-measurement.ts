@@ -39,8 +39,11 @@ import {
 } from '@/lib/campaign/daily-plan-publish'
 import { getStoredPageToken } from '@/lib/meta/token-manager'
 import {
+  engagementNodeFor,
   fetchPostEngagement,
   resolveEngagementGraphObjectId,
+  scrubGraphText,
+  type EngagementNode,
   type EngagementRead,
   type FieldRead,
   type GraphFailure,
@@ -233,14 +236,24 @@ export async function readGraphOnce(
   pageId: string,
   graphObjectId: string,
   fetcher: typeof fetch,
+  node: EngagementNode = 'post',
 ): Promise<GraphReadResult> {
   const token = await getStoredPageToken(clientId, pageId)
   if (!token) return { kind: 'no_token' }
-  const result = await fetchPostEngagement(graphObjectId, token, fetcher)
+  const result = await fetchPostEngagement(graphObjectId, token, fetcher, node)
   if (result.ok) return { kind: 'read', read: result.read }
   return result.failure.kind === 'transient'
     ? { kind: 'transient', failure: result.failure }
     : { kind: 'permanent', failure: result.failure }
+}
+
+/**
+ * 读不到时把报错原文（钥匙已抹）放进回执 `missing.__error`。不改 `reason`：
+ * 待办、面板都按 reason 的固定词翻译，原文塞进去会让它们认不出来。
+ */
+export function errorNote(text: string | null | undefined): Record<string, string> {
+  if (typeof text !== 'string' || text.trim().length === 0) return {}
+  return { __error: scrubGraphText(text) }
 }
 
 export function createMeasureFunction(deps: {
@@ -258,7 +271,7 @@ export function createMeasureFunction(deps: {
       retries: 3,
       // 重试耗尽也要留痕 —— 但 P3：不能把已成功的回执降级成 unmeasurable。
       // RPC 内部铁律 1 保证 ok/partial 不会被 unmeasurable 覆盖，所以这里放心记账。
-      onFailure: async ({ event: failureEvent }) => {
+      onFailure: async ({ event: failureEvent, error }) => {
         const original = (failureEvent.data as { event?: { data?: unknown } })?.event?.data
         const parsed = MeasureDueSchema.safeParse(original)
         if (!parsed.success) return
@@ -279,7 +292,7 @@ export function createMeasureFunction(deps: {
           measuredAt: null,
           status: 'unmeasurable',
           values: {},
-          missing: {},
+          missing: errorNote(error?.message),
           reason: 'retries_exhausted',
         })
       },
@@ -313,7 +326,10 @@ export function createMeasureFunction(deps: {
       // 🔴 P3：把 Graph 读取做成独立的持久 step —— 成功后被 Inngest 记忆化，
       // 后续同一 run 的重试都复用同一份数字，不再重新问 Graph、不再产生 hash 漂移。
       const read = await step.run(`read-graph-${d.window_hours}h`, () =>
-        readGraphOnce(d.client_id, d.page_id, graphObjectId, deps.fetcher ?? fetch),
+        readGraphOnce(
+          d.client_id, d.page_id, graphObjectId, deps.fetcher ?? fetch,
+          engagementNodeFor(graphObjectId, d.post_id),
+        ),
       )
 
       // 到执行时才重新取令牌 —— 发布时能用不代表 72 小时后还能用。
@@ -339,7 +355,8 @@ export function createMeasureFunction(deps: {
 
       if (read.kind === 'transient') {
         // 抛出去让 Inngest 有界重试；耗尽后 onFailure 写 retries_exhausted 回执。
-        throw new Error(`transient:${read.failure.reason}`)
+        const detail = read.failure.detail ? ` ${read.failure.detail}` : ''
+        throw new Error(`transient:${read.failure.reason}${detail}`)
       }
 
       if (read.kind === 'permanent') {
@@ -355,7 +372,7 @@ export function createMeasureFunction(deps: {
             measuredAt: null,
             status: 'unmeasurable',
             values: {},
-            missing: {},
+            missing: errorNote(read.failure.detail),
             reason: read.failure.reason,
             graphCode: read.failure.code,
             graphSubcode: read.failure.subcode,

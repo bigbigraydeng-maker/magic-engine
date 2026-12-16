@@ -71,6 +71,42 @@ export const projects = [
           caption: 'Site photography — October 2026. Includes surrounding properties where visible.',
         },
       },
+      // DECEMBER 2026 UPDATE — supplied by the client (Jason, 2026-12-06) via email with
+      // drone photography and video. Claims below are the client's own words, not verified
+      // independently by us. `date` is when the material was received.
+      update: {
+        eyebrow: 'Development update',
+        heading: 'Development update — December 2026',
+        copy: 'New aerial photography and a short video show Riverside at 115 Park Estate Road as the community continues to take shape. Stage 2 subdivision works are about to be fully completed, with internal roads, footpaths and landscaping beside the watercourse visible across the site.',
+        images: [
+          { src: '/img/riverside/dec-2026/rv-dec-2026-overview.webp', width: 2000, height: 1125, alt: 'Aerial view of Riverside homes, internal roads and the surrounding Rosehill neighbourhood', caption: 'Site photography — December 2026. Includes surrounding properties where visible.' },
+          { src: '/img/riverside/dec-2026/rv-dec-2026-homes-motorway.webp', width: 2000, height: 1125, alt: 'Riverside homes beside the motorway with roads and landscaping in place', caption: 'Site photography — December 2026. Includes surrounding properties where visible.' },
+          { src: '/img/riverside/dec-2026/rv-dec-2026-watercourse-road.webp', width: 2000, height: 1125, alt: 'Completed road and bridge beside the watercourse at Riverside', caption: 'Site photography — December 2026. Includes surrounding properties where visible.' },
+          { src: '/img/riverside/dec-2026/rv-dec-2026-watercourse-landscaping.webp', width: 2000, height: 1125, alt: 'Landscaped watercourse beside new homes at Riverside', caption: 'Site photography — December 2026. Includes surrounding properties where visible.' },
+          { src: '/img/riverside/dec-2026/rv-dec-2026-corridor.webp', width: 2000, height: 1125, alt: 'Aerial view of the Riverside green corridor and internal roads beside the motorway', caption: 'Site photography — December 2026. Includes surrounding properties where visible.' },
+          { src: '/img/riverside/dec-2026/rv-dec-2026-streets.webp', width: 2000, height: 1125, alt: 'Riverside internal streets, new footpaths and homes under construction', caption: 'Site photography — December 2026. Includes surrounding properties where visible.' },
+        ],
+        video: {
+          src: '/vid/rv-dec-2026.mp4',
+          poster: '/img/riverside/dec-2026/rv-dec-2026-video-poster.webp',
+          title: 'Riverside — aerial video, December 2026',
+          caption: 'Aerial video — supplied by the developer, December 2026.',
+        },
+      },
+      // Location & access — same December 2026 client email. Wording follows the client's
+      // message; no dates, figures or Auckland Transport project details beyond what he gave.
+      nearby: {
+        eyebrow: 'Location &amp; access',
+        heading: 'Connected to Drury.',
+        copy: 'Riverside is a 2 minute drive to the new Drury shopping centre and train station. The new McDonald’s and KFC beside the station are nearing completion ahead of opening.',
+        copy2: 'Park Homes is also currently supporting Auckland Transport with an upgrade of the Park Estate Road and Great South Road intersection, which widens the intersection and adds traffic lights to make travel easier for the community.',
+        images: [
+          { src: '/img/drury/dr-dec-2026-road-approach.webp', width: 1600, height: 1200, alt: 'Road in the Drury area leading towards the new McDonald’s and KFC', caption: 'The road towards the new McDonald’s and KFC, December 2026.' },
+          { src: '/img/drury/dr-dec-2026-mcdonalds.webp', width: 1600, height: 1032, alt: 'The new McDonald’s beside the Drury station area', caption: 'The new McDonald’s beside the station, December 2026.' },
+          { src: '/img/drury/dr-dec-2026-kfc.webp', width: 1600, height: 1200, alt: 'The new KFC beside the Drury station area', caption: 'The new KFC beside the station, December 2026.' },
+          { src: '/img/drury/dr-dec-2026-intersection-2.webp', width: 1600, height: 1200, alt: 'Roadside view in the Drury area with road works under way', caption: 'Roadside view in the Drury area, December 2026.' },
+        ],
+      },
       progress: {
         heading: 'Development update — October 2026',
         copy: 'New aerial photography offers a closer look at Riverside as the community develops. The views show housing, internal roads and ongoing construction, including roof framing and scaffolding on homes beside the watercourse. Current listings remain part of the wider 104-home development.',
@@ -323,6 +359,22 @@ export const projects = [
     // client sends; `date` is when the photos were received (never a guessed
     // capture or stage date). Adding an update = adding an entry here.
     progress: [
+      {
+        date: 'December 2026',
+        title: 'Site progress — December 2026',
+        body: 'New aerial photography and a short video show the Greenview site on Reynolds Road, including excavation and timber retaining structures, with the surrounding neighbourhood in view. Further photography will be added as the development progresses.',
+        images: [
+          { src: '/img/greenview/progress/gv-dec-2026-retaining.webp', width: 2000, height: 1125, alt: 'Timber retaining structures and excavation at Greenview on Reynolds Road', caption: 'Site photography — December 2026. Includes surrounding properties where visible.' },
+          { src: '/img/greenview/progress/gv-dec-2026-aerial-1.webp', width: 2000, height: 1125, alt: 'Aerial view of the Greenview site within the surrounding neighbourhood', caption: 'Site photography — December 2026. Includes surrounding properties where visible.' },
+          { src: '/img/greenview/progress/gv-dec-2026-aerial-2.webp', width: 2000, height: 1125, alt: 'Aerial view of the Greenview site and neighbouring streets', caption: 'Site photography — December 2026. Includes surrounding properties where visible.' },
+        ],
+        video: {
+          src: '/vid/gv-dec-2026.mp4',
+          poster: '/img/greenview/progress/gv-dec-2026-video-poster.webp',
+          title: 'Greenview — aerial video, December 2026',
+          caption: 'Aerial video — supplied by the developer, December 2026.',
+        },
+      },
       {
         date: 'October 2026',
         title: 'Site progress — October 2026',

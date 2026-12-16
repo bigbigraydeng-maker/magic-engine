@@ -16,7 +16,7 @@ function sameCard(runClient: string, actionKey: string, clientId: string): boole
   return runClient === clientId && actionKey === CONFIRMATION_ACTION_KEY
 }
 
-async function presentSettled(
+export async function presentSettled(
   deps: KernelDeps,
   runId: string,
   clicker: CardClicker,

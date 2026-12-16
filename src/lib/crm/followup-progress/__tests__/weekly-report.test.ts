@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { buildWeeklyBody, buildWeeklyReport, buildWeeklySubject, GROUP_LABEL_EN, LIST_MAX, listedContactIds, reportName } from '../weekly-report'
 import { emptyCounts, FOLLOWUP_GROUPS, type GroupVerdict } from '../groups'
 import type { FollowupProgressDetail } from '../load'
+import type { StateVerdict } from '../three-states'
 
 const NOW = new Date('2026-11-29T19:00:00Z')
 const TZ = 'Pacific/Auckland'
@@ -152,5 +153,39 @@ describe('the weekly report', () => {
       expect(GROUP_LABEL_EN[g].length).toBeGreaterThan(0)
       expect(html).toContain(GROUP_LABEL_EN[g].replace(/"/g, '&quot;').replace(/&quot;/g, '"'))
     }
+  })
+
+  it('without three states the report leaves the call-list section out', () => {
+    const r = report(1)
+    expect(r.states).toBeNull()
+    expect(buildWeeklyBody(r, TZ)).not.toContain("This week's call list")
+  })
+
+  it('lists the call state by group, newest first, names the guests and counts every state', () => {
+    const d = detail(1)
+    const st = (state: StateVerdict['state'], callGroup: StateVerdict['callGroup'], reactedAt: string | null): StateVerdict => ({ state, callGroup, reactedAt, dialsSince: callGroup === 'second_attempt' ? 1 : 0 })
+    d.states = new Map<string, StateVerdict>([
+      ['n0', st('call', 'new_enquiry', '2026-11-28T00:00:00Z')],
+      ['w1', st('call', 'responded', '2026-11-26T00:00:00Z')],
+      ['s1', st('call', 'second_attempt', '2026-11-27T00:00:00Z')],
+      ['s2', st('call', 'second_attempt', '2026-11-29T00:00:00Z')],
+      ['c1', st('letter', null, null)],
+      ['x1', st('booked', null, null)],
+      ['t1', st('trade', null, null)],
+    ])
+    expect(listedContactIds(d)).toEqual(expect.arrayContaining(['n0', 'w1', 's1', 's2']))
+    expect(listedContactIds(d)).not.toContain('c1')
+    const n = names(d)
+    n.set('s1', 'Guest s1')
+    n.set('s2', 'Guest s2')
+    const r = buildWeeklyReport({ clientName: 'A', day: 'd', detail: d, history: [], names: n, aiReady: null, now: NOW })
+    expect(r.states?.counts).toEqual({ call: 4, letter: 1, booked: 1, trade: 1, out: 0 })
+    expect(r.states?.calls.second_attempt.shown.map((g) => g.contactId)).toEqual(['s2', 's1'])
+    const html = buildWeeklyBody(r, TZ)
+    expect(html).toContain("This week's call list")
+    expect(html).toContain('Second attempt: called once, not reached (2)')
+    expect(html).toContain('Guest s2')
+    expect(html).not.toContain('jane.doe@example.com')
+    expect(html.indexOf("This week's call list")).toBeLessThan(html.indexOf('The last 7 days'))
   })
 })

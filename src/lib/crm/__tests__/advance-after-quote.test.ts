@@ -13,6 +13,7 @@ vi.mock('@/lib/supabase', () => ({ supabaseAdmin: { from: mocks.from } }))
 
 import { advanceContactedAfterQuoteEmail, isQuoteEmailSubject } from '../advance-after-quote'
 import { CALL_REACHED_ACTOR, QUOTE_EMAIL_ACTOR } from '../actors'
+import { sentTouchMetadata, sentTouchMetadataWithSubject } from '@/lib/microsoft/mail-send'
 
 const NOW = new Date('2026-11-01T00:00:00Z')
 const CLIENT = 'client-1'
@@ -215,5 +216,21 @@ describe('advanceContactedAfterQuoteEmail', () => {
   it('skips clients whose pipeline has no quoted stage', async () => {
     const db = stubDb({ stages: ['new', 'contacted', 'deferred', 'no_response', 'traveling_soon'] })
     expect(await advanceContactedAfterQuoteEmail(NOW, db)).toEqual({ candidates: 0, advanced: 0, failed: 0 })
+  })
+})
+
+/**
+ * 2026-12-17: mail sent from inside the CRM is written by `writeTouchpoint` (mail-send.ts) and wins the idempotency key
+ * over the mailbox sync. Its metadata must carry the subject, or this rule never fires for CRM-sent mail.
+ */
+describe('CRM-sent mail (metadata written by the send path)', () => {
+  it('with the subject stored: moves the guest to quoted', async () => {
+    const db = stubDb({ touches: [mail({ metadata: sentTouchMetadataWithSubject('amy@cts.co.nz', QUOTE_SUBJECT) })] })
+    expect(await advanceContactedAfterQuoteEmail(NOW, db)).toEqual({ candidates: 1, advanced: 1, failed: 0 })
+  })
+
+  it('the old shape without a subject: not moved (what production saw before the fix)', async () => {
+    const db = stubDb({ touches: [mail({ metadata: sentTouchMetadata('amy@cts.co.nz') })] })
+    expect((await advanceContactedAfterQuoteEmail(NOW, db)).advanced).toBe(0)
   })
 })

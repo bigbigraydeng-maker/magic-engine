@@ -157,8 +157,14 @@ describe('sendCatalogueEmail', () => {
   it('a render with a gap (no first name on file) or a blocked line does not go out', async () => {
     const gap = deps({ preview: vi.fn(async () => preview({ rendered: { subject: 'S', body: 'B', missing: ['first_name'], problems: [] } })) })
     const result = await sendCatalogueEmail(ARGS, gap)
-    expect(result).toMatchObject({ ok: false, reason: 'catalogue_render_failed' })
-    if (!result.ok) expect(result.message).toContain('first_name')
+    // Only the guest's name is missing: a refusal about this guest, so an unattended batch carries on.
+    expect(result).toMatchObject({ ok: false, reason: 'guest_name_missing' })
+    // Anything else missing as well is the template's problem and keeps the batch-stopping reason.
+    const wider = deps({ preview: vi.fn(async () => preview({ rendered: { subject: 'S', body: 'B', missing: ['first_name', 'sender_name'], problems: [] } })) })
+    const widerResult = await sendCatalogueEmail(ARGS, wider)
+    expect(widerResult).toMatchObject({ ok: false, reason: 'catalogue_render_failed' })
+    if (!widerResult.ok) expect(widerResult.message).toContain('sender_name')
+    expect(wider.send).not.toHaveBeenCalled()
     const blocked = deps({ preview: vi.fn(async () => preview({ blocks: [{ code: 'content_blocked', detail: 'x' }] })) })
     expect(await sendCatalogueEmail(ARGS, blocked)).toMatchObject({ ok: false, reason: 'catalogue_render_failed' })
     expect(gap.send).not.toHaveBeenCalled()

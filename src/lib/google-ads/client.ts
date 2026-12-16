@@ -124,6 +124,37 @@ function buildHeaders(creds: GoogleAdsCreds, accessToken: string): Record<string
 // ── Campaign operations ───────────────────────────────────────────────────────
 
 /**
+ * One-line summary of a Google Ads API error body. The body is pretty-printed
+ * JSON and the reason that matters (e.g. `authorizationError:
+ * USER_PERMISSION_DENIED`) sits after the generic "caller does not have
+ * permission" message, so a plain prefix slice cuts it off. Falls back to the
+ * first 300 characters when the body is not that shape.
+ */
+export function summarizeGoogleAdsError(body: string): string {
+  try {
+    const parsed = JSON.parse(body) as {
+      error?: {
+        status?: string
+        message?: string
+        details?: Array<{ errors?: Array<{ errorCode?: Record<string, unknown>; message?: string }> }>
+      }
+    }
+    const err = parsed.error
+    if (!err) return body.slice(0, 300)
+    const codes = (err.details ?? [])
+      .flatMap(d => d.errors ?? [])
+      .map(e => {
+        const code = Object.entries(e.errorCode ?? {}).map(([k, v]) => `${k}=${String(v)}`).join(',')
+        return [code, e.message].filter(Boolean).join(' — ')
+      })
+      .filter(Boolean)
+    return [err.status, err.message, ...codes].filter(Boolean).join(' | ').slice(0, 600)
+  } catch {
+    return body.slice(0, 300)
+  }
+}
+
+/**
  * List campaigns for a customer account using Google Ads Query Language (GAQL).
  * Returns up to `limit` campaigns, active/paused only (excludes REMOVED).
  */
@@ -162,7 +193,7 @@ export async function listCampaigns(
 
   if (!res.ok) {
     const body = await res.text().catch(() => '')
-    console.error(`[google-ads/client] listCampaigns HTTP ${res.status}:`, body.slice(0, 300))
+    console.error(`[google-ads/client] listCampaigns HTTP ${res.status}:`, summarizeGoogleAdsError(body))
     return []
   }
 
@@ -225,7 +256,7 @@ export async function getCampaign(
 
   if (!res.ok) {
     const body = await res.text().catch(() => '')
-    console.error(`[google-ads/client] getCampaign HTTP ${res.status}:`, body.slice(0, 300))
+    console.error(`[google-ads/client] getCampaign HTTP ${res.status}:`, summarizeGoogleAdsError(body))
     return null
   }
 
@@ -288,7 +319,7 @@ export async function setCampaignStatus(
 
   if (!res.ok) {
     const body = await res.text().catch(() => '')
-    console.error(`[google-ads/client] setCampaignStatus HTTP ${res.status}:`, body.slice(0, 300))
+    console.error(`[google-ads/client] setCampaignStatus HTTP ${res.status}:`, summarizeGoogleAdsError(body))
     return false
   }
 
@@ -330,7 +361,7 @@ export async function setCampaignBudget(
 
   if (!res.ok) {
     const body = await res.text().catch(() => '')
-    console.error(`[google-ads/client] setCampaignBudget HTTP ${res.status}:`, body.slice(0, 300))
+    console.error(`[google-ads/client] setCampaignBudget HTTP ${res.status}:`, summarizeGoogleAdsError(body))
     return false
   }
 
@@ -377,7 +408,7 @@ export async function addCampaignNegativeKeyword(
 
   if (!res.ok) {
     const body = await res.text().catch(() => '')
-    console.error(`[google-ads/client] addCampaignNegativeKeyword HTTP ${res.status}:`, body.slice(0, 300))
+    console.error(`[google-ads/client] addCampaignNegativeKeyword HTTP ${res.status}:`, summarizeGoogleAdsError(body))
     return null
   }
 
@@ -482,8 +513,8 @@ export async function fetchAccountInsightsResult(
 
   if (!res.ok) {
     const body = await res.text().catch(() => '')
-    console.error(`[google-ads/client] fetchAccountInsights HTTP ${res.status}:`, body.slice(0, 300))
-    return { ok: false, status: res.status, reason: body.replace(/\s+/g, ' ').trim().slice(0, 200) || 'empty error body' }
+    console.error(`[google-ads/client] fetchAccountInsights HTTP ${res.status}:`, summarizeGoogleAdsError(body))
+    return { ok: false, status: res.status, reason: summarizeGoogleAdsError(body).slice(0, 300) || 'empty error body' }
   }
 
   const json = (await res.json()) as {
@@ -527,6 +558,121 @@ export async function fetchAccountInsightsResult(
       cpc,
       conversions,
       cpa,
+    },
+  }
+}
+
+// ── Channel spend (for reporting) ────────────────────────────────────────────
+
+/** Spend per campaign channel type over an inclusive date range, in account currency. */
+export interface GoogleAdsChannelSpend {
+  /** YYYY-MM-DD, inclusive, in the account's own time zone (Google segments.date). */
+  from: string
+  to: string
+  /** customer.currency_code, e.g. "NZD"; null when no row came back to carry it. */
+  currency: string | null
+  /** Keyed by campaign.advertising_channel_type as Google returns it ("SEARCH", "VIDEO", ...). Rounded to cents. */
+  byChannel: Record<string, number>
+}
+
+export type GoogleAdsChannelSpendResult =
+  | { ok: true; spend: GoogleAdsChannelSpend }
+  | { ok: false; status: number | null; reason: string }
+
+/**
+ * Fetch spend grouped by campaign advertising channel type over an inclusive
+ * date range. Never throws: a failure comes back as `{ ok: false, status,
+ * reason }` so callers can skip the client without blowing up the run AND
+ * still record why.
+ *
+ * Aggregation is done client-side because Google Ads GAQL only emits one row
+ * per `segments.date`; we sum the daily rows into a single per-channel total.
+ */
+export async function fetchSpendByChannelResult(
+  creds: GoogleAdsCreds,
+  from: string,
+  to: string,
+): Promise<GoogleAdsChannelSpendResult> {
+  const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+  if (!DATE_RE.test(from) || !DATE_RE.test(to) || from > to) {
+    return { ok: false, status: null, reason: `bad date range ${from}..${to}` }
+  }
+
+  let accessToken: string
+  try {
+    accessToken = await getAccessToken(creds)
+  } catch (err) {
+    return { ok: false, status: null, reason: `token refresh failed: ${failureText(err)}` }
+  }
+  const url = `${GOOGLE_ADS_API_BASE}/customers/${creds.customerId}/googleAds:search`
+
+  const query = `
+    SELECT
+      customer.currency_code,
+      campaign.advertising_channel_type,
+      metrics.cost_micros,
+      segments.date
+    FROM campaign
+    WHERE segments.date BETWEEN '${from}' AND '${to}'
+  `.trim()
+
+  let res: Response
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      signal: AbortSignal.timeout(GOOGLE_ADS_REQUEST_TIMEOUT_MS),
+      headers: buildHeaders(creds, accessToken),
+      body: JSON.stringify({ query }),
+    })
+  } catch (err) {
+    console.error('[google-ads/client] fetchSpendByChannel fetch error:', err)
+    return { ok: false, status: null, reason: `request failed: ${failureText(err)}` }
+  }
+
+  if (!res.ok) {
+    const body = await res.text().catch(() => '')
+    console.error(`[google-ads/client] fetchSpendByChannel HTTP ${res.status}:`, summarizeGoogleAdsError(body))
+    return { ok: false, status: res.status, reason: summarizeGoogleAdsError(body).slice(0, 300) || 'empty error body' }
+  }
+
+  const json = (await res.json()) as {
+    results?: Array<{
+      customer?: { currencyCode?: string }
+      campaign?: { advertisingChannelType?: string }
+      metrics?: { costMicros?: string }
+    }>
+    nextPageToken?: string
+  }
+
+  if (typeof json.nextPageToken === 'string' && json.nextPageToken !== '') {
+    return { ok: false, status: null, reason: 'more than one page of rows; not summed' }
+  }
+
+  // Sum daily rows per channel. Google Ads API returns cost_micros as a string
+  // for big ints.
+  const microsByChannel: Record<string, number> = {}
+  let currency: string | null = null
+  for (const row of json.results ?? []) {
+    const channel = row.campaign?.advertisingChannelType || 'UNKNOWN'
+    microsByChannel[channel] = (microsByChannel[channel] ?? 0) + Number(row.metrics?.costMicros ?? 0)
+    if (currency === null) {
+      const code = row.customer?.currencyCode
+      if (typeof code === 'string' && code !== '') currency = code
+    }
+  }
+
+  const byChannel: Record<string, number> = {}
+  for (const [channel, micros] of Object.entries(microsByChannel)) {
+    byChannel[channel] = Math.round((micros / 1_000_000) * 100) / 100
+  }
+
+  return {
+    ok: true,
+    spend: {
+      from,
+      to,
+      currency,
+      byChannel,
     },
   }
 }

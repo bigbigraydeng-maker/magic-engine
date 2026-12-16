@@ -122,6 +122,74 @@ export function isPraiseReplySafe(text: string): boolean {
   return isSafeToAutoSend(t)
 }
 
+/**
+ * Wording in a thank-you that takes for granted the commenter has travelled
+ * with the client: "your trip", "you loved it", "with us", "welcome you back".
+ * Wide on purpose: a draft wrongly caught is replaced by a fixed thank-you.
+ */
+const PRESUMES_A_TRIP = new RegExp(
+  [
+    String.raw`\b(?:with us|join(?:ed|ing)? us|having you|travel+ed|choosing us|chose us|book(?:ed|ing) with)\b`,
+    String.raw`\byour (?:trip|tour|holiday|journey|travels?|experience|time|stay|visit|adventure|memor(?:y|ies)|custom)\b`,
+    String.raw`\byou(?:'ve| have| had)? (?:(?:really|truly|all|both|so) )*(?:had|enjoyed|loved|liked|experienced)\b`,
+    String.raw`\b(?:welcome you back|see you again|back again|again soon|next time|come back|brings? back|memor(?:y|ies)|trip to remember)\b`,
+  ].join('|'),
+  'i',
+)
+const PRESUMES_A_TRIP_CJK = /(?:和|跟|与|同)我们(?:一起|同行)|您的(?:旅程|旅途|行程|旅行|假期|体验)|你的(?:旅程|旅途|行程|旅行|假期|体验)|参团|玩得|再次光临|下次再/
+
+/**
+ * The commenter tells of a trip of their own, in the first person and in the
+ * past: "we did this tour last year", "I went in March", "our guide was
+ * lovely". A first-person word next to a general verb is not enough ("I loved
+ * this", "we were just talking about going"), and neither is someone else's
+ * trip ("my friend went").
+ */
+const OWN_TRIP_TOLD = new RegExp(
+  [
+    // I / we + a verb that only fits having gone.
+    String.raw`\b(?:i|we)(?:'ve| have| had)? (?:(?:just|recently|also|really|both|all|already|actually) )*(?:went|travel+ed|visited|joined|returned|toured|came back|got back|been (?:on|to|there|with|twice|before))\b`,
+    // I / we + a general verb + a trip as its direct object ("did this tour", "had a lovely holiday").
+    String.raw`\b(?:i|we)(?:'ve| have| had)? (?:(?:just|recently|also|really|both|all|already|actually) )*(?:did|took|had|loved|enjoyed) (?:this|that|the|a|an|our|my) (?:[a-z'-]+ )?(?:trip|tour|holiday|journey|cruise)\b`,
+    // "our trip", "my tour guide", "our guide".
+    String.raw`\b(?:my|our) (?:[a-z-]+ ){0,2}(?:trip|tour|holiday|journey|guide)\b`,
+    // "the best holiday I ever had".
+    String.raw`\b(?:trip|tour|holiday|journey) (?:i|we)(?:'ve| have)? (?:ever )?(?:had|did|took|been on)\b`,
+  ].join('|'),
+  'i',
+)
+/** Wishing, planning or looking ahead: a trip talked about this way has not happened. */
+const NOT_YET = /\b(?:would|wish|hope|hoping|want|wanting|one day|someday|some day|can't wait|cannot wait|looking forward|next (?:year|month|week)|upcoming|soon|excited|counting down|booked|starts|planning|plan to|thinking of|thinking about|dream|bucket list|if only|should)\b/i
+const OWN_TRIP_TOLD_CJK = /(?:我|咱)们?(?:去年|上次|之前|以前|刚|已经|也|都)*(?:去过|去了|参加过|参加了|跟过|玩过|报过)/
+const NOT_YET_CJK = /想去|想参加|希望|打算|准备|计划|期待/
+
+function plain(text: string): string {
+  return text.normalize('NFKC').replace(/[’‘]/g, "'")
+}
+
+/** True when the comment itself tells of the writer's own past trip. */
+export function tellsOwnTrip(commentText: string): boolean {
+  const said = plain(commentText)
+  if (NOT_YET.test(said) || NOT_YET_CJK.test(said)) return false
+  return OWN_TRIP_TOLD.test(said) || OWN_TRIP_TOLD_CJK.test(said)
+}
+
+/**
+ * True when a praise reply speaks as if the commenter had travelled with the
+ * client, while the comment itself says nothing of the kind. "This is best"
+ * under a post is a compliment on the post, and must not be answered with
+ * "so glad you had such a great experience with us". With no comment text
+ * given, any such wording counts as presumed.
+ *
+ * Pattern lists lower the odds; they do not make this impossible. The
+ * classifier prompt carries the same rule.
+ */
+export function presumesUnstatedTrip(reply: string, commentText = ''): boolean {
+  const draft = plain(reply)
+  if (!PRESUMES_A_TRIP.test(draft) && !PRESUMES_A_TRIP_CJK.test(draft)) return false
+  return !tellsOwnTrip(commentText)
+}
+
 // ── Zero-claim reply templates ────────────────────────────────────────────────
 // Every template asserts NO operational fact. Tone tuned for an AU/NZ travel
 // brand with an older audience (per client-voice review): at most one emoji,
@@ -138,7 +206,7 @@ function atSite(ctx: ReplyContext): string {
 }
 
 const PRAISE_TEMPLATES: Array<(ctx: ReplyContext) => string> = [
-  (ctx) => `${cap(namePrefix(ctx))}thank you so much — that genuinely means a lot to our team. 🙏`,
+  (ctx) => cap(`${namePrefix(ctx)}thank you so much — that genuinely means a lot to our team. 🙏`),
   (ctx) => `Lovely to hear${nameComma(ctx)}, thank you! We'll pass this on to the team.`,
   (ctx) => `Thanks for the kind words${nameComma(ctx)} — comments like this make our day.`,
 ]

@@ -64,7 +64,7 @@ export function ProgressView({ clientId, progress, history, now }: { clientId: s
   const outTotal = OUT_OF_SCOPE.reduce((n, k) => n + progress.counts.out[k], 0)
   return (
     <>
-      <h1 className="text-lg font-semibold text-me-charcoal">跟进进度</h1>
+      <h1 data-crm-legacy-title className="text-lg font-semibold text-me-charcoal">跟进进度</h1>
       <p className="mb-5 mt-1 text-sm text-me-charcoal/70">
         还没成交、可以联系的客人一共 <strong className="tabular-nums">{progress.counts.inScope}</strong> 位，分成下面几组，点人数能看到这一组是哪些客人。数字是打开这一页时现算的；「比昨天」「比上周」来自{SNAPSHOT_TIME_LABEL}自动记下的数{history.length === 0 ? '，现在还没有记过（第一次记数之后才有对比；近期没有新咨询的客户不记）' : ''}。
       </p>

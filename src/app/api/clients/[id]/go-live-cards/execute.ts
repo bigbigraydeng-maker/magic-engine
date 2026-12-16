@@ -253,7 +253,9 @@ async function reusedSpendDrift(
 }
 
 function allowed(authority: SpendActivationAuthority): boolean {
-  return authority.basis === 'go_live_card' && authority.actorEmail.trim().length > 0 && !!authority.cardRunId
+  if (authority.actorEmail.trim().length === 0 || !authority.cardRunId) return false
+  if (authority.basis === 'go_live_card') return true
+  return authority.basis === 'frame_review_pass' && !!authority.reviewReceiptId
 }
 
 export async function executeConfirmedGoLive(args: {

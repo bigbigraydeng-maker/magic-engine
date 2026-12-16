@@ -20,7 +20,7 @@ function item(id: string, slot: string): NewLiteItem {
 }
 
 function ports(store: InMemoryLiteStore): LiteServicePorts {
-  return { store, adminEmails: { has: (e: string) => e === 'admin@example.com' }, checkFile: async () => 'OK', sendEvent: async () => {} }
+  return { store, adminEmails: { has: (e: string) => e === 'admin@example.com' }, checkFile: async () => 'OK', blockedItems: async () => new Map(), sendEvent: async () => {} }
 }
 
 type Row = Record<string, unknown>

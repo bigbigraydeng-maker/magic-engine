@@ -84,7 +84,18 @@ export type CommentFetchResult =
   | { ok: false; failure: CommentFetchFailure }
 
 interface GraphErrorBody {
-  error?: { message?: string; code?: number; error_subcode?: number; type?: string }
+  error?: {
+    message?: string
+    code?: number
+    error_subcode?: number
+    type?: string
+    /** Meta's own explanation of a refusal, when it sends one. `message` is often only "Invalid parameter". */
+    error_user_title?: string
+    error_user_msg?: string
+    error_data?: unknown
+    is_transient?: boolean
+    fbtrace_id?: string
+  }
 }
 
 function reasonFor(
@@ -226,7 +237,40 @@ function withoutToken(text: string, pageAccessToken: string): string {
   return out.replace(/access_token=[^&\s"']+/gi, 'access_token=[token]')
 }
 
-/** A short, token-free line for a failed Graph call: status, Graph code / subcode / type, start of the message. */
+/** One line, no token, at most `max` characters. Scrub before cutting: a cut through the middle of the token would leave a piece no pattern matches. */
+function scrubbedLine(text: string, pageAccessToken: string, max: number): string {
+  return withoutToken(text, pageAccessToken).replace(/\s+/g, ' ').trim().slice(0, max)
+}
+
+/**
+ * Whatever else Meta said about a refusal, each as a labelled piece. Only the
+ * fields Meta sent appear. Kept because `message` alone is often no more than
+ * "Invalid parameter", which cannot tell "this person cannot be messaged" from
+ * "this message was not accepted".
+ */
+function graphFailureDetail(err: NonNullable<GraphErrorBody['error']>, pageAccessToken: string): string[] {
+  const detail: string[] = []
+  if (typeof err.error_user_title === 'string' && err.error_user_title.trim() !== '') {
+    detail.push(`user_title: ${scrubbedLine(err.error_user_title, pageAccessToken, 120)}`)
+  }
+  if (typeof err.error_user_msg === 'string' && err.error_user_msg.trim() !== '') {
+    detail.push(`user_msg: ${scrubbedLine(err.error_user_msg, pageAccessToken, 240)}`)
+  }
+  if (err.error_data !== undefined && err.error_data !== null) {
+    const data = typeof err.error_data === 'string' ? err.error_data : JSON.stringify(err.error_data)
+    if (data.trim() !== '') detail.push(`data: ${scrubbedLine(data, pageAccessToken, 240)}`)
+  }
+  if (typeof err.is_transient === 'boolean') detail.push(`transient: ${err.is_transient}`)
+  if (typeof err.fbtrace_id === 'string' && err.fbtrace_id.trim() !== '') {
+    detail.push(`trace: ${scrubbedLine(err.fbtrace_id, pageAccessToken, 40)}`)
+  }
+  return detail
+}
+
+/**
+ * A token-free line for a failed Graph call: status, Graph code / subcode /
+ * type, start of the message, then any further explanation Meta gave.
+ */
 function graphFailureSummary(status: number, rawBody: string, pageAccessToken: string): string {
   let parsed: GraphErrorBody | null = null
   try {
@@ -238,10 +282,10 @@ function graphFailureSummary(status: number, rawBody: string, pageAccessToken: s
   const parts = [`HTTP ${status}`]
   if (typeof err?.code === 'number') parts.push(`code ${err.code}`)
   if (typeof err?.error_subcode === 'number') parts.push(`subcode ${err.error_subcode}`)
-  if (typeof err?.type === 'string') parts.push(err.type)
-  // Scrub before cutting: a cut through the middle of the token would leave a piece no pattern matches.
-  const message = withoutToken(typeof err?.message === 'string' ? err.message : rawBody, pageAccessToken)
-  return `${parts.join(' ')}: ${message.replace(/\s+/g, ' ').trim().slice(0, 200)}`
+  if (typeof err?.type === 'string') parts.push(scrubbedLine(err.type, pageAccessToken, 60))
+  const message = scrubbedLine(typeof err?.message === 'string' ? err.message : rawBody, pageAccessToken, 200)
+  const detail = err && typeof err === 'object' ? graphFailureDetail(err, pageAccessToken) : []
+  return [`${parts.join(' ')}: ${message}`, ...detail].join(' | ')
 }
 
 export type PrivateReplyResult = { ok: true } | { ok: false; error: string }
@@ -284,7 +328,10 @@ export async function sendPrivateReply(
 
   const body = await res.text().catch(() => '')
   if (!res.ok || /^\s*\{\s*"error"/.test(body)) {
-    const error = graphFailureSummary(res.status, body, pageAccessToken)
+    // The length of what we tried to send goes on the record too: the row keeps
+    // no copy of an unsent message, and "only the long ones are refused" is one
+    // of the things a person reading these lines needs to be able to see.
+    const error = `${graphFailureSummary(res.status, body, pageAccessToken)} | text ${message.length} chars`
     console.error('[meta/comments] sendPrivateReply failed:', error)
     return { ok: false, error }
   }

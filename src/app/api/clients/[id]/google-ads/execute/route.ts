@@ -1,16 +1,22 @@
 /**
  * POST /api/clients/[id]/google-ads/execute
  *
- * P18.B — Execute a Google Ads action (pause/enable campaign, adjust budget,
- * add negative keyword).
+ * P18.B — Execute a Google Ads action (pause campaign, lower budget, add
+ * negative keyword).
+ *
+ * Internal operators only, and only changes that cannot add spend: every
+ * client shares one manager credential, so this route is a live write path
+ * into the account the moment the developer token is set. Reactivating a
+ * campaign and raising a budget stay with the PM in Google Ads itself (403
+ * `pm_only`), the same line the Meta path holds.
  *
  * Body JSON:
  *   action_type         — 'ads.pause_campaign' | 'ads.adjust_bid' | 'ads.add_negative_keyword'
- *                         | 'google_ads.reactivate_campaign'
  *   campaign_id         — Google Ads campaign ID (numeric string, no dashes)
  *   google_ads_customer_id  — 10-digit account ID (no dashes), e.g. "1234567890"
  *   params?:
- *     new_daily_budget_micros?   — (adjust_bid) new daily budget in micro-units
+ *     new_daily_budget_micros?   — (adjust_bid) new daily budget in micro-units;
+ *                                  must be lower than today's, by at most 20%
  *     budget_resource_name?      — (adjust_bid) e.g. "customers/123/campaignBudgets/456"
  *     keyword_text?              — (add_negative_keyword) keyword string
  *     keyword_match_type?        — (add_negative_keyword) 'BROAD' | 'PHRASE' | 'EXACT'
@@ -19,6 +25,8 @@
  * Responses:
  *   200 { success, actionId, campaignId, before, after }
  *   400 missing required fields
+ *   403 not an internal operator, account not this client's, or a change
+ *       that could add spend (reactivate / budget increase → code pm_only)
  *   422 unsupported action, budget out of safe range, missing budget resource
  *   424 Google Ads credentials not configured
  *   502 Google Ads API call failed
@@ -26,7 +34,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
-import { requirePaidClientAccess } from '@/lib/auth/client-access'
+import { requireOperatorAccess } from '@/lib/auth/client-access'
 import {
   loadGoogleAdsCreds,
   getCampaign,
@@ -39,13 +47,23 @@ import { clientOwnsGoogleAdsAccount } from '@/lib/google-ads/creds-loader'
 import { ADS_ACTION_TYPE } from '@/lib/flywheel/vocabulary'
 import { resolveAndLogAdsExpectedMetric } from '@/lib/flywheel/ads-expected-metric'
 
-// P18.B supported action types
-const SUPPORTED_ACTION_TYPES = new Set([
+// P18.B supported action types — none of them can add spend.
+const SUPPORTED_ACTION_TYPES: ReadonlySet<string> = new Set([
   ADS_ACTION_TYPE.PAUSE_CAMPAIGN,
   ADS_ACTION_TYPE.ADJUST_BID,
   ADS_ACTION_TYPE.ADD_NEGATIVE_KEYWORD,
+])
+
+// Known actions that would add spend: refused here, left to the PM.
+const PM_ONLY_ACTION_TYPES: ReadonlySet<string> = new Set([
   ADS_ACTION_TYPE.REACTIVATE_CAMPAIGN,
 ])
+
+const NEGATIVE_MATCH_TYPES: ReadonlySet<string> = new Set(['BROAD', 'PHRASE', 'EXACT'])
+
+const PM_ONLY_MESSAGE =
+  'This change could add spend, so ME does not make it. ' +
+  'The PM makes it in Google Ads directly.'
 
 interface RouteParams {
   params: { id: string }
@@ -68,7 +86,9 @@ export async function POST(req: NextRequest, { params }: RouteParams): Promise<N
   const clientId = params.id
 
   // ── Auth ─────────────────────────────────────────────────────────────────
-  const access = await requirePaidClientAccess(clientId)
+  // Internal operators only: a paid client's own staff must not be able to
+  // change ads through the shared manager credential.
+  const access = await requireOperatorAccess(clientId)
   if (!access.ok) {
     return NextResponse.json({ error: access.error }, { status: access.status })
   }
@@ -104,8 +124,11 @@ export async function POST(req: NextRequest, { params }: RouteParams): Promise<N
     )
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  if (!SUPPORTED_ACTION_TYPES.has(action_type as any)) {
+  if (PM_ONLY_ACTION_TYPES.has(action_type)) {
+    return NextResponse.json({ error: PM_ONLY_MESSAGE, code: 'pm_only' }, { status: 403 })
+  }
+
+  if (!SUPPORTED_ACTION_TYPES.has(action_type)) {
     return NextResponse.json(
       {
         error: `Unsupported action_type: "${action_type}". Supported: ${Array.from(SUPPORTED_ACTION_TYPES).join(', ')}`,
@@ -170,15 +193,11 @@ export async function POST(req: NextRequest, { params }: RouteParams): Promise<N
     apiSuccess = await setCampaignStatus(creds, campaign_id, 'PAUSED')
     after = { ...before, status: 'PAUSED' }
 
-  } else if (action_type === ADS_ACTION_TYPE.REACTIVATE_CAMPAIGN) {
-    apiSuccess = await setCampaignStatus(creds, campaign_id, 'ENABLED')
-    after = { ...before, status: 'ENABLED' }
-
   } else if (action_type === ADS_ACTION_TYPE.ADJUST_BID) {
     const newMicros = actionParams.new_daily_budget_micros
     const budgetResourceName = actionParams.budget_resource_name
 
-    if (typeof newMicros !== 'number' || newMicros <= 0) {
+    if (typeof newMicros !== 'number' || !Number.isSafeInteger(newMicros) || newMicros <= 0) {
       return NextResponse.json(
         { error: 'params.new_daily_budget_micros (positive integer) is required for adjust_bid' },
         { status: 400 },
@@ -213,6 +232,15 @@ export async function POST(req: NextRequest, { params }: RouteParams): Promise<N
     }
 
     const currentMicros = parseInt(campaign.campaignBudget.amountMicros, 10)
+
+    // Only lowering is allowed. Fails closed when today's budget is unreadable.
+    if (!Number.isFinite(currentMicros) || newMicros >= currentMicros) {
+      return NextResponse.json(
+        { error: PM_ONLY_MESSAGE, code: 'pm_only', current_budget_micros: Number.isFinite(currentMicros) ? currentMicros : null },
+        { status: 403 },
+      )
+    }
+
     const guard = checkBudgetWithinSafeRange(currentMicros, newMicros)
 
     if (!guard.ok) {
@@ -245,6 +273,12 @@ export async function POST(req: NextRequest, { params }: RouteParams): Promise<N
     }
 
     const matchType = actionParams.keyword_match_type ?? 'BROAD'
+    if (!NEGATIVE_MATCH_TYPES.has(matchType)) {
+      return NextResponse.json(
+        { error: "params.keyword_match_type must be 'BROAD', 'PHRASE' or 'EXACT'" },
+        { status: 400 },
+      )
+    }
     const resourceName = await addCampaignNegativeKeyword(
       creds,
       campaign_id,
@@ -282,6 +316,8 @@ export async function POST(req: NextRequest, { params }: RouteParams): Promise<N
         after,
         keyword_text:       actionParams.keyword_text ?? null,
         keyword_match_type: actionParams.keyword_match_type ?? null,
+        // Who made the change: this is an internal-only write path.
+        operator_email:     access.user.email ?? null,
       },
       expected_metric: expectedMetric,
     })

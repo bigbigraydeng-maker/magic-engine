@@ -117,4 +117,31 @@ describe('/api/auth/session-route', () => {
 
     expect(body.redirect).toBe('/dashboard/clients/client-123/execution')
   })
+
+  // A signed-in account with no client relationship falls through to the
+  // requested path, which the login forms then hand to window.location.href.
+  // Browsers read `\` as `/` and drop tabs/newlines, so these must never come
+  // back as the redirect.
+  it.each([
+    '/\\evil.com',
+    '/\t/evil.com',
+    '/%5Cevil.com',
+    '/%2F/evil.com',
+    '/..//evil.com',
+  ])('never returns the off-site path %j to an account with no client relationship', async (next) => {
+    mocks.getUser.mockResolvedValue({ data: { user: { email: 'stranger@example.com' } } })
+    mocks.from
+      .mockReturnValueOnce(accessRows([]))
+      .mockReturnValueOnce({
+        select: vi.fn().mockReturnThis(),
+        eq: vi.fn().mockReturnThis(),
+        limit: vi.fn().mockReturnThis(),
+        maybeSingle: vi.fn().mockResolvedValue({ data: null }),
+      })
+
+    const res = await GET(request(next))
+    const body = await res.json() as { redirect: string }
+
+    expect(body.redirect).toBe('/dashboard')
+  })
 })

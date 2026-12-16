@@ -1,110 +1,75 @@
-import type { SupabaseClient } from '@supabase/supabase-js'
-import type { ManualItem } from '@/lib/pm-todo/manual-item-types'
-
-export const RECEIPTS_KEY = 'ads_predictive_early_warning_receipts'
-export const PATROL_KEY = 'ads_predictive_early_warning_patrol'
-export const TODO_KEY = 'ads_predictive_early_warning_todo'
+/** Per-client switch and thresholds. Human-set only: the cron never writes leads_config (see ./state). */
 
 export const PREDICTIVE_EARLY_WARNING_KEY = 'ads_predictive_early_warning'
 export const PREDICTIVE_EARLY_WARNING_CONFIG_KEY = 'ads_predictive_early_warning_config'
 
 export const DEFAULT_MIN_SPEND_MAJOR = 20
-export const OVER_AVG_NUM = 120
-export const OVER_AVG_DEN = 100
+export const DEFAULT_OVER_PCT = 120
+export const DEFAULT_BASELINE_DAYS = 7
 
-export const WORSEN_RE_ALERT_NUM = 110
-export const WORSEN_RE_ALERT_DEN = 100
+/** Ranges the settings page accepts; a stored value outside its range is ignored. */
+export const EARLY_WARNING_LIMITS = {
+  minSpendMajor: { min: 1, max: 10_000 },
+  overPct: { min: 110, max: 500 },
+  baselineDays: { min: 2, max: 14 },
+} as const
 
 export interface PredictiveEarlyWarningConfig {
   minSpendMajor: number
+  /** Alert when today's cost per result is above this % of the baseline average. */
+  overPct: number
+  baselineDays: number
 }
 
 export function predictiveEarlyWarningEnabled(leadsConfig: unknown): boolean {
-  const root = objectOf(leadsConfig)
-  return root?.[PREDICTIVE_EARLY_WARNING_KEY] === true
+  return objectOf(leadsConfig)?.[PREDICTIVE_EARLY_WARNING_KEY] === true
 }
 
 export function parsePredictiveEarlyWarningConfig(leadsConfig: unknown): PredictiveEarlyWarningConfig {
-  const root = objectOf(leadsConfig)
-  const raw = objectOf(root?.[PREDICTIVE_EARLY_WARNING_CONFIG_KEY])
-  const min = raw?.min_spend_major
-  if (typeof min === 'number' && Number.isFinite(min) && min > 0) {
-    return { minSpendMajor: min }
-  }
-  return { minSpendMajor: DEFAULT_MIN_SPEND_MAJOR }
-}
-
-export interface EntityReceipt {
-  accountDay: string
-  cprMajor: number | null
-  zeroResults: boolean
-}
-export type ReceiptMap = Record<string, EntityReceipt>
-
-export interface PatrolState {
-  accountDay: string
-  lines: string[]
-  skipNote: string | null
-}
-
-export function readReceipts(leadsConfig: unknown): ReceiptMap {
-  const root = objectOf(leadsConfig)
-  const raw = root?.[RECEIPTS_KEY]
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
-  const out: ReceiptMap = {}
-  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    const row = objectOf(v)
-    if (!row || typeof row.accountDay !== 'string') continue
-    out[k] = {
-      accountDay: row.accountDay,
-      cprMajor: typeof row.cprMajor === 'number' ? row.cprMajor : null,
-      zeroResults: row.zeroResults === true,
-    }
-  }
-  return out
-}
-
-export function readPatrolState(leadsConfig: unknown, accountDay: string): PatrolState | null {
-  const raw = objectOf(objectOf(leadsConfig)?.[PATROL_KEY])
-  if (!raw || raw.accountDay !== accountDay) return null
+  const raw = objectOf(objectOf(leadsConfig)?.[PREDICTIVE_EARLY_WARNING_CONFIG_KEY])
   return {
-    accountDay,
-    lines: Array.isArray(raw.lines) ? raw.lines.filter((l): l is string => typeof l === 'string') : [],
-    skipNote: typeof raw.skipNote === 'string' ? raw.skipNote : null,
+    minSpendMajor: inRange(raw?.min_spend_major, 'minSpendMajor') ?? DEFAULT_MIN_SPEND_MAJOR,
+    overPct: inRange(raw?.over_pct, 'overPct') ?? DEFAULT_OVER_PCT,
+    baselineDays: inRange(raw?.baseline_days, 'baselineDays') ?? DEFAULT_BASELINE_DAYS,
   }
 }
 
-export function patrolLineForHeadline(state: PatrolState | null): string | null {
-  if (!state) return null
-  if (state.skipNote) return state.skipNote
-  return state.lines.length > 0 ? state.lines.join('；') : null
+export interface EarlyWarningSettings extends PredictiveEarlyWarningConfig {
+  enabled: boolean
 }
 
-export function readTodoState(
-  leadsConfig: unknown,
-  accountDay: string,
-): { accountDay: string; items: Array<Pick<ManualItem, 'kind' | 'what' | 'how' | 'href'>> } | null {
-  const raw = objectOf(objectOf(leadsConfig)?.[TODO_KEY])
-  if (!raw || raw.accountDay !== accountDay) return null
+export function readEarlyWarningSettings(leadsConfig: unknown): EarlyWarningSettings {
+  return { enabled: predictiveEarlyWarningEnabled(leadsConfig), ...parsePredictiveEarlyWarningConfig(leadsConfig) }
+}
+
+/** Settings-page input -> the two leads_config keys. Any missing or out-of-range field refuses the whole save. */
+export function earlyWarningSettingsPatch(
+  input: unknown,
+): { ok: true; patch: Record<string, unknown> } | { ok: false; error: string } {
+  const o = objectOf(input)
+  if (!o || typeof o.enabled !== 'boolean') return { ok: false, error: '广告预警开关必须是 true / false' }
+  const minSpend = inRange(o.minSpendMajor, 'minSpendMajor')
+  const overPct = inRange(o.overPct, 'overPct')
+  const days = inRange(o.baselineDays, 'baselineDays')
+  if (minSpend === null) return { ok: false, error: '「花到多少才判」要在 1 到 10000 之间' }
+  if (overPct === null || !Number.isInteger(overPct)) return { ok: false, error: '「贵多少算变差」要是 110 到 500 的整数' }
+  if (days === null || !Number.isInteger(days)) return { ok: false, error: '「跟前几天比」要是 2 到 14 的整数' }
   return {
-    accountDay,
-    items: Array.isArray(raw.items) ? (raw.items as Array<Pick<ManualItem, 'kind' | 'what' | 'how' | 'href'>>) : [],
+    ok: true,
+    patch: {
+      [PREDICTIVE_EARLY_WARNING_KEY]: o.enabled,
+      [PREDICTIVE_EARLY_WARNING_CONFIG_KEY]: { min_spend_major: minSpend, over_pct: overPct, baseline_days: days },
+    },
   }
 }
 
-export async function patchLeadsConfigState(
-  sb: SupabaseClient,
-  clientId: string,
-  patch: Record<string, unknown>,
-): Promise<void> {
-  const { data, error } = await sb.from('clients').select('leads_config').eq('id', clientId).maybeSingle()
-  if (error || !data) throw new Error(error?.message ?? 'client missing')
-  const base = objectOf((data as { leads_config?: unknown }).leads_config) ?? {}
-  const { error: wErr } = await sb.from('clients').update({ leads_config: { ...base, ...patch } }).eq('id', clientId)
-  if (wErr) throw new Error(wErr.message)
+function inRange(value: unknown, key: keyof typeof EARLY_WARNING_LIMITS): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null
+  const { min, max } = EARLY_WARNING_LIMITS[key]
+  return value >= min && value <= max ? value : null
 }
 
-function objectOf(value: unknown): Record<string, unknown> | null {
+export function objectOf(value: unknown): Record<string, unknown> | null {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
   return value as Record<string, unknown>
 }

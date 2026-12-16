@@ -1,12 +1,14 @@
 ---
 id: 2026-10-21-crm-today-list-only-valid-leads
 title: CRM「今天要联系」只收有效咨询的客人：机器人来信、供应商推销、媒体邮件自动过滤（PM 亲口交办，P0，交 76 号）
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-21
 source: session:ec90bb17
 verify_by: 2026-10-27
 verify_how: CTS 的「今天要联系」里不再出现机器人来信和供应商推销（例如 guardian-reports、Cuong Nguyen Manh 那两封）；被挪走的人出现在「先放着」并写明原因、能一键拉回；上线前 PM 抽查过干跑名单；抽查 30 个被挪走的人，没有一个是真咨询。
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 PM 2026-10-21 亲口交办：「今天要联系」只自动提取有效咨询的客人，自动过滤 guardian-reports、Cuong Nguyen Manh 这类。两个例子都是 10-15 从公司邮箱进来的单封邮件：前者机器人来信，后者越南地接社来推销合作。
 根因：系统把每封入站邮件一律当新客人放进「今天要联系」（截图 352 人）；现有客人身份分类只按域名分散客、同行、员工，没有「根本不是咨询」这一层。

@@ -8,7 +8,7 @@
 
 import { describe, it, expect } from 'vitest'
 import { decideByCategory, PRAISE_CONFIDENCE_THRESHOLD } from '../comment-classifier'
-import { isSafeToAutoSend, ReplyContext } from '../comment-guardrails'
+import { isSafeToAutoSend, safePraiseReply, ReplyContext } from '../comment-guardrails'
 
 const CTX: ReplyContext = {
   clientName: 'CTS Tours',
@@ -21,6 +21,8 @@ describe('decideByCategory — praise', () => {
     const d = decideByCategory(
       { category: 'praise', confidence: 0.95, purchase_intent: false, praise_reply: 'So glad you loved it, thank you! 🙏' },
       CTX,
+      0,
+      'We did this tour last year and loved it',
     )
     expect(d.replySource).toBe('llm')
     expect(d.publicReply).toContain('thank you')
@@ -67,6 +69,41 @@ describe('decideByCategory — praise', () => {
     )
     expect(noIntent.privateReply).toBeNull()
     expect(noIntent.needsHuman).toBe(false)
+  })
+})
+
+describe('decideByCategory — a praise draft that presumes a trip the comment never mentions', () => {
+  const draft = "That's wonderful to hear! We're so glad you had such a great experience with us. 🙏"
+  const llm = { category: 'praise' as const, confidence: 0.95, purchase_intent: false, praise_reply: draft }
+
+  it('falls back to a fixed thank-you for a bare compliment on the post', () => {
+    const d = decideByCategory(llm, CTX, 0, 'This is best')
+    expect(d.replySource).toBe('fallback')
+    expect(d.publicReply).toBe(safePraiseReply(CTX, 0))
+    expect(d.publicReply).not.toMatch(/experience|with us|your trip/i)
+    expect(d.category).toBe('praise')
+  })
+
+  it('falls back when no comment text is given at all', () => {
+    expect(decideByCategory(llm, CTX).replySource).toBe('fallback')
+  })
+
+  it.each(['I would love to do this tour one day', 'My friend went on this and loved it', 'I loved this'])(
+    'falls back when the comment (%j) is not the writer\'s own past trip',
+    (comment) => {
+      expect(decideByCategory(llm, CTX, 0, comment).replySource).toBe('fallback')
+    },
+  )
+
+  it('a plain thank-you draft is still used for a bare compliment', () => {
+    const d = decideByCategory({ ...llm, praise_reply: 'Thank you so much, that is very kind! 🙏' }, CTX, 0, 'This is best')
+    expect(d.replySource).toBe('llm')
+  })
+
+  it('is kept when the commenter tells of their own trip', () => {
+    const d = decideByCategory(llm, CTX, 0, 'We did this tour last spring and loved it')
+    expect(d.replySource).toBe('llm')
+    expect(d.publicReply).toBe(draft)
   })
 })
 

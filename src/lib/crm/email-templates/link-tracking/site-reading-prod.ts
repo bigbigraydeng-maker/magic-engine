@@ -14,6 +14,8 @@ const MAX_ROWS = 5000
 
 export async function loadSiteReading(db: SupabaseClient, clientId: string, now: Date): Promise<Map<string, SiteReading>> {
   try {
+    // The page-naming facts do not depend on the clicks, so both are requested at once: the CRM lists wait on this.
+    const pageRead = loadPageLabelFacts(db, clientId, now).catch(() => ({ urlPattern: null, hosts: [], facts: null }))
     const since = new Date(now.getTime() - CLICK_LOOKBACK_MS).toISOString()
     const clicks = await db
       .from('crm_email_link_clicks')
@@ -32,8 +34,7 @@ export async function loadSiteReading(db: SupabaseClient, clientId: string, now:
       .eq('client_id', clientId)
       .in('token', [...new Set(rows.map((r) => r.token))])
     if (tokens.error) throw new Error(tokens.error.message)
-    const page = await loadPageLabelFacts(db, clientId, now).catch(() => ({ urlPattern: null, hosts: [], facts: null }))
-    return attachLastClicks(summariseSiteReading(rows, (tokens.data as TokenRead[] | null) ?? [], page, now), rows, now)
+    return attachLastClicks(summariseSiteReading(rows, (tokens.data as TokenRead[] | null) ?? [], await pageRead, now), rows, now)
   } catch (err) {
     console.error('[link-tracking] 读「谁在看官网」失败（名单照常显示，只是没有这一组）:', err instanceof Error ? err.message : err)
     return new Map()
