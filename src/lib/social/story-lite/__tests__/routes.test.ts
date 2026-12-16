@@ -55,7 +55,7 @@ function makePorts(store: InMemoryLiteStore): LiteServicePorts {
   return {
     store,
     adminEmails: new Set(['pm@example.com']),
-    checkFile: async () => 'OK',
+    checkFile: async () => 'OK', blockedItems: async () => new Map(),
     sendEvent: vi.fn(async () => {}),
   }
 }

@@ -562,6 +562,121 @@ export async function fetchAccountInsightsResult(
   }
 }
 
+// ── Channel spend (for reporting) ────────────────────────────────────────────
+
+/** Spend per campaign channel type over an inclusive date range, in account currency. */
+export interface GoogleAdsChannelSpend {
+  /** YYYY-MM-DD, inclusive, in the account's own time zone (Google segments.date). */
+  from: string
+  to: string
+  /** customer.currency_code, e.g. "NZD"; null when no row came back to carry it. */
+  currency: string | null
+  /** Keyed by campaign.advertising_channel_type as Google returns it ("SEARCH", "VIDEO", ...). Rounded to cents. */
+  byChannel: Record<string, number>
+}
+
+export type GoogleAdsChannelSpendResult =
+  | { ok: true; spend: GoogleAdsChannelSpend }
+  | { ok: false; status: number | null; reason: string }
+
+/**
+ * Fetch spend grouped by campaign advertising channel type over an inclusive
+ * date range. Never throws: a failure comes back as `{ ok: false, status,
+ * reason }` so callers can skip the client without blowing up the run AND
+ * still record why.
+ *
+ * Aggregation is done client-side because Google Ads GAQL only emits one row
+ * per `segments.date`; we sum the daily rows into a single per-channel total.
+ */
+export async function fetchSpendByChannelResult(
+  creds: GoogleAdsCreds,
+  from: string,
+  to: string,
+): Promise<GoogleAdsChannelSpendResult> {
+  const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+  if (!DATE_RE.test(from) || !DATE_RE.test(to) || from > to) {
+    return { ok: false, status: null, reason: `bad date range ${from}..${to}` }
+  }
+
+  let accessToken: string
+  try {
+    accessToken = await getAccessToken(creds)
+  } catch (err) {
+    return { ok: false, status: null, reason: `token refresh failed: ${failureText(err)}` }
+  }
+  const url = `${GOOGLE_ADS_API_BASE}/customers/${creds.customerId}/googleAds:search`
+
+  const query = `
+    SELECT
+      customer.currency_code,
+      campaign.advertising_channel_type,
+      metrics.cost_micros,
+      segments.date
+    FROM campaign
+    WHERE segments.date BETWEEN '${from}' AND '${to}'
+  `.trim()
+
+  let res: Response
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      signal: AbortSignal.timeout(GOOGLE_ADS_REQUEST_TIMEOUT_MS),
+      headers: buildHeaders(creds, accessToken),
+      body: JSON.stringify({ query }),
+    })
+  } catch (err) {
+    console.error('[google-ads/client] fetchSpendByChannel fetch error:', err)
+    return { ok: false, status: null, reason: `request failed: ${failureText(err)}` }
+  }
+
+  if (!res.ok) {
+    const body = await res.text().catch(() => '')
+    console.error(`[google-ads/client] fetchSpendByChannel HTTP ${res.status}:`, summarizeGoogleAdsError(body))
+    return { ok: false, status: res.status, reason: summarizeGoogleAdsError(body).slice(0, 300) || 'empty error body' }
+  }
+
+  const json = (await res.json()) as {
+    results?: Array<{
+      customer?: { currencyCode?: string }
+      campaign?: { advertisingChannelType?: string }
+      metrics?: { costMicros?: string }
+    }>
+    nextPageToken?: string
+  }
+
+  if (typeof json.nextPageToken === 'string' && json.nextPageToken !== '') {
+    return { ok: false, status: null, reason: 'more than one page of rows; not summed' }
+  }
+
+  // Sum daily rows per channel. Google Ads API returns cost_micros as a string
+  // for big ints.
+  const microsByChannel: Record<string, number> = {}
+  let currency: string | null = null
+  for (const row of json.results ?? []) {
+    const channel = row.campaign?.advertisingChannelType || 'UNKNOWN'
+    microsByChannel[channel] = (microsByChannel[channel] ?? 0) + Number(row.metrics?.costMicros ?? 0)
+    if (currency === null) {
+      const code = row.customer?.currencyCode
+      if (typeof code === 'string' && code !== '') currency = code
+    }
+  }
+
+  const byChannel: Record<string, number> = {}
+  for (const [channel, micros] of Object.entries(microsByChannel)) {
+    byChannel[channel] = Math.round((micros / 1_000_000) * 100) / 100
+  }
+
+  return {
+    ok: true,
+    spend: {
+      from,
+      to,
+      currency,
+      byChannel,
+    },
+  }
+}
+
 // ── Env-var credential loader ─────────────────────────────────────────────────
 
 /**

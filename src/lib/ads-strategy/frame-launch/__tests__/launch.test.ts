@@ -81,7 +81,11 @@ function fixture(opts: { profile?: boolean; now?: Date; spendPerDay?: number } =
     registry: ACTION_REGISTRY,
     startAt: '2026-12-11T09:00:00.000Z',
     capabilities: (sb) => ({ [CONFIRMATION_ACTION_KEY]: createCapabilities(sb)[CONFIRMATION_ACTION_KEY] }),
-    options: { extraTables: { clients: [{ id: CLIENT_A, name: 'Test Tours' }], ad_daily_insights: spendRows(opts.now ?? NOW, opts.spendPerDay) } },
+    options: { extraTables: {
+      clients: [{ id: CLIENT_A, name: 'Test Tours' }],
+      ad_daily_insights: spendRows(opts.now ?? NOW, opts.spendPerDay),
+      ad_strategy_configs: [{ client_id: CLIENT_A, creative_pool: [{ kind: 'meta_video', ref: 'video-1', status: 'approved', promo_window: { kind: 'evergreen' } }] }],
+    } },
   })
   const policy = (id: string, action_key: string, metadata: Record<string, unknown>) => ({
     id, client_id: CLIENT_A, action_key, mode: 'auto_approve', policy_version: 1, spend_cap_per_run_usd: 0,
@@ -207,6 +211,25 @@ describe('frame auto-launch', () => {
     const r = await runFrameLaunch({ kernel: f.kernel, clientId: CLIENT_A, draftActionId: id, dryRun: false, now: NOW, deps: d })
     expect(r.outcome).toBe('blocked_by_review')
     expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('a video the PM never approved into the pool, or an unreadable pool, never launches', async () => {
+    const f = fixture()
+    const base = draft()
+    const id = await buildDraft(f, { ...base, creatives: [{ ...base.creatives[0], videoId: 'video-not-in-pool' }] })
+    const { d, execute, notify } = deps()
+    const r = await runFrameLaunch({ kernel: f.kernel, clientId: CLIENT_A, draftActionId: id, dryRun: false, now: NOW, deps: d })
+    expect(r.outcome).toBe('blocked_by_review')
+    expect(execute).not.toHaveBeenCalled()
+    expect(notify.mock.calls[0][0]).toMatch(/不在已批准的素材池里/)
+
+    const f2 = fixture()
+    f2.tables.ad_strategy_configs.length = 0
+    const id2 = await buildDraft(f2, draft())
+    const two = deps()
+    const r2 = await runFrameLaunch({ kernel: f2.kernel, clientId: CLIENT_A, draftActionId: id2, dryRun: false, now: NOW, deps: two.d })
+    expect(r2.outcome).toBe('blocked_by_review')
+    expect(two.execute).not.toHaveBeenCalled()
   })
 
   it('a draft not built through the frame entry never launches itself', async () => {

@@ -82,6 +82,13 @@ export const interpretationSchema = z.object({
   evidence_ids: z.array(z.string().uuid()).length(2), recommended_action: z.string().min(1).max(1000),
 }).strict()
 export type Interpretation = z.infer<typeof interpretationSchema>
+/** 跟 `web_intelligence_reserve` 的 fx_stale 判据同一条（按 UTC 日期，31 天内且不在未来）。 */
+export function fxIsCurrent(fxAsOf: string | null | undefined, now = new Date()): boolean {
+  if (!fxAsOf) return false
+  const today = now.toISOString().slice(0, 10)
+  const oldest = new Date(now.getTime() - 31 * 86_400_000).toISOString().slice(0, 10)
+  return fxAsOf >= oldest && fxAsOf <= today
+}
 export function periodKey(now = new Date()): string {
   const parts = new Intl.DateTimeFormat('en-NZ', { timeZone: 'Pacific/Auckland', year: 'numeric', month: '2-digit' }).formatToParts(now)
   return `${parts.find(p => p.type === 'year')!.value}-${parts.find(p => p.type === 'month')!.value}`

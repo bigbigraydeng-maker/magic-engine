@@ -302,6 +302,41 @@ describe('POST /api/clients/[id]/api-keys', () => {
     expect(JSON.stringify(body)).not.toContain('HASHSENTINEL')
   })
 
+  it('desk device purpose issues a key whose only scope is read:device', async () => {
+    grantAdmin()
+    const single = vi.fn().mockResolvedValue({
+      data: { id: KEY_ID, name: 'Desk', key_prefix: 'me_live_PLA', scopes: ['read:device'], created_at: '2026-12-11T00:00:00Z' },
+      error: null,
+    })
+    const insert = vi.fn().mockReturnValue({ select: vi.fn().mockReturnValue({ single }) })
+    mockFrom.mockReturnValue({ insert } as unknown as ReturnType<typeof supabaseAdmin.from>)
+
+    const res = await POST(sameOriginReq('POST', { name: 'Desk', purpose: 'desk_device' }) as never, {
+      params: Promise.resolve({ id: CLIENT_ID }),
+    })
+    expect(res.status).toBe(200)
+    expect(insert.mock.calls[0][0].scopes).toEqual(['read:device'])
+  })
+
+  it('MCP keys keep the database default scope and unknown purposes are refused', async () => {
+    grantAdmin()
+    const single = vi.fn().mockResolvedValue({
+      data: { id: KEY_ID, name: 'MCP', key_prefix: 'me_live_PLA', scopes: ['read:all'], created_at: '2026-12-11T00:00:00Z' },
+      error: null,
+    })
+    const insert = vi.fn().mockReturnValue({ select: vi.fn().mockReturnValue({ single }) })
+    mockFrom.mockReturnValue({ insert } as unknown as ReturnType<typeof supabaseAdmin.from>)
+
+    await POST(sameOriginReq('POST', { name: 'MCP' }) as never, { params: Promise.resolve({ id: CLIENT_ID }) })
+    expect(insert.mock.calls[0][0]).not.toHaveProperty('scopes')
+
+    const bad = await POST(sameOriginReq('POST', { name: 'X', purpose: 'admin' }) as never, {
+      params: Promise.resolve({ id: CLIENT_ID }),
+    })
+    expect(bad.status).toBe(400)
+    expect(insert).toHaveBeenCalledTimes(1)
+  })
+
   // R3 anchor (魏征): response must NOT leak key_hash even if DB returns it.
   // If a future refactor uses `{ ...data, plaintext }` instead of picking
   // fields by name, this test fails immediately.

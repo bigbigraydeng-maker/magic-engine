@@ -37,7 +37,7 @@ import {
   type CampaignDailyPostReviewMeta,
 } from '@/lib/campaign/daily-plan'
 import { CampaignDailyPublishMetaSchema } from '@/lib/campaign/daily-plan-publish'
-import { postChecklistPasses } from '@/lib/social/content-review'
+import { humanRejectedPosts, postFingerprint, postReviewPasses } from '@/lib/campaign/daily-plan-ai-review'
 
 interface ActiveMasterBriefRef {
   id: string
@@ -303,10 +303,10 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
             reason: storedReview.reason,
             reviewed_at: storedReview.reviewed_at,
             is_current: storedReview.verdict !== 'PASS' || (
-              passStillCurrent &&
-              storedReview.reviewer_role === 'admin' &&
-              postChecklistPasses(storedReview.checklist)
+              passStillCurrent && postReviewPasses(storedReview, bundle.post)
             ),
+            // The page must never show an agent's review as a person's.
+            reviewed_by: storedReview.reviewer_role === 'ai-agent' ? 'ai' : 'person',
           }
         : null
       return {
@@ -315,6 +315,8 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
         readiness: computeReadiness({ grounding, bundle, resolvedAssetIds }),
         provenance,
         post_review: postReview,
+        // An agent that reviews this Post sends this back, so a Post edited in between is not approved unseen.
+        post_fingerprint: bundle.post ? postFingerprint(bundle.post) : null,
       }
     })
 
@@ -529,6 +531,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     // window leak into the render (stale window). Rejecting partial writes
     // and replacing wholesale removes both without adding per-bundle
     // grounding, migrations, or a merge/version framework.
+    const rejectedPosts = humanRejectedPosts(existingPlanData)
     const planData: CampaignDailyPlanData = {
       plan_kind: CAMPAIGN_DAILY_PLAN_KIND,
       campaign_id: cmd.campaign_id,
@@ -540,6 +543,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
         received_at: new Date().toISOString(),
         raw_summary: cmd.raw_summary ?? null,
       },
+      ...(rejectedPosts ? { human_rejected_posts: rejectedPosts } : {}),
     }
 
     let planId: string

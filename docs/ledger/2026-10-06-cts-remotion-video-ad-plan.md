@@ -1,12 +1,14 @@
 ---
 id: 2026-10-06-cts-remotion-video-ad-plan
 title: CTS 第一条视频工厂出片做成广告：方案已出，等 PM 点头后只建暂停广告
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-10-06
 source: doc:docs/clients/cts/2026-10-06-remotion-video-ad-plan.md
 verify_by: 2026-10-13
 verify_how: PM 回「做」后按方案第 0–3 步建好暂停广告并回读（视频在官方号 ready、素材是视频类型、广告暂停、组设置前后一致）；激活后 7 天看点击率、看满率和同组每条线索成本，线索少于 5 条不判成败
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 只读摸底已做完（卫青已审，有条件通过），没有任何广告账户写入。推荐：在再营销系列里另建新广告组放 1 条暂停广告，预算占用 $0；激活由 PM 单独批，最早 10/11（系列 10/4 刚被暂停重开，要冻结 7 天）。
 前置条件：先实读主力广告的按钮和留资表单，确认表单里有 27 天团选项（否则停下回来问）。

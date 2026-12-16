@@ -47,6 +47,8 @@ describe('POST followup-letters/release', () => {
     const AI = 'c1d2e3f4-0000-4000-8000-000000000009'
     const link = linkAiLetterForSend as ReturnType<typeof vi.fn>
     expect((await post({ ...good, aiLetterId: AI })).status).toBe(200)
+    // The check is told which AI draft the text came from: unchanged AI text is held to the draft's own rules.
+    expect(checks).toHaveBeenCalledWith(CLIENT, GUEST, { subject: 'Hello', body: 'Kia ora' }, { aiLetterId: AI })
     expect(link.mock.calls[0][1]).toMatchObject({ clientId: CLIENT, contactId: GUEST, aiLetterId: AI, requestId: REQ, actorEmail: 'staff@example.com', subject: 'Hello', body: 'Kia ora' })
     expect(link.mock.invocationCallOrder[0]).toBeLessThan(send.mock.invocationCallOrder[0])
     send.mockClear()
@@ -88,7 +90,8 @@ describe('POST followup-letters/release', () => {
     expect(res.status).toBe(200)
     expect(await res.json()).toMatchObject({ ok: true, duplicate: false })
     expect(still).toHaveBeenCalledWith({ marker: 'deps' }, { contactId: GUEST, requestId: REQ }, expect.any(Date))
-    expect(checks).toHaveBeenCalledWith(CLIENT, GUEST, { subject: 'Hello', body: 'Kia ora' })
+    // No AI draft behind this text.
+    expect(checks).toHaveBeenCalledWith(CLIENT, GUEST, { subject: 'Hello', body: 'Kia ora' }, { aiLetterId: null })
     expect(send).toHaveBeenCalledTimes(1)
     expect(send).toHaveBeenCalledWith({ clientId: CLIENT, contactId: GUEST, actorEmail: 'staff@example.com', requestId: REQ, subject: 'Hello', body: 'Kia ora', expectedRecipient: 'g@example.com', template: null, aiDrafted: true })
   })

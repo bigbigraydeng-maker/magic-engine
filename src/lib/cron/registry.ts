@@ -528,6 +528,11 @@ const CRON_REGISTRY_ENTRIES = [
   // 🔴 schedule 不许手抄：唯一定义在 src/lib/inngest/functions/crm-auto-catalogue.ts 的 CRM_AUTO_CATALOGUE_CRON（去掉 TZ 前缀）。
   { service: 'inngest:cloud-crm-auto-catalogue', jobName: 'crm-auto-catalogue', schedule: '20 * * * *', logsRuns: true, scheduler: 'inngest', addedAt: '2026-12-08' },
 
+  // 倒计时信自动起草：每天新西兰 06:40，对 leads_config.letter_autodraft.mode 为 dry_run / live 的客户，把往后几周还没正文的倒计时信
+  // 照已登记的信改写成草稿（存成停用的第 1 版，不发、不放行）。每轮一行运行记录（summary 里逐封写结果和依据）。新函数，部署后要对 /api/inngest 重新 Sync。
+  // 🔴 schedule 不许手抄：唯一定义在 src/lib/inngest/functions/crm-letter-autodraft.ts 的 CRM_LETTER_AUTODRAFT_CRON（去掉 TZ 前缀）。
+  { service: 'inngest:cloud-crm-letter-autodraft', jobName: 'crm-letter-autodraft', schedule: '40 6 * * *', logsRuns: true, scheduler: 'inngest', addedAt: '2026-12-15' },
+
   // 广告线六站自测：每天新西兰 07:15 拿演示旅行社走一遍六站，推一行到 ME 自己人的 Telegram；回执在本表 summary。
   // 只读写演示旅行社的假账户数据（每轮写完即删），不调广告平台、不外发客户。新函数，部署后要对 /api/inngest 重新 Sync。
   // 🔴 schedule 不许手抄：唯一定义在 src/lib/inngest/functions/ads-line-selftest.ts 的 ADS_LINE_SELFTEST_CRON（去掉 TZ 前缀）。
