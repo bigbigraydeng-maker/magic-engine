@@ -364,7 +364,14 @@ describe('createMailNewDeps', () => {
 describe('recordSent', () => {
   // 2026-12-10: system letters were logged as staff mail because the sender never reached the touch writer.
   it('hands the sender to the touch writer, so a system send can be marked automated', async () => {
-    await createMailNewStore().recordSent({ clientId: 'client-1', contactId: 'contact-1', conversationId: 'cv-1', messageId: 'msg-1', sentByEmail: 'system:auto-catalogue', body: 'Hello' })
-    expect(writeTouchpoint).toHaveBeenCalledWith('client-1', 'contact-1', 'msg-1', 'Hello', 'system:auto-catalogue')
+    await createMailNewStore().recordSent({ clientId: 'client-1', contactId: 'contact-1', conversationId: 'cv-1', messageId: 'msg-1', sentByEmail: 'system:auto-catalogue', body: 'Hello', subject: 'Your catalogue' })
+    expect(writeTouchpoint).toHaveBeenCalledWith('client-1', 'contact-1', 'msg-1', 'Hello', 'system:auto-catalogue', 'Your catalogue')
+  })
+
+  // 2026-12-17: the subject a staff member typed must reach the touch, or the quote rule never sees CRM-sent mail.
+  it('hands the subject the staff member typed to the touch writer', async () => {
+    const subject = 'My recommendation for your travel to China - Best of China departing on 11 March 2027'
+    await createMailNewStore().recordSent({ clientId: 'client-1', contactId: 'contact-1', conversationId: 'cv-1', messageId: 'msg-2', sentByEmail: 'amy@cts.co.nz', body: 'Hi', subject })
+    expect(writeTouchpoint).toHaveBeenCalledWith('client-1', 'contact-1', 'msg-2', 'Hi', 'amy@cts.co.nz', subject)
   })
 })
