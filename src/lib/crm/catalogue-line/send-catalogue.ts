@@ -41,6 +41,9 @@ export type CatalogueRefusal =
   | 'catalogue_expired'
   | 'catalogue_template_invalid'
   | 'catalogue_render_failed'
+  /** This guest has no usable first name, so the greeting cannot be filled. About the guest, not the template:
+   *  the unattended run skips this guest and carries on (2026-12-14: one such guest stopped a batch of 25). */
+  | 'guest_name_missing'
   | 'catalogue_already_sent'
   | 'catalogue_history_unreadable'
 
@@ -80,6 +83,7 @@ const MESSAGES: Record<Exclude<CatalogueRefusal, EligibilityRefusal>, string> = 
   catalogue_expired: '手册已过期，目录没有发出。请等新版手册换上后再发。',
   catalogue_template_invalid: '目录信模板不能用（已停用、要选团、或要手填内容），目录没有发出，请找 Magic Lab 团队。',
   catalogue_render_failed: '目录信生成不完整（缺内容或没过文字检查），目录没有发出。',
+  guest_name_missing: '这位客人没有可用的名字，信开头的称呼填不出来，目录没有发出。请先在客人资料里补上名字。',
   catalogue_already_sent: '这位客人已经发过目录了（或上一封的结果还没确认），没有再发。',
   catalogue_history_unreadable: '暂时查不到这位客人有没有收过目录，目录没有发出，请稍后再试。',
 }
@@ -133,6 +137,7 @@ async function renderCatalogue(args: SendCatalogueArgs, ready: Ready, deps: Cata
   const { missing, problems } = preview.rendered
   // A staff-typed box shows up as missing (no inputs are given): it can never be filled from here.
   if (missing.some((name) => name.startsWith('input.'))) return refuse(409, 'catalogue_template_invalid')
+  if (missing.length > 0 && missing.every((name) => name === 'first_name')) return refuse(409, 'guest_name_missing')
   if (missing.length > 0) return refuse(409, 'catalogue_render_failed', `缺：${missing.join('、')}`)
   if (problems.length > 0 || preview.blocks.length > 0) return refuse(409, 'catalogue_render_failed')
   return { subject: preview.rendered.subject, body: preview.rendered.body, templateVersion: preview.template.version }

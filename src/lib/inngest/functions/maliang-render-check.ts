@@ -27,6 +27,7 @@ import { inngest, CLOUD_FN_PREFIX } from '../client'
 import { supabaseAdmin } from '@/lib/supabase'
 import { cronRunHandle, startCronRunId } from '@/lib/cron/run-logger'
 import { projectFactoryConfig } from '@/lib/factory/client-config'
+import { parseVisualRedlines } from '@/lib/maliang/visual-redlines'
 import { runNineGridCheck, mergeMaliangIntoSnapshot, allowedVideoHosts, type MaliangCheck, type NineGridInput } from '@/lib/maliang/render-check'
 import { runReviewCheckV2 } from '@/lib/maliang/render-check-v2'
 import { dispositionOf, REMOTION_REVIEW_TIMEOUT_MS, runCheckWithTimeout } from '@/lib/maliang/review-disposition'
@@ -80,6 +81,7 @@ export interface MaliangContext {
   expectedCaptions: string[]
   visualNotes: string[]
   logoExpected: boolean
+  visualRedlines: string[]
   snapshot: unknown
 }
 
@@ -155,6 +157,7 @@ export async function readContext(
       expectedCaptions: captions,
       visualNotes: notes,
       logoExpected: logoExpectedFrom(clientRow.factory_config),
+      visualRedlines: parseVisualRedlines(clientRow.factory_config),
       snapshot: postRow.generation_context_snapshot,
     },
   }
@@ -283,6 +286,7 @@ async function runPostReview(
     expectedCaptions: ctx.expectedCaptions,
     visualNotes: ctx.visualNotes,
     logoExpected: ctx.logoExpected,
+    visualRedlines: ctx.visualRedlines,
   }
   const check = await step.run('run-check', () =>
     deps.check({ videoUrl: data.output_url, input, apiKey: deps.apiKey(), allowedHosts: allowedVideoHosts() }),

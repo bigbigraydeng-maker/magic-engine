@@ -1,12 +1,14 @@
 ---
 id: 2026-10-13-social-patrol-auto-takedown-authorized
 title: PM 授权：社媒巡检发现已发图文帖有硬错误可以自动下架，但必须先留完整记录
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-13
 source: session:90a50c3b
 verify_by: 2026-10-20
 verify_how: 社媒日常动态设计稿里有「自动下架与记录」一节，写明先记后做、下架前存原件、证据、只增不改、PM 可见清单、每日上限；缺任何一项不算成
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 范围只限四类硬错误：错价格、错日期、错团名、链接坏；只对 ME 自己发的图文帖；Story 接口删不了，不在此列。
 PM 强调记录很重要：记录写不进去就不许下架，只停后续并告警。

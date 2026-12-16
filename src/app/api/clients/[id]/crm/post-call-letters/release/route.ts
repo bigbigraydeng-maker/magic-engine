@@ -58,7 +58,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     if (!still.ok) return NextResponse.json({ error: still.message, reason: still.reason, final: true }, { status: 409 })
     contactId = still.contactId
     recipient = still.recipient
-    const checked = await checkFollowUpLetter(params.id, contactId, { subject, body })
+    const checked = await checkFollowUpLetter(params.id, contactId, { subject, body }, { postCall: true })
     if (!checked.ok) return NextResponse.json({ error: `这封信现在没法检查，没有发：${checked.message}`, reason: checked.reason }, { status: 409 })
     const failed = checked.checks.filter((c) => c.status === 'fail')
     if (failed.length > 0) {

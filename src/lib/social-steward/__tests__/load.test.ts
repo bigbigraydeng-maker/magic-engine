@@ -11,7 +11,7 @@ vi.mock('@/lib/supabase', () => ({
 }))
 
 import { supabaseAdmin } from '@/lib/supabase'
-import { loadStewardFacts } from '../load'
+import { loadStewardFacts, REVIEW_COUNT_CAP } from '../load'
 import type { StewardInput } from '../types'
 
 const A = 'client-a'
@@ -19,7 +19,7 @@ const OTHER = 'client-other'
 /** 新西兰 12-07 周一 07:25；下一张周卡是 12-14 那一周，周五 12-11 点 */
 const NOW = new Date('2026-12-06T18:25:00Z')
 const ON = { WEEKLY_PACK_APPROVAL_ENABLED: 'true', WEEKLY_PACK_REEL_SCHEDULED_PUBLIC: 'true' }
-const INPUT: StewardInput = { client_id: A, client_name: 'Demo Client', selftest_line: 'line', youtube_connected: true }
+const INPUT: StewardInput = { client_id: A, client_name: 'Demo Client', platform_asks: [{ label: 'Facebook', word: '未知', ask: 'agent_check' }], broken_station: '第 2 站「出片」', youtube_connected: true }
 
 function db(): FakeDb {
   const approved = (id: string, client: string, angle: string, publishOn: string) => ({
@@ -64,7 +64,8 @@ describe('loadStewardFacts', () => {
   it('读出等审条数、周卡点没点、周卡上排了那一周日子的片在 YouTube 走到哪；没排日子的、别的周的、别的客户的都不混进来', async () => {
     setup()
     const f = await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)
-    expect(f.review).toEqual({ pending: 2, capped: false, href: `https://app.magicengine.com.au/dashboard/factory?client=${A}` })
+    expect(f.review).toEqual({ pending: 2, capped: false, href: `https://app.magicengine.com.au/dashboard/factory?client=${A}`, by: 'pm' })
+    expect(f).toMatchObject({ platform_asks: INPUT.platform_asks, broken_station: INPUT.broken_station })
     expect(f.week_card).toMatchObject({ state: 'agreed', week_start: '2026-12-14', week_end: '2026-12-20', approve_on: '2026-12-11', approve_weekday: 5 })
     expect(f.youtube).toMatchObject({ state: 'on', connected: true, card_mode: 'scheduled', truncated: false })
     const films = f.youtube !== 'unread' && f.youtube.state === 'on' ? f.youtube.films : []
@@ -72,6 +73,25 @@ describe('loadStewardFacts', () => {
       ['wo-1', 'Shanghai in 30 seconds', 'needs_link', '2026-12-15'],
       ['wo-2', 'Beijing walls', 'not_uploaded', '2026-12-16'],
     ])
+  })
+
+  it('🔴 广告素材不发布也批不了，不算进「等审」；没写交付类型的照样算成片，也不会被素材挤掉', async () => {
+    const data = db()
+    const asset = (n: number) => ({ id: `m${n}`, client_id: A, status: 'in_review', brief: { remotion: { deliverable: 'asset_only' } } })
+    data.content_work_orders = [
+      ...Array.from({ length: REVIEW_COUNT_CAP + 5 }, (_, i) => asset(i)),
+      { id: 'f1', client_id: A, status: 'in_review', brief: { remotion: { deliverable: 'reel' } } },
+      { id: 'f2', client_id: A, status: 'in_review', brief: { remotion: {} } },
+      { id: 'f3', client_id: A, status: 'in_review', brief: {} },
+    ]
+    setup(data)
+    expect((await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)).review).toMatchObject({ pending: 3, capped: false })
+  })
+
+  it('工单读不到 → 等审条数是「读不到」，不是 0', async () => {
+    const fake = setup()
+    fake.failTables.add('content_work_orders')
+    expect((await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)).review).toBe('unread')
   })
 
   it('🔴 只读、点名列、每条读都按这个客户过滤', async () => {
@@ -144,13 +164,22 @@ describe('loadStewardFacts', () => {
     expect(f.week_card).toMatchObject({ state: 'agreed' })
   })
 
-  it('🔴 客户设置读不到 → 周卡和 YouTube 记「读不到」，等审照读', async () => {
+  it('🔴 谁审看客户自己的开关：明确写 true 才归 AI；没写、写错都归人', async () => {
+    for (const [config, by] of [[{ ai_review: { enabled: true } }, 'agent'], [{ ai_review: { enabled: 'true' } }, 'pm'], [{ ai_review: true }, 'pm'], [{}, 'pm'], [null, 'pm']] as const) {
+      const data = db()
+      ;(data.clients as Array<Record<string, unknown>>)[0].factory_config = config
+      setup(data)
+      expect((await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)).review, JSON.stringify(config)).toMatchObject({ pending: 2, by })
+    }
+  })
+
+  it('🔴 客户设置读不到 → 不知道该谁审，等审、周卡、YouTube 都记「读不到」，不猜', async () => {
     const fake = setup()
     fake.failTables.add('clients')
     const f = await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)
     expect(f.week_card).toBe('unread')
     expect(f.youtube).toBe('unread')
-    expect(f.review).toMatchObject({ pending: 2 })
+    expect(f.review).toBe('unread')
   })
 
   it('YouTube 回执读不到 → YouTube 记「读不到」，不当成「还没传」', async () => {
@@ -158,4 +187,66 @@ describe('loadStewardFacts', () => {
     fake.failTables.add('youtube_publish_receipts')
     expect((await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)).youtube).toBe('unread')
   })
+
+  describe('图文常设授权那一块', () => {
+    const STANDING = { image_post_auto_authorize: { enabled: true, basis: 'PM said so' }, weekly_pack: { approve_weekday: 5 } }
+    const run = (startedAt: string, finished: boolean, summary: unknown) => ({
+      id: startedAt, job_name: 'daily-plan-auto-publish', started_at: startedAt, finished_at: finished ? startedAt : null, summary,
+    })
+    const withStanding = (logs: unknown[]) => {
+      const data = db()
+      ;(data.clients as Array<Record<string, unknown>>)[0].publishing_calendar_config = STANDING
+      data.cron_run_logs = logs as never
+      return data
+    }
+
+    it('没开常设授权 → 记「没开」，不去读运行记录', async () => {
+      const fake = setup()
+      const f = await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)
+      expect(f.image_posts).toEqual({ state: 'off' })
+      expect(fake.ops.some((o) => o.table === 'cron_run_logs')).toBe(false)
+    })
+
+    it('开着 → 取最近跑完的一轮，只列这个客户要人动手的', async () => {
+      setup(withStanding([
+        run('2026-12-06T18:20:00Z', false, {}),
+        run('2026-12-06T17:20:00Z', true, {
+          records: [{ client_id: A, plan_id: 'p1', date: '2026-12-08', mode: 'live', result: 'blocked', reason: 'POST_TIME_TOO_CLOSE' }],
+          auto_authorize: { records: [
+            { client_id: A, plan_id: 'p2', result: 'skipped', reason: 'PLAN_NOT_REVIEWED', dates: ['2026-12-09'] },
+            { client_id: OTHER, plan_id: 'p9', result: 'skipped', reason: 'PLAN_NOT_REVIEWED', dates: ['2026-12-09'] },
+          ] },
+        }),
+      ]))
+      const f = await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)
+      expect(f.image_posts).toMatchObject({ state: 'on', practice: false, href: `https://app.magicengine.com.au/dashboard/clients/${A}/daily-plan` })
+      const issues = f.image_posts !== 'unread' && f.image_posts?.state === 'on' ? f.image_posts.issues : []
+      expect(issues.map((i) => [i.plan_id, i.dates])).toEqual([['p2', ['2026-12-09']], ['p1', ['2026-12-08']]])
+    })
+
+    it('🔴 昨晚「不确定发没发」的那天也列出来（每小时记录只看今天往后）', async () => {
+      const data = withStanding([run('2026-12-06T17:20:00Z', true, { records: [] })])
+      ;(data as Record<string, unknown>).daily_plan_auto_publish_attempts = [
+        { client_id: A, plan_id: 'p1', date: '2026-12-06', status: 'unknown_outcome' },
+        { client_id: A, plan_id: 'p1', date: '2026-12-05', status: 'unknown_outcome' },
+        { client_id: OTHER, plan_id: 'p9', date: '2026-12-06', status: 'unknown_outcome' },
+      ]
+      setup(data)
+      const f = await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)
+      const issues = f.image_posts !== 'unread' && f.image_posts?.state === 'on' ? f.image_posts.issues : []
+      expect(issues.map((i) => [i.plan_id, i.dates])).toEqual([['p1', ['2026-12-06']]])
+    })
+
+    it('🔴 发布尝试记录读不到 → 读不到，不当成没事', async () => {
+      const fake = setup(withStanding([run('2026-12-06T17:20:00Z', true, { records: [] })]))
+      fake.failTables.add('daily_plan_auto_publish_attempts')
+      expect((await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)).image_posts).toBe('unread')
+    })
+
+    it('🔴 两小时内没有跑完的一轮 → 读不到，不当成没事', async () => {
+      setup(withStanding([run('2026-12-06T10:20:00Z', true, {})]))
+      expect((await loadStewardFacts(supabaseAdmin, INPUT, NOW, ON)).image_posts).toBe('unread')
+    })
+  })
 })
+

@@ -31,6 +31,7 @@ import { readPageMetrics } from '@/lib/seo/post-publish-monitor-store'
 import { persistZhugeActions } from '@/lib/zhuge/action-persister'
 import type { PriorityAction, ZhugeOutput } from '@/lib/zhuge/types'
 import { checkFactPreservation } from './fact-check'
+import { checkTitleComplete } from './title-completeness'
 import { checkHardFactsPreserved, listHardFacts } from './hard-fact-check'
 import { checkTitleOnTopic, GATE_REASON, resolveGscSiteUrl, runGateForCandidate } from './gate'
 import { fromGscPages, mergeCandidates, type RawGscPage } from './candidates'
@@ -40,8 +41,8 @@ import {
   DEFAULT_MAX_FACT_REWRITES,
   describeAttempts,
   draftFingerprint,
+  earnsRewrite,
   HARD_MAX_FACT_REWRITES,
-  isFactBlock,
   summariseRewrites,
   type MetaCycleDraftAttempt,
   type RewriteSummary,
@@ -382,7 +383,6 @@ export interface Step4Result {
   rewrite?: RewriteSummary
 }
 
-const AI_META_MAX_TITLE = 60
 const AI_META_MAX_DESC = 155
 
 export type GenerateMetaFn = (input: MetaGenerationInput) => Promise<{ title: string; desc: string }>
@@ -405,7 +405,8 @@ async function generateWithFactRetry(
   const factOptions = { ignoreTerms: brandTerms }
   const factsToKeep = listHardFacts(oldTitle, oldDesc, factOptions)
   const first = await generateMeta({ ...baseInput, currentTitle: oldTitle, currentDesc: oldDesc, factsToKeep })
-  const firstTitle = first.title.slice(0, AI_META_MAX_TITLE)
+  // Titles are never cut to length: an over-long one is blocked by checkTitleComplete instead.
+  const firstTitle = first.title.trim()
   const firstDesc = first.desc.slice(0, AI_META_MAX_DESC)
   const firstCheck = checkHardFactsPreserved(oldTitle, oldDesc, firstTitle, firstDesc, factOptions)
   if (firstCheck.consistent) return { title: firstTitle, desc: firstDesc }
@@ -417,7 +418,7 @@ async function generateWithFactRetry(
     factsToKeep,
     retryFeedback: firstCheck.reason,
   })
-  return { title: retry.title.slice(0, AI_META_MAX_TITLE), desc: retry.desc.slice(0, AI_META_MAX_DESC) }
+  return { title: retry.title.trim(), desc: retry.desc.slice(0, AI_META_MAX_DESC) }
 }
 
 /** The "preview failed / slug not editable" proposal record — shared by both preview calls. */
@@ -467,6 +468,7 @@ interface DraftReview {
  *      fails the AI judge is never called.
  *   4. AI judge (Jev) — the primary defence against semantic reversals the regex
  *      can't see. Fail-closed.
+ *   5. finished-title check (2026-12-11) — half a sentence or over the length limit. Zero cost.
  */
 async function reviewDraft(
   ctx: DraftContext,
@@ -474,7 +476,7 @@ async function reviewDraft(
   attemptNo: number,
   kind: MetaCycleDraftAttempt['kind'],
 ): Promise<DraftReview> {
-  const title = draft.title.slice(0, AI_META_MAX_TITLE)
+  const title = draft.title.trim()
   const desc = draft.desc.slice(0, AI_META_MAX_DESC)
   const blocked = (blockedBy: MetaCycleDraftAttempt['blockedBy'], reason: string, old = { title: '', desc: '' }, facts: { droppedFacts: string[]; addedFacts: string[] } = { droppedFacts: [], addedFacts: [] }): DraftReview => ({
     attempt: { attempt: attemptNo, kind, title, desc, passed: false, blockedBy, reason, ...facts },
@@ -503,6 +505,10 @@ async function reviewDraft(
 
   const judge = await checkFactPreservation(old.title, old.desc, title, desc)
   if (!judge.consistent) return blocked('ai_fact_judge', judge.reason, old)
+
+  // Last on purpose (2026-12-11): it can only add a block, so a draft with a fact problem is still reported as one.
+  const completeness = checkTitleComplete(title)
+  if (!completeness.complete) return blocked('incomplete_title', completeness.reason, old)
 
   return {
     attempt: { attempt: attemptNo, kind, title, desc, passed: true, blockedBy: null, reason: judge.reason, droppedFacts: [], addedFacts: [] },
@@ -535,7 +541,7 @@ async function rewriteWhileFactBlocked(
   const attempts = [first.attempt]
   let final = first
 
-  for (let n = 1; n <= maxRewrites && isFactBlock(final.attempt); n++) {
+  for (let n = 1; n <= maxRewrites && earnsRewrite(final.attempt); n++) {
     const rejected = final.attempt
     const stub = { attempt: n + 1, kind: 'rewrite' as const, passed: false, droppedFacts: [], addedFacts: [] }
     let draft: { title: string; desc: string }
@@ -549,7 +555,7 @@ async function rewriteWhileFactBlocked(
       attempts.push({ ...stub, title: '', desc: '', blockedBy: 'generation_failed', reason: err instanceof Error ? err.message : String(err) })
       break
     }
-    const title = draft.title.slice(0, AI_META_MAX_TITLE)
+    const title = draft.title.trim()
     const desc = draft.desc.slice(0, AI_META_MAX_DESC)
     // Compared with case, spacing and punctuation folded away, so a blocked draft cannot be re-asked with a full stop added.
     const fingerprint = draftFingerprint(title, desc)
@@ -647,9 +653,11 @@ async function applyOnePrescription(
       ? `/${candidate.slug} 的新文案没有通过核对，自动重写 ${attempts.length - 1} 次后仍没通过（${describeAttempts(attempts)}）。`
       : offTopic
         ? `/${candidate.slug} 的新标题/描述跟本页主题不沾边：${final.attempt.reason}`
+        : final.attempt.blockedBy === 'incomplete_title'
+        ? `/${candidate.slug} 的新标题是半截话或超长：${final.attempt.reason}`
         : `/${candidate.slug} 的新文案跟原文事实有出入，没有通过：${final.attempt.reason}`
     return {
-      proposal: { ...base, skipReason: offTopic ? 'generated_title_off_topic' : 'fact_contradiction_detected' },
+      proposal: { ...base, skipReason: offTopic ? 'generated_title_off_topic' : final.attempt.blockedBy === 'incomplete_title' ? 'generated_title_incomplete' : 'fact_contradiction_detected' },
       manualAction: buildManualAction(`meta_cycle:${weekKey}:${candidate.slug}`, evidenceMeta, what, '需要人工重写', undefined),
     }
   }

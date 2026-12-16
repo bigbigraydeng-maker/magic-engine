@@ -97,6 +97,7 @@ Step 1 — 生成前（prompt 合规检查）
   → pass / fail + 具体修改意见
 
 Step 2 — 生成后（output 质量评分）
+  先读 docs/clients/<客户>/review-visual-redlines.md（客户专属画面红线，例：CTS 奇异鸟不能有翅膀），逐镜对照，命中即 fail
   对 WaveSpeed/Seedance 生成的图片/视频帧跑 vision-analyzer
   quality_score < 6 → 打回重生成
   quality_score ≥ 8 → 记录为优质提示词，上报给李白

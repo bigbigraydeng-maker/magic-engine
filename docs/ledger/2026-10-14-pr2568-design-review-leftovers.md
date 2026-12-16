@@ -1,12 +1,14 @@
 ---
 id: 2026-10-14-pr2568-design-review-leftovers
 title: PR 2568 设计复审遗留——第 5 轮之后的新评论一律登记在此，不再改原稿
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-14
 source: pr:2568
 verify_by: 2026-10-28
 verify_how: 打开 PR 2568 的评论列表，把第 6 轮（head d3a28b23d）之后新增的机器人评论逐条对照设计稿 §10.5 未决风险八条：已被某条涵盖的勾掉，没被涵盖的必须在本卡正文追加一行并说明处置（改稿/不改+理由/升级 PM）。只要存在一条既不在 §10.5、也没在本卡登记的新评论，判 failed
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 
 设计稿 `docs/specs/2026-10-14-cts-dm-ai-agent-design.md` 经子牙、魏征各一轮 + Codex 六轮复审，累计 28 条必改项全部吸收或登记（对照表见该稿 §12，未决项见 §10.5 共八条）。

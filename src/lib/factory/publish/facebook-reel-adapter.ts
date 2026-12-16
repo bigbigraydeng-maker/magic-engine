@@ -321,6 +321,9 @@ async function readBackPublished(
   return last
 }
 
+/** Facebook took the go-public call, but its read-back never showed the reel public: it may still turn public. */
+export class ReelAcceptedNotPublicError extends Error {}
+
 /**
  * 把已经躺在主页后台的草稿正式发出去 —— 不重新上传。
  *
@@ -375,7 +378,7 @@ export async function promoteReelToPublished(params: {
   }
   const j = await readBackPublished(params.videoId, accessToken)
   if (j['published'] !== true) {
-    throw new Error(`FB 草稿转正后回读 published 不是 true: ${JSON.stringify(j)}`)
+    throw new ReelAcceptedNotPublicError(`FB 草稿转正后回读 published 不是 true: ${JSON.stringify(j)}`)
   }
   return {
     platform: 'facebook',

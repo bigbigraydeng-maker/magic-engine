@@ -56,6 +56,7 @@ async function makeHarness(options: {
   checkFileResult?: 'OK' | 'CHANGED' | 'UNREACHABLE' | 'BAD_VIDEO'
   checkFileThrows?: boolean
   sendEventThrows?: boolean
+  blockedItems?: LiteServicePorts['blockedItems']
 } = {}): Promise<Harness> {
   const store = new InMemoryLiteStore()
   store.seedClient(CLIENT_ID, {
@@ -78,6 +79,7 @@ async function makeHarness(options: {
     store,
     adminEmails: { has: (email: string) => email === 'pm@example.com' },
     checkFile,
+    blockedItems: options.blockedItems ?? (async () => new Map()),
     sendEvent,
   }
   return { store, ports, sendEvent, checkFile }
@@ -305,6 +307,34 @@ describe('buildLitePreview', () => {
     expect(result.ok).toBe(true)
     if (!result.ok) return
     expect(result.value.items.every((item) => item.problems.includes('FILE_UNREACHABLE'))).toBe(true)
+  })
+
+  it('🔴 shows a picture on the client blocked list to the person, and blocks authorising', async () => {
+    const { ports } = await makeHarness({
+      blockedItems: async (_clientId, items) => new Map([[items[0].item_id, ['ASSET_BLOCKED']]]),
+    })
+    const result = await buildLitePreview(previewInput(ports))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value.items[0].problems).toContain('ASSET_BLOCKED')
+    expect(result.value.items[1].problems).not.toContain('ASSET_BLOCKED')
+    expect(result.value.can_authorize).toBe(false)
+  })
+
+  it('🔴 a blocked list that cannot be read (or a lookup that throws) blocks the whole pack', async () => {
+    for (const blockedItems of [
+      async () => 'unreadable' as const,
+      async () => {
+        throw new Error('db down')
+      },
+    ]) {
+      const { ports } = await makeHarness({ blockedItems })
+      const result = await buildLitePreview(previewInput(ports))
+      expect(result.ok).toBe(true)
+      if (!result.ok) return
+      expect(result.value.blocking).toContain('BLOCKED_ASSET_LIST_UNREADABLE')
+      expect(result.value.can_authorize).toBe(false)
+    }
   })
 
   it('blocks with CLIENT_NOT_ACTIVE when the client is paused', async () => {

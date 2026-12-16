@@ -28,7 +28,7 @@ beforeEach(() => {
   const ports: LiteServicePorts = {
     store,
     adminEmails: new Set(['pm@example.com']),
-    checkFile: async () => 'OK',
+    checkFile: async () => 'OK', blockedItems: async () => new Map(),
     sendEvent: async () => {},
   }
   vi.mocked(createLiteServicePorts).mockReturnValue(ports)

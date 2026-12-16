@@ -1,12 +1,14 @@
 ---
 id: 2026-11-10-cts-deposit-signal-from-booking-milestone
 title: 回报 Facebook 的「已付定金」这一档改成读订单里员工标的定金，不读客人阶段（代码已写；CTS 配置还没改，要 PM 点头）
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-11-10
 source: session:f2f2eb69
 verify_by: 2026-11-17
 verify_how: CTS 配置把 Deposit Paid 这一档改成读订单定金后，下一次早 6 点运行里：订单在 7 天内被标成定金已收、且客人是表单进来的，预览或发送记录里出现 Deposit Paid，时间等于员工标的那一刻；订单已取消或标了又取消的不出现；只改了客人阶段、订单没标的不出现
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 PM 11-10 原话「可以出方案」「开始」。起因：只读查到客人阶段上近 90 天 19 位「已付定金」全是事后批量补的；订单里有 33 单定金。
 代码：线索阶段配置的每一档可以写 `booking_milestone`（deposit / balance），时间取员工标的那一刻，只算没取消的订单和现在仍是已收的里程碑。不动数据库结构。

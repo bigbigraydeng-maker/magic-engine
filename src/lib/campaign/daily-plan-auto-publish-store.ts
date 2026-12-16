@@ -116,6 +116,28 @@ export async function revokeAuthorization(input: {
   return (data as AutoPublishAuthorization | null) ?? null
 }
 
+/** How many grant rows of one plan the standing authorisation reads (a plan rarely has more than a handful). */
+const GRANT_HISTORY_LIMIT = 100
+
+/**
+ * Every grant row of a plan, newest first, revoked or not (empty when the plan was never granted). The system's
+ * standing authorisation reads it to tell "a person ever revoked this plan" (final) from "nothing granted yet".
+ * A plan with more rows than the limit throws: a history cut short must not hide a person's revocation.
+ */
+export async function listPlanAuthorizations(planId: string, clientId: string): Promise<AutoPublishAuthorization[]> {
+  const { data, error } = await supabaseAdmin
+    .from(AUTH_TABLE)
+    .select('*')
+    .eq('plan_id', planId)
+    .eq('client_id', clientId)
+    .order('authorized_at', { ascending: false })
+    .limit(GRANT_HISTORY_LIMIT + 1)
+  if (error) throw error
+  const rows = (data ?? []) as AutoPublishAuthorization[]
+  if (rows.length > GRANT_HISTORY_LIMIT) throw new Error('GRANT_HISTORY_TOO_LONG')
+  return rows
+}
+
 /**
  * Arm a grant: stamp `activated_at` once its authorisation event was sent.
  * Returns the activated row, or null when it was revoked in the meantime.

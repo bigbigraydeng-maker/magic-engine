@@ -5,6 +5,7 @@
 import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
 import { requireAdminScope, requireGlobalAdmin } from '@/lib/auth/require-admin'
+import { applyAiApprove, parseAiReviewBody } from '@/lib/factory/ai-review'
 import { parseReviewBody } from '@/lib/factory/review-actions'
 import { applyApprove, applyBudgetUpdate, applyQualityReject, type ApprovalMarker } from '@/lib/factory/review-apply'
 import { requestStagingAfterApproval } from '@/lib/youtube-publish/stage-trigger'
@@ -37,6 +38,18 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   } catch {
     return NextResponse.json({ error: 'invalid JSON body' }, { status: 400 })
   }
+  // An agent's review is recorded as exactly that (see lib/factory/ai-review). Same sign-in bar as approving by hand.
+  // No YouTube staging here: AI review approval covers Facebook only.
+  if (body.action === 'approve_ai') {
+    const staff = await requireGlobalAdmin()
+    if (!staff.ok) return NextResponse.json({ error: staff.error }, { status: staff.status })
+    const ai = parseAiReviewBody(body)
+    if (!ai.ok) return NextResponse.json({ error: ai.error }, { status: 400 })
+    const done = await applyAiApprove(supabaseAdmin, id, ai.input, reviewer)
+    if (!done.ok) return NextResponse.json({ error: done.error }, { status: done.status })
+    return NextResponse.json({ ok: true, ...done.data })
+  }
+
   const parsed = parseReviewBody(body)
   if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
 

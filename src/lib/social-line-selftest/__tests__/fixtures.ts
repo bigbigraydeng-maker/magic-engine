@@ -1,6 +1,7 @@
 /**
  * 社媒自测测试用的事实样板。客户编号、名字都是假的，跟任何真实客户无关。
  */
+import { META_PAGE_SCOPES } from '@/lib/meta-oauth/client'
 import type { SocialConnectionFact } from '@/lib/platform-oauth/social-onboarding'
 import type { LineFacts, OrderFact, PlanFact } from '../facts'
 
@@ -59,7 +60,7 @@ export function conn(over: Partial<SocialConnectionFact> = {}): SocialConnection
     account_id: PAGE_ID,
     display_name: 'Demo Page',
     status: 'active',
-    scopes: ['pages_manage_posts', 'pages_read_engagement', 'pages_show_list'],
+    scopes: [...META_PAGE_SCOPES],
     token_expiry: iso(-30),
     last_synced_at: iso(60),
     ...over,

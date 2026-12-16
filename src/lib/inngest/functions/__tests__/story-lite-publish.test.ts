@@ -30,7 +30,7 @@ function depsWith(store: InMemoryLiteStore): SenderDeps {
     store,
     switches: { live: false, clientIds: [] },
     config: DEFAULT_SWEEP_CONFIG,
-    checkFile: async () => 'OK',
+    checkFile: async () => 'OK', blockedItems: async () => new Map(),
     getPageToken: async () => null,
     publish: async () => {
       throw new Error('publish must never be called in rehearsal')
@@ -223,7 +223,7 @@ describe('story-lite-publish rehearsal: an automatically authorised week flows i
         now,
         killed: false,
         listClients: async () => [{ id: 'client-a', name: 'Client A', calendarConfig: { story_auto_authorize: { enabled: true, basis: 'PM said so' } } }],
-        ports: { store, adminEmails: { has: () => false }, checkFile: async () => 'OK', sendEvent: async () => undefined },
+        ports: { store, adminEmails: { has: () => false }, checkFile: async () => 'OK', blockedItems: async () => new Map(), sendEvent: async () => undefined },
         notify,
         storyPageHref: () => 'https://app.example.com/story',
       }),

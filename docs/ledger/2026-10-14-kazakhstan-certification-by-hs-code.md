@@ -1,12 +1,14 @@
 ---
 id: 2026-10-14-kazakhstan-certification-by-hs-code
 title: 哈萨克斯坦强制认证按海关编号对照已取到十二部中的十部；电器类一件货要办三到四份文件
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-10-14
 source: doc:docs/research/2026-10-14-kazakhstan-certification-by-hs-code.md
 verify_by: 2026-10-29
 verify_how: 看还缺的两部清单（化妆品与儿童用品）有没有补上，以及已取到的十部有没有核对过修订版。补上就更新文档第四节第一类；没补就提醒一次。核对时重点确认文档里没有把「本轮没查到」写成「不需要办认证」——这是该文档最容易被误用的地方。
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 取到十部官方清单，落到具体海关细目。电器类一件货常要办三到四份：低压设备证书、电磁兼容证书、有害物质声明，另加机器法规。
 认证负担比关税重得多：电子配件关税仅百分之一点四，但文件最多；汽车零件只十二个细目在强制清单里，不是整类。
