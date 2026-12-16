@@ -1,12 +1,14 @@
 ---
 id: 2026-11-05-pm-plan-retire-mailchimp-send-from-me-own-system
 title: PM 11/5 说：今后发信计划取缔 Mailchimp，改用我们自己的邮件服务器（比 10/29「newsletter 先留现成引擎」范围更大；同日回「可以」：12/2 月信最后一次用 Mailchimp、1 月起走 ME 自己的发信；整体停 Mailchimp 的时间表还没定）
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-11-05
 source: session:2620bc63
 verify_by: 2026-11-19
 verify_how: "看 11/19 前有没有：①PM 对「整体什么时候停 Mailchimp」的明确回复（12/2 那批月信的走法 PM 11/5 已回「可以」：最后一次用 Mailchimp，1 月起走 ME 自己的发信）；②发信设计窗口收到这条决定并回了它能评估的范围（含 newsletter、月信、名单与退订记录搬迁）；③名单与退订记录的导出有负责人。缺哪件如实写缺哪件。不成第一步：把三件的现状告诉 PM，请他指定谁牵头"
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 来源：PM 11-05 在 126 窗口的原话：「今后发信，我计划取缔 Mailchimp，改用我们自己的邮件服务器。」
 对照：10-29 PM 回「按这个走」时的方向是欢迎信 / 跟进这类触发型邮件搬到 ME 自己发（Resend 当通道），newsletter 继续用现成引擎、不自建；这次范围更大，是整个取缔。

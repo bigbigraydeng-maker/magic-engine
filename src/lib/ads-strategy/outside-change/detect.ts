@@ -23,6 +23,8 @@ const BUDGET_KEYS = new Set([
   'ads.cut_campaign_budget',
   'ads.adjust_bid',
   'ads.budget_move_plan',
+  // PM 2026-12-06: undoing an ME cut restores the old budget; that is ME's own change.
+  'ads.undo_auto_action',
 ])
 const CREATE_KEYS = new Set([
   'ads.create_ad',
@@ -33,6 +35,8 @@ const CREATE_KEYS = new Set([
 const STATUS_KEYS = new Set([
   'ads.pause_unit',
   'ads.pause_campaign',
+  // Undoing an ME pause resumes the ad set; that is ME's own change.
+  'ads.undo_auto_action',
 ])
 /**
  * Post-hoc adoption of a hand edit already made on Meta.

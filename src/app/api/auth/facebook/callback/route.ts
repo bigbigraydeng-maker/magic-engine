@@ -19,7 +19,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
 import { verifyState, exchangeCode, exchangeForLongLivedToken, listPagesWithTokens, listGrantedScopes, META_PUBLISH_SCOPE, META_STATE_COOKIE, META_STATE_PATH } from '@/lib/meta-oauth/client'
 import { requireDashboardClientAccess } from '@/lib/auth/client-access'
-import { upsertConnection } from '@/lib/platform-oauth/connection-store'
+import { readConnectionScopes, upsertConnection } from '@/lib/platform-oauth/connection-store'
+import { droppedScopes } from '@/lib/platform-oauth/scope-drop'
 import { PLATFORM_PROVIDERS } from '@/lib/platform-oauth/vocabulary'
 import { projectFactoryConfig } from '@/lib/factory/client-config'
 
@@ -33,6 +34,7 @@ type Outcome =
   | 'publish_ready'
   | 'publish_not_granted'
   | 'verify_failed'
+  | 'scopes_dropped'
   | 'no_publish_target'
   | 'no_pages'
   | 'page_not_granted'
@@ -41,7 +43,7 @@ type Outcome =
   | 'bad_state'
   | 'exchange_failed'
 
-function back(clientId: string | null, outcome: Outcome, clearState = true): NextResponse {
+function back(clientId: string | null, outcome: Outcome, clearState = true, extra: Record<string, string> = {}): NextResponse {
   const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3001'
   // The outcome message and the Reauthorize action live in FacebookPagePanel,
   // which only renders inside the client-page settings drawer's "platform" tab
@@ -49,7 +51,7 @@ function back(clientId: string | null, outcome: Outcome, clearState = true): Nex
   // does not mount the panel. Landing there would hide every publish_* /
   // verify_failed result and the retry button. clientId comes from the
   // HMAC-verified state, never a raw query param, so this is not an open redirect.
-  const query = new URLSearchParams({ settings: 'platform', meta: outcome })
+  const query = new URLSearchParams({ settings: 'platform', meta: outcome, ...extra })
   const path = clientId
     ? `/dashboard/clients/${clientId}?${query.toString()}`
     : `/dashboard?meta=${outcome}`
@@ -61,6 +63,25 @@ function back(clientId: string | null, outcome: Outcome, clearState = true): Nex
     })
   }
   return response
+}
+
+/**
+ * A re-consent must never leave this connection weaker (scope-drop.ts): lead forms, comment
+ * replies and stories all run on this one row. Fewer scopes than it holds now → write nothing,
+ * keep the old grant in place, and send the operator back saying which ones went missing.
+ * Returns the redirect when refused, null when the new grant may replace the old one.
+ */
+async function refuseWeakerGrant(clientId: string, pageId: string, granted: readonly string[]): Promise<NextResponse | null> {
+  const key = { clientId, provider: PLATFORM_PROVIDERS.META, accountId: pageId }
+  let prior: string[] | null
+  try {
+    prior = await readConnectionScopes(key)
+  } catch {
+    return back(clientId, 'verify_failed')
+  }
+  const dropped = droppedScopes(prior, granted)
+  if (dropped.length === 0) return null
+  return back(clientId, 'scopes_dropped', true, { dropped: dropped.join(',') })
 }
 
 export async function GET(req: NextRequest): Promise<NextResponse> {
@@ -153,6 +174,9 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     ? (finalTarget?.platform === 'facebook' ? finalTarget.page_id : null)
     : finalConfig.data.facebook_page_id
   if (finalPageId !== verified.targetPageId) return back(clientId, 'verify_failed')
+
+  const refused = await refuseWeakerGrant(clientId, match.pageId, granted)
+  if (refused) return refused
 
   try {
     await upsertConnection({

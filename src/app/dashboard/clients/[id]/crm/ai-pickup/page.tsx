@@ -180,7 +180,7 @@ export default function CrmAiPickupPage({ params }: { params: { id: string } }) 
   const sentCount = Object.values(results).filter((r) => r.kind === 'sent').length
   return (
     <div className="mx-auto w-full max-w-3xl px-5 py-6 sm:px-8">
-      <h1 className="mb-1 text-lg font-semibold text-me-charcoal">交给 AI 跟进</h1>
+      <h1 data-crm-legacy-title className="mb-1 text-lg font-semibold text-me-charcoal">交给 AI 跟进</h1>
       <p className="mb-4 text-sm text-me-charcoal/70">
         员工打了没接通、或询价 7 天还没人打的客人。点发送后，每位收到一封 2027 目录，挂上「AI 跟进中」，离开「今天先联系」；客人回信、回电或发消息会自动回到员工名单。没点之前，他们一直在员工名单上。
         员工留言写了要发目录的客人排在最前面，默认不勾：看一眼留言，确实要发再勾上。他们只收目录，仍留在员工名单上。

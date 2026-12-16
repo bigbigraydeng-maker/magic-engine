@@ -228,3 +228,17 @@ describe('attributionFromWhatsAppReferral', () => {
     expect(isAttributed(attributionFromWhatsAppReferral({}))).toBe(false)
   })
 })
+
+describe('attributionFromUtm：gclid = 谷歌广告点进来的', () => {
+  it('没有 utm、只有 gclid → google', () => {
+    expect(attributionFromUtm({ gclid: 'Cj0K_test' }).platform).toBe('google')
+  })
+  it('utm 已判出别的渠道时不被 gclid 推翻', () => {
+    expect(attributionFromUtm({ utm_source: 'facebook', utm_medium: 'paid_social', gclid: 'Cj0K_test' }).platform).toBe('meta')
+    expect(attributionFromUtm({ utm_source: 'mailchimp', gclid: 'Cj0K_test' }).platform).toBe('email')
+  })
+  it('gclid 为空 / 空白 → 仍是 web', () => {
+    expect(attributionFromUtm({ gclid: '  ' }).platform).toBe('web')
+    expect(attributionFromUtm({ gclid: null }).platform).toBe('web')
+  })
+})

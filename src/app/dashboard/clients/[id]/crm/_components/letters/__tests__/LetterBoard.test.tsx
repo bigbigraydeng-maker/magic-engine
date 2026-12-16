@@ -98,7 +98,8 @@ describe('LetterBoard', () => {
     fireEvent.click(screen.getByText('重新检查'))
     await waitFor(() => expect(tick().disabled).toBe(false))
     expect(rechecks()[0].url).toBe('/api/clients/c1/crm/contacts/a/email/compose/check')
-    expect(rechecks()[0].body).toEqual({ subject: 'Subject', body: 'Edited by a person' })
+    // The AI draft the text came from goes along, so the AI's own words are told apart from the person's.
+    expect(rechecks()[0].body).toEqual({ subject: 'Subject', body: 'Edited by a person', aiLetterId: 'ai-letter-1' })
     expect(sends()).toHaveLength(0)
   })
 

@@ -5,12 +5,13 @@ import { CONFIRMATION_ACTION_KEY } from '@/lib/kernel/registry-confirmation'
 import { CLIENT_A, makeFixture, type Fixture } from '@/lib/kernel/__tests__/fixtures'
 import type { BudgetSnapshot } from '@/lib/ads-budget-card/types'
 import { CLIENT_BUDGET_FACT_FRESH_MS } from '@/lib/capabilities/ads/envelope-facts'
-import type { CardClicker } from '@/lib/confirmation-card'
+import { decideConfirmationCard, type CardClicker } from '@/lib/confirmation-card'
 import {
   confirmMoneyBudget,
   executeConfirmedMoney,
   issueMoneyBudget,
   loadMoneyHold,
+  type MoneyCardRef,
   type MoneyHold,
   type MoneyWriteResult,
 } from '../money-card'
@@ -97,6 +98,15 @@ function confirm(f: Fixture, runId: string, fingerprint: string, write: (hold: M
     freshMs: CLIENT_BUDGET_FACT_FRESH_MS,
     readLive: async () => seen,
     write,
+  })
+}
+
+function confirmCard(f: Fixture, card: MoneyCardRef, write: (hold: MoneyHold) => Promise<MoneyWriteResult>) {
+  return confirmMoneyBudget({
+    kernel: f.kernel, sb: f.supabase, clientId: CLIENT_A, runId: card.runId,
+    clicker: OPC, resolution: 'confirm', expectedDecisionId: card.expectedDecisionId,
+    fingerprint: card.fingerprint, now: f.clock.now, freshMs: CLIENT_BUDGET_FACT_FRESH_MS,
+    readLive: async () => live(), write,
   })
 }
 
@@ -191,5 +201,49 @@ describe('money card does not write before a confirmed, unexpired card', () => {
     })
     expect(done.wroteMeta).toBe(true)
     expect(opened.writes).toHaveLength(1)
+  })
+})
+
+describe('a dead card does not block its ad set for good', () => {
+  it('reuses a card that can still be clicked', async () => {
+    const f = fixture()
+    const first = await issue(f).card
+    const again = await issue(f).card
+    expect(again.card!.runId).toBe(first.card!.runId)
+  })
+
+  it('a card decided on the shared route is retired, and the fresh card writes once', async () => {
+    const f = fixture()
+    const first = await issue(f).card
+    const decided = await decideConfirmationCard(f.kernel, {
+      clientId: CLIENT_A, runId: first.card!.runId, clicker: OPC, resolution: 'confirm',
+      expectedDecisionId: first.card!.expectedDecisionId, fingerprint: first.card!.fingerprint, now: f.clock.now,
+    })
+    expect(decided.status).toBe('confirmed')
+
+    const reopened = issue(f)
+    const fresh = await reopened.card
+    expect(fresh.card!.runId).not.toBe(first.card!.runId)
+    const old = await loadMoneyHold(f.supabase, CLIENT_A, first.card!.runId)
+    expect(old!.payload.status).toBe('failed')
+    expect(old!.payload.wroteMeta).toBe(false)
+    expect(old!.payload.resultLine).toContain('已作废')
+
+    const stillOld = await confirmCard(f, first.card!, reopened.write)
+    expect(stillOld.wroteMeta).toBe(false)
+    const done = await confirmCard(f, fresh.card!, reopened.write)
+    expect(done.wroteMeta).toBe(true)
+    expect(reopened.writes).toHaveLength(1)
+  })
+
+  it('an expired card is retired and a fresh card is issued', async () => {
+    const f = fixture()
+    const first = await issue(f).card
+    f.clock.now = new Date(f.clock.now.getTime() + 31 * 60 * 1000)
+    const fresh = await issue(f).card
+    expect(fresh.card!.runId).not.toBe(first.card!.runId)
+    const old = await loadMoneyHold(f.supabase, CLIENT_A, first.card!.runId)
+    expect(old!.payload.status).toBe('failed')
+    expect(old!.payload.resultLine).toContain('过期')
   })
 })

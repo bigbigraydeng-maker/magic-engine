@@ -14,9 +14,20 @@
  *     is anything the classifier marks as the writer's own booking problem, or
  *     is not sure about. It is left to a person exactly as before.
  *   - A price question is answered in the PRIVATE message only, and only with
- *     strings published in the client's catalog. A public reply never mentions
- *     money, and never carries an "included / not included" line with a number
- *     in it.
+ *     strings published in the client's catalog. When departures are priced
+ *     differently, each price is said next to its departure dates. A public
+ *     reply never mentions money, and never carries an "included / not
+ *     included" line with a number in it.
+ *   - A price word in a comment that asks nothing is not a price question: the
+ *     comment is handled by its category. Praise that talks money gets a fixed
+ *     thank-you, never the model's (which may say the money word back); any
+ *     other such comment gets the generic private message and stays with a
+ *     person.
+ *   - Someone asking about travelling on their own is never given the tour
+ *     price as the answer unless the catalog publishes a single supplement.
+ *     A question of that kind with no price word, which the catalog draft
+ *     cannot answer, is sent the price message (it carries the supplement) and
+ *     still stays with a person: it may have asked something else as well.
  *   - Any other question is answered from the catalog draft (the model only
  *     picks which published lines apply; see comment-tour-draft.ts).
  *   - Everyone else gets the generic private message.
@@ -30,7 +41,7 @@
 
 import type { PublishedTourFact } from '@/lib/tour-catalog/publish-contract'
 import type { CommentDecision } from './comment-classifier'
-import type { ReplyContext } from './comment-guardrails'
+import { safePraiseReply, type ReplyContext } from './comment-guardrails'
 import type { CommentIntent } from './comment-routing'
 import { answerSentences, composeReply, safeFirstName, talksMoney } from './comment-tour-draft'
 
@@ -203,9 +214,57 @@ function published(value: string | null | undefined): string {
 
 export type PriceDmComposer = (tour: PublishedTourFact, name: string | null) => string
 
-/** The price message: fixed lead-ins around the tour's published name, price and single supplement. */
+/** True when at least one bookable departure carries a price of its own. */
+function pricedByDeparture(tour: PublishedTourFact): boolean {
+  return tour.departures.some((d) => published(d.priceTextOverride).length > 0)
+}
+
+interface PriceGroup {
+  price: string
+  dates: string[]
+}
+
+/**
+ * The bookable departures, in date order, grouped by the price each one is
+ * sold at: its own published price when it has one, else the tour's.
+ */
+function priceGroups(tour: PublishedTourFact): PriceGroup[] {
+  const base = published(tour.displayPriceText)
+  const groups: PriceGroup[] = []
+  for (const departure of tour.departures) {
+    const own = published(departure.priceTextOverride)
+    const price = own.length > 0 ? own : base
+    const date = departure.displayDate.trim()
+    const group = groups.find((g) => g.price === price)
+    if (group) group.dates.push(date)
+    else groups.push({ price, dates: [date] })
+  }
+  return groups
+}
+
+/**
+ * The price sentences. One price for the whole tour is said as "Price: …".
+ * When departures are priced differently, each price is said next to the
+ * departure dates it applies to, so no single figure is quoted for a date it
+ * does not apply to.
+ */
+function priceSentences(tour: PublishedTourFact): string[] {
+  if (!pricedByDeparture(tour)) return [`Price: ${published(tour.displayPriceText)}.`]
+  const groups = priceGroups(tour)
+  if (groups.length === 1) return [`Price: ${groups[0].price}.`]
+  return [
+    'The price depends on the departure date.',
+    ...groups.map((g) => `Departing ${g.dates.join(', ')}: ${g.price}.`),
+  ]
+}
+
+/**
+ * The price message: fixed lead-ins around the tour's published name, price
+ * (per departure date where the catalog prices departures differently) and
+ * single supplement.
+ */
 export function composePriceDm(tour: PublishedTourFact, name: string | null): string {
-  const parts = [`${hi(name)}, thanks for asking about ${tour.name.trim()}.`, `Price: ${published(tour.displayPriceText)}.`]
+  const parts = [`${hi(name)}, thanks for asking about ${tour.name.trim()}.`, ...priceSentences(tour)]
   const single = published(tour.singleSupplement)
   if (single.length > 0) parts.push(`Single supplement: ${single}.`)
   parts.push(CLOSING_LINE)
@@ -217,26 +276,41 @@ function numbersIn(text: string): string[] {
   return text.normalize('NFKC').match(/\d+(?:[.,]\d+)*/g) ?? []
 }
 
-/** Numbers in `text` that the tour's published name, price and single supplement do not contain. */
+/**
+ * Numbers in `text` that the tour's published name, price and single supplement
+ * do not contain. For a tour priced by departure, the published departure dates
+ * and departure prices count as well, since the message then lists them.
+ */
 export function ungroundedDigits(text: string, tour: PublishedTourFact): string[] {
-  const source = [tour.name, tour.title ?? '', tour.displayPriceText ?? '', tour.singleSupplement ?? ''].join('\n')
+  const perDeparture = pricedByDeparture(tour)
+    ? tour.departures.flatMap((d) => [d.displayDate, d.priceTextOverride ?? ''])
+    : []
+  const source = [tour.name, tour.title ?? '', tour.displayPriceText ?? '', tour.singleSupplement ?? '', ...perDeparture].join('\n')
   const known = new Set(numbersIn(source))
   return numbersIn(text).filter((n) => !known.has(n))
 }
 
 /**
  * Things a published price string must not carry into a private message: a
- * line break (more than a price was typed in), an @, a link or bare domain, or
- * a run that reads as a phone number. Such a field is not a plain price.
+ * line break of any kind (more than a price was typed in), an @, a link or bare
+ * domain, or a run that reads as a phone number. Such a field is not a plain
+ * price.
  */
 const NOT_A_PLAIN_PRICE =
-  /[\r\n@]|https?:\/\/|www\.|\b[a-z0-9-]+\.(?:com|co\.nz|com\.au|nz|au|org|net)\b|\+?\d[\d\s().-]{6,}\d/i
+  /[\r\n\u2028\u2029@]|https?:\/\/|www\.|\b[a-z0-9-]+\.(?:com|co\.nz|com\.au|nz|au|org|net)\b|\+?\d[\d\s().-]{6,}\d/i
+
+/** A departure date as the catalog displays it: "11 March 2027". Anything else is not listed. */
+const PLAIN_DISPLAY_DATE = /^\d{1,2} [A-Z][a-z]+ \d{4}$/
 
 /**
  * The catalog price message for this tour, or null when the catalog cannot back
- * one: no published price, a departure priced differently from the tour (there
- * is then no single price to quote), a price field that is not a plain price,
- * a number the catalog does not contain, or a message too long to be ours.
+ * one: no published price, a price field (the tour's or a departure's) that is
+ * not a plain price, a departure "price" with no figure in it ("Sold out"), a
+ * departure without a plain display date, a number the catalog does not
+ * contain, or a message too long to be ours.
+ *
+ * A departure priced differently from the tour is not a reason to stay silent:
+ * the message then says each price next to its departure dates.
  */
 export function priceDmFor(
   tour: PublishedTourFact | null,
@@ -244,9 +318,17 @@ export function priceDmFor(
   compose: PriceDmComposer = composePriceDm,
 ): string | null {
   if (tour === null || published(tour.displayPriceText).length === 0) return null
-  if (tour.departures.some((d) => published(d.priceTextOverride).length > 0)) return null
-  const fields = [published(tour.displayPriceText), published(tour.singleSupplement)]
+  const fields = [
+    published(tour.displayPriceText),
+    published(tour.singleSupplement),
+    ...tour.departures.map((d) => published(d.priceTextOverride)),
+  ]
   if (fields.some((f) => NOT_A_PLAIN_PRICE.test(f))) return null
+  if (pricedByDeparture(tour)) {
+    if (tour.departures.some((d) => !PLAIN_DISPLAY_DATE.test(d.displayDate.trim()))) return null
+    // A departure field never reached a customer before; one that holds a note instead of a price is not listed.
+    if (priceGroups(tour).some((g) => !/\d/.test(g.price.normalize('NFKC')))) return null
+  }
   const dm = compose(tour, name)
   if (dm.length > MAX_DM_CHARS || /https?:\/\/|www\./i.test(dm)) return null
   return ungroundedDigits(dm, tour).length === 0 ? dm : null
@@ -315,12 +397,25 @@ export interface AutoAnswerPlan {
 export interface PlanInput {
   decision: Pick<CommentDecision, 'category' | 'confidence' | 'publicReply' | 'needsHuman' | 'ownBookingIssue'>
   intent: CommentIntent
+  /**
+   * The comment's own wording asks something (a question mark, "how much",
+   * "price please"; see asksInWords in comment-routing.ts). Read only for a
+   * comment the classifier did not call a question: a price word in a remark
+   * that asks nothing ("it cost me 900 last time") is not a price question.
+   */
+  asksInWords: boolean
+  /** The comment is about travelling on one's own (asksAboutSingleTravel in comment-routing.ts). */
+  asksSingle: boolean
   ctx: ReplyContext
   /** The comment is a reply under another comment, not a top-level comment on the post. */
   isReply: boolean
   /** The client has a published tour catalog. */
   hasTourCatalog: boolean
-  /** The one sellable tour the post names, when there is exactly one. */
+  /**
+   * The one sellable tour the post names, when there is exactly one. Passed
+   * for a price question, and for a single-travel question whose tour
+   * publishes a single supplement.
+   */
   tour: PublishedTourFact | null
   /** The catalog draft for a question, or null. */
   draft: CatalogDraft | null
@@ -365,8 +460,16 @@ const NOTHING: Omit<AutoAnswerPlan, 'rule'> = {
   publicIsCatalogDraft: false,
 }
 
+/** True when the catalog publishes a single supplement for this tour. */
+export function publishesSingleSupplement(tour: PublishedTourFact | null): boolean {
+  return tour !== null && published(tour.singleSupplement).length > 0
+}
+
 function pricePlan(input: PlanInput, name: string | null): AutoAnswerPlan {
-  const priceDm = priceDmFor(input.tour, name, input.composePrice)
+  // The tour price alone does not answer someone travelling on their own:
+  // without a published single supplement the comment stays with a person.
+  const answerable = !input.asksSingle || publishesSingleSupplement(input.tour)
+  const priceDm = answerable ? priceDmFor(input.tour, name, input.composePrice) : null
   if (priceDm !== null && input.tour !== null) {
     // Answered only if the private message lands: the public reply carries no price.
     return {
@@ -393,10 +496,31 @@ function publicAnswer(draft: CatalogDraft, ctx: ReplyContext): { text: string | 
   return { text: rebuilt.length > 0 ? moneyFree(rebuilt) : null, withheld: true }
 }
 
+/**
+ * A question about travelling on one's own that carries no price word and that
+ * the catalog draft could not answer: the price message, which carries the
+ * published single supplement. Null when this is not such a question, when
+ * keyword routing saw another topic in it (visa, itinerary, how to book), or
+ * when the catalog cannot back the message.
+ *
+ * The comment stays with a person either way, and the public line promises no
+ * "details": the machine cannot tell whether travelling alone was the whole
+ * question ("can I travel alone at 85 with a walker?").
+ */
+function singleTravelPlan(input: PlanInput, name: string | null): AutoAnswerPlan | null {
+  if (!input.asksSingle || input.intent !== 'unknown' || !publishesSingleSupplement(input.tour)) return null
+  const dm = priceDmFor(input.tour, name, input.composePrice)
+  if (dm === null || input.tour === null) return null
+  return { ...NOTHING, rule: 'price_from_catalog', dm, ...publicPair(name, false), tourName: input.tour.name }
+}
+
 function questionPlan(input: PlanInput, name: string | null): AutoAnswerPlan {
   const dm = input.draft ? answerDm(input.draft, name) : null
   if (!input.draft || dm === null) {
-    return { ...NOTHING, rule: 'question_generic', dm: genericDm(name, input.hasTourCatalog), ...publicPair(name, false) }
+    return (
+      singleTravelPlan(input, name) ??
+      { ...NOTHING, rule: 'question_generic', dm: genericDm(name, input.hasTourCatalog), ...publicPair(name, false) }
+    )
   }
   const answer = publicAnswer(input.draft, input.ctx)
   const base = { ...NOTHING, rule: 'answer_from_catalog' as const, dm, needsHumanAfterDm: false, tourName: input.draft.tourName }
@@ -412,9 +536,23 @@ function questionPlan(input: PlanInput, name: string | null): AutoAnswerPlan {
   }
 }
 
-/** Praise keeps the thank-you it always got; the private message is the generic one. */
+/** The fixed thank-you, with the first name only when it does not read as money talk. */
+function fixedThanks(ctx: ReplyContext, name: string | null): string | null {
+  return (
+    moneyFree(safePraiseReply({ ...ctx, authorFirstName: name ?? undefined })) ??
+    moneyFree(safePraiseReply({ ...ctx, authorFirstName: undefined }))
+  )
+}
+
+/**
+ * Praise keeps the thank-you it always got; the private message is the generic
+ * one. Praise that talks money ("so cheap and wonderful") gets the fixed
+ * thank-you instead of the model's: a model draft may say the money word back
+ * in public ("glad you found it cheap").
+ */
 function praisePlan(input: PlanInput, name: string | null): AutoAnswerPlan {
-  const { publicReply, needsHuman } = input.decision
+  const { needsHuman } = input.decision
+  const publicReply = input.intent === 'price' ? fixedThanks(input.ctx, name) : input.decision.publicReply
   return {
     ...NOTHING,
     rule: 'keep_public',
@@ -426,9 +564,20 @@ function praisePlan(input: PlanInput, name: string | null): AutoAnswerPlan {
   }
 }
 
-/** Tagging a friend, an emoji, a sticker: a private message and no public reply. */
+/**
+ * Tagging a friend, an emoji, a sticker: a private message and no public reply.
+ * A comment with a price word that was not read as a question gets the same,
+ * but stays with a person: it may be a price enquiry in words we do not know.
+ */
 function dmOnlyPlan(input: PlanInput, name: string | null): AutoAnswerPlan {
-  return { ...NOTHING, rule: 'dm_only', dm: genericDm(name, input.hasTourCatalog), needsHumanAfterDm: false, needsHumanNoDm: false }
+  const unreadPriceWord = input.intent === 'price'
+  return {
+    ...NOTHING,
+    rule: 'dm_only',
+    dm: genericDm(name, input.hasTourCatalog),
+    needsHumanAfterDm: unreadPriceWord,
+    needsHumanNoDm: unreadPriceWord,
+  }
 }
 
 /**
@@ -440,7 +589,11 @@ function dmOnlyPlan(input: PlanInput, name: string | null): AutoAnswerPlan {
 function forNestedReply(plan: AutoAnswerPlan, name: string | null): AutoAnswerPlan {
   const isPrice = plan.rule === 'price_from_catalog' || plan.rule === 'price_generic'
   const isQuestion = plan.rule === 'answer_from_catalog' || plan.rule === 'question_generic'
-  if (!isPrice && !isQuestion) return { ...NOTHING, rule: 'no_action', needsHumanAfterDm: false, needsHumanNoDm: false }
+  if (!isPrice && !isQuestion) {
+    // Nothing is sent. A price word that was not read as a question keeps its place with a person here too.
+    const stays = plan.rule === 'dm_only' && plan.needsHumanNoDm
+    return { ...NOTHING, rule: 'no_action', needsHumanAfterDm: stays, needsHumanNoDm: stays }
+  }
 
   if (plan.publicIsCatalogDraft) {
     return { ...plan, dm: null, publicAfterDm: plan.publicNoDm, needsHumanAfterDm: plan.needsHumanNoDm }
@@ -470,7 +623,10 @@ export function planAutoAnswer(input: PlanInput): AutoAnswerPlan {
   if (handoff !== null) return { ...NOTHING, rule: 'handoff', handoff }
 
   const name = safeFirstName(input.ctx.authorFirstName)
-  const plan = intent === 'price' ? pricePlan(input, name)
+  // "Thanks for asking" and a price are only for someone who asked. A remark
+  // that merely mentions a cost is handled by its category like any other.
+  const asksPrice = intent === 'price' && (decision.category === 'question' || input.asksInWords)
+  const plan = asksPrice ? pricePlan(input, name)
     : decision.category === 'question' ? questionPlan(input, name)
     : decision.category === 'praise' ? praisePlan(input, name)
     : dmOnlyPlan(input, name)

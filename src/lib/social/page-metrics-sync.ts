@@ -12,6 +12,7 @@
  *   social.fb.days_since_last_post   (断更监控 — the weekly report's
  *   "社媒栏" and streak alerts read these)
  *   social.fb.top_post_score         (best-performer signal)
+ *   social.fb.followers              (主页粉丝数，2026-12-17 起每天一行；读不到就不写，不当 0)
  *
  * Source of truth = the live page feed, so posts published by ANY channel
  * (Business Suite, by hand, ME) all count.
@@ -25,6 +26,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { filterRowsWithClientId } from '@/lib/clients/external-data-pull-allowlist'
 import { supabaseAdmin } from '@/lib/supabase'
 import { fetchPagePosts, type PagePost } from '@/lib/meta/page-posts'
+import { fetchPageFollowers } from '@/lib/meta/page-followers'
 import { authorizeConfiguredPage } from '@/lib/meta/page-sync-authorization'
 import { isSkippablePageTokenFailure, metaPageSyncHeld, rememberBrokenPageToken } from '@/lib/meta/broken-page-token'
 
@@ -45,6 +47,9 @@ export interface PageMetricsClientResult {
   outcome: 'synced' | 'no_token' | 'error'
   posts_seen?: number
   error?: string
+  /** 粉丝数读到了几；读不到时是 null，原因在 followers_error。 */
+  followers?: number | null
+  followers_error?: string
 }
 
 export interface PageMetricsSyncResult {
@@ -180,6 +185,8 @@ export async function syncPageMetrics(
 
       const posts = await fetchPagePosts(page_id, pageToken, POSTS_TO_FETCH)
       const rollup = computeSocialRollup(posts)
+      // 粉丝数单独读：读不到不影响上面几项照常记，只是这一天少一行粉丝数。
+      const followers = await fetchPageFollowers(page_id, pageToken)
 
       const measuredAt = new Date().toISOString()
       const base = {
@@ -198,12 +205,24 @@ export async function syncPageMetrics(
         ...(rollup.days_since_last_post !== null
           ? [{ ...base, metric_key: 'social.fb.days_since_last_post', metric_value: rollup.days_since_last_post }]
           : []),
+        ...(followers.ok
+          ? [{
+            ...base,
+            source_ref: { fb_page_id: page_id, field: 'followers_count' },
+            metric_key: 'social.fb.followers',
+            metric_value: followers.followers,
+          }]
+          : []),
       ]
 
       const { error: insertErr } = await supabase.from('flywheel_metrics').insert(rows)
       if (insertErr) throw new Error(insertErr.message)
 
-      results.push({ client_id, page_id, outcome: 'synced', posts_seen: posts.length })
+      results.push({
+        client_id, page_id, outcome: 'synced', posts_seen: posts.length,
+        followers: followers.ok ? followers.followers : null,
+        ...(followers.ok ? {} : { followers_error: followers.reason }),
+      })
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err)
       await rememberBrokenPageToken(supabase, client_id, page_id, error)

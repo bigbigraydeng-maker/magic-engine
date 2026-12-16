@@ -65,7 +65,8 @@ describe('week card · reel list (scheduled mode)', () => {
       fingerprint: s.fingerprint, tokens: new Map([[WO, 'token-token']]), reelApprovals: [approval], ports: s.ports,
     })
     expect(r.httpStatus).toBe(200)
-    expect(s.approveReels).toHaveBeenCalledWith([approval])
+    // The week card's own run id goes along: the YouTube nod is bound to this very card (PM 2026-12-07 「跟」).
+    expect(s.approveReels).toHaveBeenCalledWith([approval], 'run-1')
     expect(s.promote).not.toHaveBeenCalled()
     expect(r.receipt?.lines.some((l) => l.text.includes('已批'))).toBe(true)
   })
@@ -139,5 +140,29 @@ describe('approveReelsFromWeekList · guards (no database reached)', async () =>
   })
   it('admin with nothing ticked → says so, approves nothing', async () => {
     expect((await approveReelsFromWeekList(input(admin, null), true, []))[0].code).toBe('reel_none')
+  })
+})
+
+describe('weekCardYouTube · the YouTube nod at the click (PM 2026-12-07 「跟」)', async () => {
+  const { weekCardYouTube, YOUTUBE_FOLLOWS } = await import('../wire')
+  it('connected: the nod is bound to this card run, and the receipt says plainly what follows and what does not', async () => {
+    const r = await weekCardYouTube(CLIENT, 'run-1', async () => ({ connected: true, channelId: 'UC_x' }))
+    expect(r.follows).toEqual({ weekCardRunId: 'run-1' })
+    expect(r.line).toMatchObject({ code: 'youtube_follows', ok: true, text: YOUTUBE_FOLLOWS })
+    expect(YOUTUBE_FOLLOWS).toContain('撤掉哪条 Facebook，那条 YouTube 也不发')
+    expect(YOUTUBE_FOLLOWS).toContain('没过的、纪录片没挂好的照样不发')
+  })
+  it('channel bound but not connected: no nod, the receipt says only Facebook', async () => {
+    const r = await weekCardYouTube(CLIENT, 'run-1', async () => ({ connected: false, channelId: 'UC_x' }))
+    expect(r.follows).toBeUndefined()
+    expect(r.line?.text).toContain('只放行 Facebook')
+  })
+  it('no channel bound (client never opted into YouTube): no nod and nothing said', async () => {
+    expect(await weekCardYouTube(CLIENT, 'run-1', async () => ({ connected: false, channelId: null }))).toEqual({ follows: undefined, line: null })
+  })
+  it('the connection cannot be read: no nod (fail closed), the receipt says so', async () => {
+    const r = await weekCardYouTube(CLIENT, 'run-1', async () => { throw new Error('db down') })
+    expect(r.follows).toBeUndefined()
+    expect(r.line?.text).toContain('按不跟处理')
   })
 })

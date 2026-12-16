@@ -60,6 +60,25 @@ describe('readGrant / withGrant', () => {
   })
 })
 
+describe('face_waiver：放行有脸没同意记录的片时写下的依据', () => {
+  const waiver = { faces_seen: 2, consent_record: 'none' as const, basis: 'owner 2026-12-13' }
+
+  it('写进去读得回来；没查过脸的照实写 not_checked，不变成 0', () => {
+    expect(readGrant(withGrant({}, grant({ face_waiver: waiver })))?.face_waiver).toEqual(waiver)
+    const unchecked = { ...waiver, faces_seen: 'not_checked' as const }
+    expect(readGrant(withGrant({}, grant({ face_waiver: unchecked })))?.face_waiver).toEqual(unchecked)
+    expect(readGrant(withGrant({}, grant()))?.face_waiver).toBeUndefined()
+  })
+
+  it('写坏的依据读成没有，授权本身照读', () => {
+    for (const bad of [null, 'x', { ...waiver, faces_seen: -1 }, { ...waiver, faces_seen: null }, { ...waiver, consent_record: 'maybe' }, { ...waiver, basis: '' }]) {
+      const g = readGrant({ [SCHEDULED_GRANT_KEY]: { ...grant(), face_waiver: bad } })
+      expect(g?.status).toBe('armed')
+      expect(g?.face_waiver).toBeUndefined()
+    }
+  })
+})
+
 describe('nzToday', () => {
   it('returns the NZ calendar date', () => {
     expect(nzToday(new Date('2026-11-08T12:00:00Z'))).toBe('2026-11-09')

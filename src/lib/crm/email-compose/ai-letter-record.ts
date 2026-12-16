@@ -68,6 +68,8 @@ export interface AiLetterLink {
   subject: string
   body: string
   now: Date
+  /** Only the after-call release route sets this: an after-call letter cannot be tied to a send from any other page. */
+  postCall?: boolean
 }
 
 export type LinkResult = { ok: true; edited: boolean } | { ok: false; reason: 'not_found' | 'other_send' | 'write_failed' }
@@ -129,14 +131,15 @@ async function freeRequestId(db: SupabaseClient, l: AiLetterLink): Promise<LinkR
 export async function linkAiLetterForSend(db: SupabaseClient, l: AiLetterLink): Promise<LinkResult> {
   const read = await db
     .from('crm_ai_letters')
-    .select('id, ai_subject, ai_body, request_id')
+    .select('id, ai_subject, ai_body, request_id, surface')
     .eq('id', l.aiLetterId)
     .eq('client_id', l.clientId)
     .eq('contact_id', l.contactId)
     .maybeSingle()
   if (read.error) return { ok: false, reason: 'write_failed' }
-  const row = read.data as { ai_subject: string; ai_body: string; request_id: string | null } | null
+  const row = read.data as { ai_subject: string; ai_body: string; request_id: string | null; surface: string } | null
   if (row === null) return { ok: false, reason: 'not_found' }
+  if ((row.surface === 'post_call') !== (l.postCall === true)) return { ok: false, reason: 'not_found' }
   if (row.request_id !== null && row.request_id !== l.requestId) return { ok: false, reason: 'other_send' }
   const edited = row.ai_subject !== l.subject || row.ai_body !== l.body
   const freed = await freeRequestId(db, l)

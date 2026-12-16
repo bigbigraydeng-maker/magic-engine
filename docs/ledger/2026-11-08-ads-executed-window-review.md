@@ -1,7 +1,7 @@
 ---
 id: 2026-11-08-ads-executed-window-review
 title: 真执行的预算卡和暂停卡按自己的观察天数记结论，没有对照样本时只记判不了
-status: done
+status: expired
 owner: agent
 decided_on: 2026-11-08
 source: pr:3673
@@ -9,6 +9,8 @@ verify_by: 2026-11-18
 verify_how: 抽一张已执行的预算卡和一张暂停卡，看复盘用的是卡上的天数而不是默认天数；窗口没到不写结论；同一广告组窗口重叠或没有对照样本时结论是判不了。开投检查缺案例行时不编案例，收据里能看到没存进去。
 done_on: 2026-11-08
 done_ref: commit:40fc9fa29a21b4adca7025f0c568c47a67417bf7
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 
 预算和暂停只有真正改成功才带上同一份指标、方向、观察天数和批准源。复盘读这份记录，不再套默认天数。

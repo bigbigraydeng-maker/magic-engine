@@ -40,8 +40,10 @@ vi.mock('@/lib/meta/token-manager', () => ({
 }))
 
 vi.mock('@/lib/ads-strategy/paused-draft-submit', () => ({
-  issuePausedDraftCard: (...args: unknown[]) => issuePausedDraftCard(...args),
+  issuePausedDraftCardOrBuild: (...args: unknown[]) => issuePausedDraftCard(...args),
 }))
+
+vi.mock('../../paused-draft-card/access', () => ({ draftBuildDeps: async () => null }))
 
 vi.mock('@/lib/ads-strategy/paused-draft-context', () => ({
   loadPausedDraftContext: async () => ({
@@ -64,7 +66,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   clientRow = { meta_ad_account_id: 'act_1', facebook_page_id: 'real-page-id', country: 'New Zealand' }
   getMetaTokenForClient.mockResolvedValue('tok')
-  issuePausedDraftCard.mockResolvedValue({ runId: 'run-1', wroteMeta: false })
+  issuePausedDraftCard.mockResolvedValue({ card: { runId: 'run-1' }, built: null, waitingReason: null })
 })
 
 describe('POST /meta-ads/draft — pageId 归属（AD-SEC-2）', () => {

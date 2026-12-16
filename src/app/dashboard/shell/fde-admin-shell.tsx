@@ -34,7 +34,10 @@ export function FdeAdminShell({
       <MeMarkDefs />
       <GlobalPlatformRail clientHomeHref={clientId ? `/dashboard/clients/${clientId}` : null} />
       <div className="flex min-w-0 flex-1 flex-col">
-        <DashboardTopBar contextLabel={inClientTree ? '客户工作台' : '总后台'} userEmail={userEmail} />
+        <DashboardTopBar
+          contextLabel={inClientTree ? (currentName?.trim() || '客户工作台') : '总后台'}
+          userEmail={userEmail}
+        />
         <div className="flex min-h-0 flex-1">
           {inClientTree && clientId ? (
             <ClientWorkbenchSidebar clientId={clientId} clientName={currentName} clients={clients} industry={industry} goalHref={goalHref} facts={facts} pathname={pathname} />

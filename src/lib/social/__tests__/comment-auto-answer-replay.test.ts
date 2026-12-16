@@ -575,7 +575,7 @@ describe('live', () => {
     expect(tableRow(res, 'price')).toMatchObject({ action: 'sent', public_reply: NO_DM_LINE, private_reply: null })
     expect(rowById('price')).toMatchObject({
       reply_status: 'replied', needs_human: true, private_reply_sent: false, private_reply_text: null,
-      error_message: 'dm: HTTP 400 code 10 OAuthException: outside of allowed window',
+      error_message: `dm: HTTP 400 code 10 OAuthException: outside of allowed window | text ${PRICE_DM.length} chars`,
     })
   })
 
@@ -583,7 +583,7 @@ describe('live', () => {
     rows = [held('emoji', '😍', 'other', 1, DM_ONLY_PLAN)]
     dmStatus = 400
     const first = await reprocessHeldComments(CLIENT)
-    expect(tableRow(first, 'emoji')).toMatchObject({ action: 'failed', reason: 'dm_only', error: 'dm: HTTP 400 code 10 OAuthException: outside of allowed window' })
+    expect(tableRow(first, 'emoji')).toMatchObject({ action: 'failed', reason: 'dm_only', error: `dm: HTTP 400 code 10 OAuthException: outside of allowed window | text ${GENERIC_DM.length} chars` })
     expect(rowById('emoji')).toMatchObject({ reply_status: 'skipped', needs_human: false, private_reply_sent: false })
     dmStatus = 200
     await reprocessHeldComments(CLIENT)

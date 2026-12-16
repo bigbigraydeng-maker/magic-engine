@@ -1,12 +1,14 @@
 ---
 id: 2026-10-14-manual-do-not-contact-entry-missing
 title: 全仓没有「人工补标不再联系」的入口，历史会话里的退订只能靠直接改库，暂停新功能期先记着
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-14
 verify_by: 2026-11-14
 verify_how: 后台有一处可以给某个联系人补标「不再联系」，同时写不可变触点与镜像列、带原因与操作人；用它对一个测试联系人走通一次，并能在时间线上看到那条触点
 source: session:90a50c3b
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 现状：只有 Messenger 的自动退订识别会写这个标记，且只在新消息命中关键词时触发；对历史会话无从补标。
 后果：2026-10-14 有 4 位客人的退订只能靠直接改库补上，只写了镜像列、没有不可变触点，比正常弱一档。

@@ -22,11 +22,12 @@ vi.mock('./facebook-reel-adapter', () => ({
   facebookReelAdapter: {
     publish: vi.fn(),
     findExisting: vi.fn(async () => null),
+    recoverStarted: vi.fn(),
     ensureFirstComment: vi.fn(async () => 'comment-1'),
   },
 }))
 
-import { runPublishWorker } from './publish-worker'
+import { LEGACY_INTERRUPTED_REASON, anchoredVideoId, runPublishWorker } from './publish-worker'
 import { supabaseAdmin } from '@/lib/supabase'
 import { facebookReelAdapter } from './facebook-reel-adapter'
 import { sendInngestEvent } from '@/lib/workflows/inngest-event'
@@ -38,6 +39,7 @@ const LEGACY_APPROVED_AT = '2026-10-20T00:00:00.000Z'
 const mockFrom = vi.mocked(supabaseAdmin.from)
 const mockPublish = vi.mocked(facebookReelAdapter.publish)
 const mockFindExisting = vi.mocked(facebookReelAdapter.findExisting)
+const mockRecoverStarted = vi.mocked(facebookReelAdapter.recoverStarted!)
 
 const CLIENT_ID = 'c0000000-0000-0000-0000-000000000000'
 const WO_ID = 'wo-publish-1'
@@ -64,6 +66,12 @@ interface Scenario {
   externalNoConsent?: boolean
   /** Post copy (the only segment caption) for catalog fact re-check cases */
   segmentCaption?: string
+  /** published_ref on the claimed row (overrides `interrupted`) */
+  priorRef?: Record<string, unknown> | null
+  /** publish_attempts on the claimed row */
+  attempts?: number
+  /** Nothing due; only an order the old recovery gave up on (picked up by the legacy query) */
+  legacyOnly?: boolean
 }
 
 /** 记录所有对 content_work_orders 的 update payload,用来断言最终状态 */
@@ -77,8 +85,8 @@ function installMocks(s: Scenario) {
   let claimed = false
 
   mockFrom.mockImplementation((table: string) => {
-    const ctx: { select: string; isUpdate: boolean; payload: Record<string, unknown> | null } = {
-      select: '', isUpdate: false, payload: null,
+    const ctx: { select: string; isUpdate: boolean; payload: Record<string, unknown> | null; legacyQuery: boolean } = {
+      select: '', isUpdate: false, payload: null, legacyQuery: false,
     }
 
     const resolve = (): { data: unknown; error: unknown } => {
@@ -95,8 +103,8 @@ function installMocks(s: Scenario) {
                 id: WO_ID,
                 client_id: CLIENT_ID,
                 master_brief_id: 'mb-1',
-                publish_attempts: 0,
-              published_ref: s.interrupted ? { provisional: true, video_id: 'v1' } : null,
+                publish_attempts: s.attempts ?? 0,
+                published_ref: s.priorRef !== undefined ? s.priorRef : (s.interrupted ? { provisional: true, video_id: 'v1' } : null),
                 review_ref: s.checklistReady === false ? {} : { ...(s.checklistVersion === undefined ? {} : { checklist_version: s.checklistVersion }), approved_at: s.approvedAt ?? LEGACY_APPROVED_AT, checklist_human: REEL_HUMAN_CHECK_KEYS.map(key => ({
                   key, judge: 'HUMAN', outcome: 'PASS', detail: null,
                   source_ref: key.startsWith('factual_') ? 'https://example.test/source' : null,
@@ -114,10 +122,11 @@ function installMocks(s: Scenario) {
           }
           return { data: null, error: null }
         }
-        // claimOne 的候选查询:只给一次,避免无限领
+        // claimOne 的候选查询:只给一次,避免无限领。legacyQuery = 旧恢复放弃过的单(用 .is 查 next_retry_at 为空)
         if (claimed) return { data: null, error: null }
+        if (ctx.legacyQuery !== Boolean(s.legacyOnly)) return { data: null, error: null }
         claimed = true
-        return { data: { id: WO_ID, status: 'approved' }, error: null }
+        return { data: { id: WO_ID, status: s.legacyOnly ? 'publish_failed' : 'approved' }, error: null }
       }
 
       if (table === 'clients') {
@@ -143,6 +152,7 @@ function installMocks(s: Scenario) {
 
     const builder: Record<string, unknown> = {}
     for (const m of ['eq', 'or', 'order', 'limit', 'maybeSingle', 'single']) builder[m] = () => builder
+    builder.is = () => { ctx.legacyQuery = true; return builder }
     builder.select = (cols?: string) => { ctx.select = cols ?? ''; return builder }
     builder.update = (p: Record<string, unknown>) => { ctx.isUpdate = true; ctx.payload = p; return builder }
     builder.insert = (p: Record<string, unknown>) => { inserts.push({ table, payload: p }); return builder }
@@ -429,10 +439,110 @@ describe('发布记录与失败原因', () => {
 
   it('interrupted upload is not re-sent and tells the PM to check manually', async () => {
     installMocks({ redlines: [], endcard: { cta: 'Book now', url: 'https://ctstours.co.nz' }, interrupted: true })
+    mockRecoverStarted.mockResolvedValue({ kind: 'mismatch', reason: '视频 v1 的描述里没有本工单的零宽标记' })
     const r = await run()
 
     expect(mockPublish).not.toHaveBeenCalled()
     expect(r.detail).toBe('interrupted_verify_manual')
     expect(String(finalStatus()!.reject_reason)).toContain('中断')
+  })
+})
+
+describe('中断恢复:按本地视频号直接读,绝不第二次上传', () => {
+  const endcard = { cta: 'Book now', url: 'https://ctstours.co.nz' }
+  const draftRef = { platform: 'facebook', page_id: 'page-test-1', post_id: 'v1', video_id: 'v1', published_at: '2026-12-07T23:05:00.000Z', video_state: 'DRAFT' }
+
+  it('🔴 the anchored draft is confirmed by its own id → recorded as a draft; no list scan, no upload', async () => {
+    installMocks({ redlines: [], endcard, interrupted: true })
+    mockRecoverStarted.mockResolvedValue({ kind: 'confirmed', ref: draftRef } as never)
+    const r = await run()
+
+    expect(mockRecoverStarted).toHaveBeenCalledWith(expect.objectContaining({ videoId: 'v1', idempotencyTag: WO_ID }))
+    expect(mockFindExisting).not.toHaveBeenCalled()
+    expect(mockPublish).not.toHaveBeenCalled()
+    expect(r.result).toBe('drafted')
+    expect(finalStatus()).toMatchObject({ status: 'published', reject_reason: null })
+    expect((finalStatus()!.published_ref as { video_state?: string }).video_state).toBe('DRAFT')
+  })
+
+  it('🔴 a failed lookup is not "not there": retried later with Meta code / subcode kept, never uploaded', async () => {
+    installMocks({ redlines: [], endcard, interrupted: true })
+    mockRecoverStarted.mockResolvedValue({ kind: 'lookup_failed', reason: 'Meta code 10 / subcode 2069007 (HTTP 400 OAuthException): (#10) no permission' })
+    const r = await run()
+
+    expect(mockPublish).not.toHaveBeenCalled()
+    expect(r.detail).toBe('recovery_look_again')
+    const last = finalStatus()!
+    expect(last.status).toBe('publish_failed')
+    expect(last.next_retry_at).not.toBeNull()
+    expect(String(last.reject_reason)).toContain('code 10 / subcode 2069007')
+    expect(last.reject_reason).not.toBe(LEGACY_INTERRUPTED_REASON)
+    // The anchor stays: no update touches published_ref, so the next try goes to recovery again.
+    expect(woUpdates.some(u => 'published_ref' in u)).toBe(false)
+  })
+
+  it('🔴 last try of a failed lookup → handed to a person (terminal), still no upload', async () => {
+    installMocks({ redlines: [], endcard, interrupted: true, attempts: 2 })
+    mockRecoverStarted.mockResolvedValue({ kind: 'lookup_failed', reason: 'Meta code 1 / subcode - (HTTP 500): An unknown error occurred' })
+    const r = await run()
+
+    expect(mockPublish).not.toHaveBeenCalled()
+    expect(r.detail).toBe('interrupted_verify_manual')
+    expect(finalStatus()).toMatchObject({ status: 'publish_failed', next_retry_at: null })
+    expect(String(finalStatus()!.reject_reason)).toContain('查了 3 次')
+  })
+
+  it('🔴 the recovery call throwing is a failed lookup, not an upload', async () => {
+    installMocks({ redlines: [], endcard, interrupted: true })
+    mockRecoverStarted.mockRejectedValue(new Error('socket hang up'))
+    const r = await run()
+
+    expect(mockPublish).not.toHaveBeenCalled()
+    expect(r.detail).toBe('recovery_look_again')
+    expect(String(finalStatus()!.reject_reason)).toContain('socket hang up')
+  })
+
+  it('🔴 stricter: a non-provisional receipt that still carries a video id also goes to recovery, never an upload', async () => {
+    installMocks({ redlines: [], endcard, priorRef: { platform: 'facebook', video_id: 'v7', post_id: 'v7', video_state: 'DRAFT' } })
+    mockRecoverStarted.mockResolvedValue({ kind: 'unconfirmed', reason: 'Meta 没返回视频 v7 的 published' })
+    const r = await run()
+
+    expect(mockRecoverStarted).toHaveBeenCalledWith(expect.objectContaining({ videoId: 'v7' }))
+    expect(mockPublish).not.toHaveBeenCalled()
+    expect(r.detail).toBe('recovery_look_again')
+  })
+
+  it('🔴 an order the old recovery gave up on is picked up once when nothing is due, and only recovered', async () => {
+    installMocks({ redlines: [], endcard, legacyOnly: true, attempts: 1, priorRef: { provisional: true, video_id: 'v1' } })
+    mockRecoverStarted.mockResolvedValue({ kind: 'confirmed', ref: draftRef } as never)
+    const r = await run()
+
+    expect(r.result).toBe('drafted')
+    expect(mockPublish).not.toHaveBeenCalled()
+    expect(mockFindExisting).not.toHaveBeenCalled()
+  })
+
+  it('🔴 a legacy pick-up with no video id is stopped, never uploaded', async () => {
+    installMocks({ redlines: [], endcard, legacyOnly: true, priorRef: { provisional: true } })
+    const r = await run()
+
+    expect(mockPublish).not.toHaveBeenCalled()
+    expect(mockFindExisting).not.toHaveBeenCalled()
+    expect(r.detail).toBe('interrupted_verify_manual')
+    expect(finalStatus()).toMatchObject({ status: 'publish_failed', next_retry_at: null })
+  })
+
+  it('the legacy reason is the exact text the old recovery stored', () => {
+    expect(LEGACY_INTERRUPTED_REASON).toBe('上次发布中途中断,平台侧未确认是否已发出,请人工核对 Facebook 主页')
+  })
+
+  it('anchoredVideoId: any non-empty video id counts; nothing else does', () => {
+    expect(anchoredVideoId({ provisional: true, video_id: 'v1' })).toBe('v1')
+    expect(anchoredVideoId({ video_id: ' 123 ' })).toBe('123')
+    expect(anchoredVideoId({ video_id: 123 })).toBe('123')
+    expect(anchoredVideoId({ video_id: '' })).toBeNull()
+    expect(anchoredVideoId({ provisional: true })).toBeNull()
+    expect(anchoredVideoId(null)).toBeNull()
+    expect(anchoredVideoId([])).toBeNull()
   })
 })

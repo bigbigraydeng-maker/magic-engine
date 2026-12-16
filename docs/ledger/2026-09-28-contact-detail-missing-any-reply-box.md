@@ -1,12 +1,14 @@
 ---
 id: 2026-09-28-contact-detail-missing-any-reply-box
 title: 「全部客人」页的展开区一直没有回复框——不只是缺 WhatsApp，Messenger 和邮件也没有；这次只补 WhatsApp
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-09-28
 source: session:5b9407a2
 verify_by: 2026-10-05
 verify_how: PM 在「全部客人」页搜手机号找到刚测试的那个联系人、点开，看抽屉里有没有出现「📱 在这里直接回他的 WhatsApp」——这是 PM 当场撞到的真实缺口，不是我自己想出来的场景
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 
 ## 怎么发现的

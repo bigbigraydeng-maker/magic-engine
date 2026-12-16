@@ -13,6 +13,7 @@ import { contactUrl, digestName, esc, scrubContactDetails, APP_BASE } from '@/li
 import { DEFAULT_GROUP_CONFIG, FOLLOWUP_GROUPS, type FollowupGroup, type GroupCounts } from './groups'
 import { delta, pointDaysAgo, type DayPoint } from './history'
 import type { FollowupProgressDetail, WeekActivity } from './load'
+import { CALL_GROUPS, DEFAULT_THREE_STATE_CONFIG, countThreeStates, type CallGroup, type ThreeStateCounts } from './three-states'
 
 /** How many guests each call list shows. */
 export const LIST_MAX = 15
@@ -52,6 +53,15 @@ export interface WeeklyReport {
   awaitingReply: { total: number; shown: ReportGuest[] }
   /** Guests matching the AI pickup rules today; null = it could not be read, and the report then says nothing. */
   aiReady: number | null
+  /** The three follow-up states and this week's call list (PM 2026-12-04); null = the load did not compute them. */
+  states: { counts: ThreeStateCounts; calls: Record<CallGroup, { total: number; shown: ReportGuest[] }> } | null
+}
+
+/** English wording per call group, in the order the report lists them. */
+export const CALL_GROUP_LABEL_EN: Record<CallGroup, { title: string; hint: string }> = {
+  responded: { title: 'Reacted: wrote, rang, messaged, clicked or filled the form again', hint: 'Most recent first.' },
+  new_enquiry: { title: 'New enquiry', hint: 'Filled the form for the first time. Most recent first.' },
+  second_attempt: { title: 'Second attempt: called once, not reached', hint: 'Called once since they reacted, with no conversation on record. Ring them again.' },
 }
 
 function ms(iso: string | null): number {
@@ -84,9 +94,25 @@ function members(detail: FollowupProgressDetail, group: FollowupGroup, by: 'last
 
 /** Ids of the guests the report names, so the caller reads only those names. */
 export function listedContactIds(detail: FollowupProgressDetail): string[] {
-  const ids: string[] = []
-  for (const [id, v] of detail.verdicts) if (v.inScope && (v.group === 'new_lead' || v.group === 'awaiting_reply')) ids.push(id)
-  return ids
+  const ids = new Set<string>()
+  for (const [id, v] of detail.verdicts) if (v.inScope && (v.group === 'new_lead' || v.group === 'awaiting_reply')) ids.add(id)
+  for (const [id, s] of detail.states ?? []) if (s.state === 'call') ids.add(id)
+  return [...ids]
+}
+
+/** The three-state counts and the call list by group, newest reaction first, each capped at `LIST_MAX`. */
+export function threeStateSection(detail: FollowupProgressDetail, names: ReadonlyMap<string, string | null>): WeeklyReport['states'] {
+  if (detail.states === undefined) return null
+  const lists = Object.fromEntries(CALL_GROUPS.map((g) => [g, [] as ReportGuest[]])) as Record<CallGroup, ReportGuest[]>
+  for (const [id, s] of detail.states) {
+    if (s.state === 'call' && s.callGroup !== null) lists[s.callGroup].push({ contactId: id, name: reportName(names.get(id)), at: s.reactedAt })
+  }
+  const calls = {} as Record<CallGroup, { total: number; shown: ReportGuest[] }>
+  for (const g of CALL_GROUPS) {
+    const all = lists[g].sort((a, b) => ms(b.at) - ms(a.at) || a.contactId.localeCompare(b.contactId))
+    calls[g] = { total: all.length, shown: all.slice(0, LIST_MAX) }
+  }
+  return { counts: countThreeStates(detail.states.values()), calls }
 }
 
 export function buildWeeklyReport(input: {
@@ -112,6 +138,7 @@ export function buildWeeklyReport(input: {
     newLeads: members(detail, 'new_lead', 'lastEnquiryAt', input.names),
     awaitingReply: members(detail, 'awaiting_reply', 'lastGuestMessageAt', input.names),
     aiReady: input.aiReady,
+    states: threeStateSection(detail, input.names),
   }
 }
 
@@ -146,6 +173,17 @@ function renderList(title: string, hint: string, list: { total: number; shown: R
   }).join('')
   const more = list.total > list.shown.length ? `<p style="font-size:13px;color:#64748b;margin:6px 0 0">Showing the ${list.shown.length} most recent of ${list.total}. The rest are in the CRM.</p>` : ''
   return `<p style="font-size:15px;font-weight:600;margin:22px 0 2px">${esc(title)} (${list.total})</p><p style="font-size:13px;color:#64748b;margin:0 0 4px">${esc(hint)}</p>${rows}${more}`
+}
+
+function renderStates(r: WeeklyReport, timeZone: string): string {
+  const st = r.states
+  if (st === null) return ''
+  const c = st.counts
+  const cell = (label: string, n: number) => `<td style="padding:8px 10px;border:1px solid #e2e8f0;vertical-align:top;width:33%"><div style="font-size:12px;color:#64748b">${esc(label)}</div><div style="font-size:20px;font-weight:600">${n}</div></td>`
+  const table = `<table style="border-collapse:collapse;width:100%"><tr>${cell('Call', c.call)}${cell('Keep in touch by letter', c.letter)}${cell('Booked', c.booked)}</tr></table>`
+  const lists = CALL_GROUPS.map((g) => renderList(CALL_GROUP_LABEL_EN[g].title, CALL_GROUP_LABEL_EN[g].hint, st.calls[g], r.clientId, timeZone, 'reacted')).join('')
+  const rule = `Call = reacted in the last ${DEFAULT_THREE_STATE_CONFIG.hotDays} days and not handled yet (no call of ${DEFAULT_THREE_STATE_CONFIG.talkSeconds} seconds or more through the CRM phone, not called ${DEFAULT_THREE_STATE_CONFIG.handledDials} times, no personal reply to a message). Booked guests move to letters ${DEFAULT_THREE_STATE_CONFIG.returnGraceDays} days after they are back. Also: ${c.trade} trade partners, ${c.out} not followed up.`
+  return `<p style="font-size:15px;font-weight:600;margin:0 0 6px">This week's call list</p>${table}<p style="font-size:12px;color:#64748b;margin:6px 0 0">${esc(rule)}</p>${lists}`
 }
 
 function renderWeek(w: WeekActivity): string {
@@ -191,7 +229,8 @@ export function buildWeeklyBody(r: WeeklyReport, timeZone: string): string {
       ${BETA_NOTICE}
       <p style="font-size:17px;font-weight:600;margin:0 0 4px">${esc(r.clientName)} — weekly follow-up report, ${esc(r.day)}</p>
       <p style="font-size:14px;color:#334155;margin:0 0 14px">${r.counts.inScope} guests still being followed up. <a href="${esc(crmUrl(r.clientId, 'followup-progress'))}" style="color:#2563eb">See the live numbers</a>.</p>
-      <p style="font-size:15px;font-weight:600;margin:0 0 6px">The last 7 days</p>
+      ${renderStates(r, timeZone)}
+      <p style="font-size:15px;font-weight:600;margin:22px 0 6px">The last 7 days</p>
       ${renderWeek(r.week)}
       ${renderList('Call first: new leads', `Filled a form in the last ${DEFAULT_GROUP_CONFIG.newLeadDays} days, with no call or email on record since. Newest first. This list has its own rules and can differ from the "今天先联系" page; the guest's CRM record is the final word.`, r.newLeads, r.clientId, timeZone, 'form on')}
       ${renderList('Reply today: guests waiting for an answer', 'Wrote or rang, and there is no reply on record. Most recent first. Check the mailbox first: a reply sent from outside the CRM may not be recorded.', r.awaitingReply, r.clientId, timeZone, 'last heard')}

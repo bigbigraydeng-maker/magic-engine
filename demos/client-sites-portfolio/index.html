@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="Magic Lab 网站作品集 — 官网与产品站精选展示" />
+  <title>网站作品集 · Magic Lab</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="page-header">
+    <p class="eyebrow">Magic Lab 精选作品</p>
+    <h1>网站作品集</h1>
+    <p class="lead">点击下方截图或名称，可直达对应网站（新窗口打开）。</p>
+  </header>
+
+  <main class="grid" id="portfolio"></main>
+
+  <footer class="page-footer">
+    <p>© Magic Lab · 页面仅作展示用途</p>
+  </footer>
+
+  <script src="sites.js"></script>
+  <script>
+    const root = document.getElementById('portfolio');
+    SITES.forEach((site) => {
+      const card = document.createElement('article');
+      card.className = 'card';
+
+      const link = document.createElement('a');
+      link.className = 'card-link';
+      link.href = site.url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.setAttribute('aria-label', `打开 ${site.name}`);
+
+      const img = document.createElement('img');
+      img.src = site.image;
+      img.alt = `${site.name} 首页截图`;
+      img.loading = 'lazy';
+      img.width = 640;
+      img.height = 400;
+
+      const body = document.createElement('div');
+      body.className = 'card-body';
+
+      const title = document.createElement('h2');
+      title.className = 'card-title';
+      title.textContent = site.name;
+
+      const desc = document.createElement('p');
+      desc.className = 'card-desc';
+      desc.textContent = site.description;
+
+      const cta = document.createElement('span');
+      cta.className = 'card-cta';
+      cta.textContent = '访问网站 →';
+
+      body.append(title, desc, cta);
+      link.append(img, body);
+      card.append(link);
+      root.append(card);
+    });
+  </script>
+</body>
+</html>

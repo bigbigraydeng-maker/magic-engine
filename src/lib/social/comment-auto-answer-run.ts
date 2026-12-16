@@ -17,7 +17,7 @@ import { replyToComment, sendPrivateReply } from '@/lib/meta/comments'
 import type { PublishedTourFact } from '@/lib/tour-catalog/publish-contract'
 import type { CommentDecision } from './comment-classifier'
 import type { ReplyContext } from './comment-guardrails'
-import { routeComment, type CommentIntent } from './comment-routing'
+import { asksAboutSingleTravel, asksInWords, routeComment, type CommentIntent } from './comment-routing'
 import { draftTourAnswer, resolvePostTour } from './comment-tour-draft'
 import { loadSocialFactSource, type SocialFactSource } from './weekly-loop/fact-aliases'
 import {
@@ -28,6 +28,7 @@ import {
   handoffReason,
   MAX_DMS_PER_24H,
   planAutoAnswer,
+  publishesSingleSupplement,
   type AutoAnswerPlan,
   type CatalogDraft,
 } from './comment-auto-answer'
@@ -103,6 +104,14 @@ async function loadTourContext(
   if (!post) return none
 
   if (intent === 'price') return { ...none, tour: resolvePostTour(post, facts.tours, facts.aliasesByTourId) }
+
+  // A question about travelling on one's own, with no price word: the catalog
+  // draft is still tried first. The tour is passed along only when it publishes
+  // a single supplement, so the plan can fall back on it if the draft has no answer.
+  const singleTour = intent === 'unknown' && asksAboutSingleTravel(comment.message)
+    ? resolvePostTour(post, facts.tours, facts.aliasesByTourId)
+    : null
+  const tour = publishesSingleSupplement(singleTour) ? singleTour : null
   const result = await draftTourAnswer({
     commentText: comment.message,
     authorFirstName: ctx.authorFirstName,
@@ -111,8 +120,8 @@ async function loadTourContext(
     aliasesByTourId: facts.aliasesByTourId,
     today: scratch.today,
   })
-  if (!result.ok) return none
-  return { ...none, draft: { reply: result.reply, tourName: result.tourName, evidence: result.evidence } }
+  if (!result.ok) return { ...none, tour }
+  return { ...none, tour, draft: { reply: result.reply, tourName: result.tourName, evidence: result.evidence } }
 }
 
 /**
@@ -134,7 +143,16 @@ export async function prepareAutoAnswer(
     if (handoff !== null) return { kind: 'handoff', reason: handoff, intent }
 
     const tourContext = await loadTourContext(comment, decision, intent, ctx, switches, scratch)
-    const plan = planAutoAnswer({ decision, intent, ctx, isReply: comment.isReply, ...tourContext, ...switches })
+    const plan = planAutoAnswer({
+      decision,
+      intent,
+      asksInWords: asksInWords(comment.message, decision.category),
+      asksSingle: asksAboutSingleTravel(comment.message),
+      ctx,
+      isReply: comment.isReply,
+      ...tourContext,
+      ...switches,
+    })
     if (plan.rule === 'handoff') return { kind: 'handoff', reason: plan.handoff ?? 'handoff', intent }
     return { kind: 'plan', plan, intent }
   } catch (err) {

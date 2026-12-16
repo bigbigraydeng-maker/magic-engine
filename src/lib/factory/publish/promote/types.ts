@@ -49,6 +49,10 @@ export interface PromoteAuthorization {
   first_comment_status?: 'ok' | 'failed'
   post_publish_redline_hit?: string
   fail_reason?: string
+  /** Facebook answered the go-public call with this error, but a read-back showed the reel public. */
+  recovered_from_error?: string
+  /** The last attempt got an error and nobody could tell whether the reel went public. Cleared by the next outcome. */
+  outcome_unknown?: true
   needs_attention?: boolean
   /** 「Reel 已公开」两笔回执(工作日志 + 执行事项)的去重标记:已为该工单写过。 */
   books_work_order_id?: string
@@ -80,6 +84,8 @@ export interface PromoteStore {
 
 export interface MetaReelView {
   published: boolean
+  /** Set when Meta answered without a readable `published` field: `published: false` then proves nothing. */
+  publishedUnconfirmed?: true
   /** 视频所属主页 id;Meta 不返回 = null(动作会拒绝)。 */
   fromId: string | null
   description: string
@@ -88,7 +94,8 @@ export interface MetaReelView {
 }
 
 export class PromoteMetaError extends Error {
-  constructor(public readonly kind: 'video_missing' | 'other', message: string) {
+  /** accepted_not_public: Facebook took the go-public call, yet no read shows the reel public. */
+  constructor(public readonly kind: 'video_missing' | 'accepted_not_public' | 'other', message: string) {
     super(message)
     this.name = 'PromoteMetaError'
   }
@@ -108,6 +115,45 @@ export interface PromoteBooks {
   writeWorkLog(a: { clientId: string; summary: string }): Promise<void>
 }
 
+/** One claimed go-public of one film: who and when (the claim time), and the Facebook request it belongs to. */
+export interface PromoteClick {
+  clientId: string
+  workOrderId: string
+  /** The Facebook side's request id for this claim; the YouTube side uses it as its click id. */
+  requestId: string
+  by: string
+  at: string
+}
+
+/** The week card's 「同意这一周」 that also nodded YouTube for this film (PM 2026-12-07 「跟」), as recorded on its grant. */
+export interface WeekCardNod {
+  weekCardRunId: string
+  approvedBy: string
+  /** ISO time the week card was clicked (the grant's authorized_at). */
+  approvedAt: string
+}
+
+/** A scheduled go-public that really turned the film public on Facebook; `at` is the run's claim time. */
+export interface ScheduledRun extends PromoteClick {
+  /** The week card's nod for YouTube, or null when the grant carries none (YouTube then does not follow). */
+  weekCard: WeekCardNod | null
+}
+
+/**
+ * The YouTube Shorts outlet, as the promote action sees it. Optional: absent = the action never touches YouTube.
+ * Implementations resolve and never reject; whatever happens on YouTube is written into a YouTube receipt.
+ * The action calls it AFTER the Facebook side has run and ignores the outcome, so it can never change Facebook's result.
+ */
+export interface PromoteYouTube {
+  /** A person confirmed and this film's authorization was claimed: queue YouTube once for this click. */
+  personConfirmed(click: PromoteClick): Promise<void>
+  /**
+   * A scheduled go-public ran at its hour. With the week card's nod on the grant: queue YouTube once for this run.
+   * Without it: YouTube does not follow, only a receipt says why.
+   */
+  scheduledRan(run: ScheduledRun): Promise<void>
+}
+
 export interface PromoteDeps {
   store: PromoteStore
   books: PromoteBooks
@@ -123,6 +169,8 @@ export interface PromoteDeps {
   randomToken(): string
   /** 需要人看的异常:首版写日志 + 回执 needs_attention,不接今日待办(见 PR 正文)。 */
   alert(message: string): void
+  /** YouTube Shorts 出口(可选;没配 = 不碰 YouTube)。 */
+  youtube?: PromoteYouTube
 }
 
 export interface PromoteInput {

@@ -1,11 +1,13 @@
 ---
 id: 2026-11-12-twinme-template-reuse-test-chatcut
 title: TwinMe 模板复用第一次实测：同一套版式套到大瑞数字人视频上，没重新设计就能出片；换主题时卡片得重新排
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-11-12
 source: session:6610c9ad
 verify_how: 打开 docs/clients/twinme-samples/2026-11-12-template-reuse-darui-digital-human.mp4（34 秒，有声音）：圆窗里是引擎出的大瑞数字人，信息卡按北岛模板按时出现；ChatCut 「我的模板」里有「TwinMe 模板 · 大瑞旅游 · 图标信息卡+圆窗人像」。
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 PM 11-12 回「试模板」。实测结果：
 1. 北岛样片的信息卡动画已存成 ChatCut 模板（templateId 55735db6-5e9f-454f-819f-3731510dd1bb）。可换的项：品牌名、栏目名、三种颜色、开场三句、各天地点、片尾三句。

@@ -710,6 +710,85 @@ describe('live', () => {
   })
 })
 
+describe('what the first rehearsal got wrong, through the whole run (live)', () => {
+  const BY_DEPARTURE: PublishedTourFact = {
+    ...LOOP,
+    departures: [
+      { departOn: '2027-03-25', displayDate: '25 March 2027', status: 'open', priceTextOverride: null },
+      { departOn: '2027-05-25', displayDate: '25 May 2027', status: 'open', priceTextOverride: 'NZD $2,200' },
+      { departOn: '2027-11-05', displayDate: '5 November 2027', status: 'limited', priceTextOverride: 'NZD $2,200' },
+    ],
+  }
+  const BY_DEPARTURE_DM =
+    'Hi Sam, thanks for asking about Land Classic — Harbour Loop. The price depends on the departure date. '
+    + 'Departing 25 March 2027: NZD $2,000 per person. Departing 25 May 2027, 5 November 2027: NZD $2,200. '
+    + 'Single supplement: NZD $400. If you have any other questions, just reply here.'
+  const FIXED_THANKS = 'Sam, thank you so much — that genuinely means a lot to our team. 🙏'
+
+  it('a tour whose departures are priced differently: the private message says each price with its dates', async () => {
+    withCatalog(BY_DEPARTURE)
+    const res = await run('live', 'How much is this tour?', classified('question'))
+    expect(privateTexts()).toEqual([BY_DEPARTURE_DM])
+    expect(publicTexts()).toEqual([SENT_LINE])
+    expect(rowUpdates[0]).toMatchObject({ reply_status: 'replied', needs_human: false, private_reply_text: BY_DEPARTURE_DM, private_reply_sent: true })
+    expect(res).toMatchObject({ auto_answer_public_replies: 1, auto_answer_dms: 1 })
+  })
+
+  it('the same tour in a dry run: the plan is stored word for word and nothing is sent', async () => {
+    withCatalog(BY_DEPARTURE)
+    await run('dry_run', 'How much is this tour?', classified('question'))
+    expectNothingSent()
+    expect(rowUpdates[0]).toMatchObject({ public_reply_text: SENT_LINE, private_reply_text: BY_DEPARTURE_DM, private_reply_sent: false })
+  })
+
+  const NOT_ANSWERABLE = { content: [{ type: 'text', text: JSON.stringify({ answerable: false, facts: [] }) }] }
+
+  it('"is it possible to travel alone": the catalog draft is tried first; with no answer there, the price and single supplement go out and a person still looks', async () => {
+    withCatalog()
+    modelCreate.mockResolvedValue(NOT_ANSWERABLE)
+    await run('live', 'Is it possible to travel alone?', classified('question'))
+    expect(modelCreate).toHaveBeenCalledTimes(1)
+    expect(privateTexts()).toEqual([PRICE_DM])
+    expect(publicTexts()).toEqual([SENT_PLAIN])
+    expect(rowUpdates[0]).toMatchObject({ needs_human: true, private_reply_sent: true })
+  })
+
+  it('a single-travel question the catalog can answer gets the catalog answer, not the price', async () => {
+    withCatalog()
+    modelPicks([lineNo('Included: English-speaking tour guide')])
+    await run('live', 'I will travel alone, are they guided?', classified('question'))
+    expect(privateTexts()).toEqual([GUIDE_DM])
+    expect(publicTexts()).toEqual([GUIDE_PUBLIC])
+  })
+
+  it('the same question when no single supplement is published: no price, the catalog draft is tried, and a person is still needed', async () => {
+    withCatalog({ ...LOOP, singleSupplement: null })
+    modelCreate.mockResolvedValue(NOT_ANSWERABLE)
+    await run('live', 'Is it possible to travel alone?', classified('question'))
+    expect(modelCreate).toHaveBeenCalledTimes(1)
+    expect(privateTexts()).toEqual([GENERIC_DM])
+    expect(publicTexts()).toEqual([SENT_PLAIN])
+    expect(rowUpdates[0]).toMatchObject({ needs_human: true })
+    for (const text of [...privateTexts(), ...publicTexts()]) expect(text).not.toMatch(/\d/)
+  })
+
+  it('a remark that only mentions a cost: the generic private message, no public reply, and it stays with a person', async () => {
+    withCatalog()
+    await run('live', 'The last time I went it cost me a fortune for the flight', classified('other'))
+    expect(privateTexts()).toEqual([GENERIC_DM])
+    expect(publicTexts()).toEqual([])
+    expect(rowUpdates[0]).toMatchObject({ needs_human: true, private_reply_sent: true, public_reply_id: null })
+  })
+
+  it('praise that talks money: the fixed thank-you is posted, never the model-written one', async () => {
+    withCatalog()
+    const draft = 'Thank you, Sam! So glad you found it cheap and wonderful 🙏'
+    await run('live', 'Such a cheap and wonderful trip, loved every minute', classified('praise', { publicReply: draft, replySource: 'llm' }))
+    expect(publicTexts()).toEqual([FIXED_THANKS])
+    expect(privateTexts()).toEqual([GENERIC_DM])
+  })
+})
+
 describe('money never reaches a public reply (live)', () => {
   // The reviewer's reproduction: charges that sit in the catalog as "not included" lines.
   const WITH_CHARGES: PublishedTourFact = {
