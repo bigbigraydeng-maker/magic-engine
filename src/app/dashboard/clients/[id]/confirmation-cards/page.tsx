@@ -1,6 +1,7 @@
 import { requirePaidClientAccess } from '@/lib/auth/client-access'
 import { AdsExecutionReviewPanel } from '../_components/AdsExecutionReviewPanel'
 import { AddCreativeEntry } from './add-creative-entry'
+import { AgentShadowStatsPanel } from './agent-shadow-stats'
 
 export const dynamic = 'force-dynamic'
 
@@ -29,6 +30,7 @@ export default async function ConfirmationCardsPage({
         </p>
       </header>
       <div className="max-w-3xl space-y-8">
+        <AgentShadowStatsPanel clientId={params.id} />
         <AddCreativeEntry clientId={params.id} />
         <AdsExecutionReviewPanel clientId={params.id} />
       </div>
