@@ -16,6 +16,7 @@ import { budgetOutcomes, type BudgetCardOutcome } from '@/lib/ads-budget-card/ou
 import { videoUploadDetailsByRunId, type VideoUploadCardDetail } from '@/lib/ads-strategy/video-upload-card'
 import type { AddCreativeCardDetail } from '@/lib/ads-creative-card/display'
 import type { ConfirmationCardView } from '@/lib/confirmation-card'
+import { loadShadowMatchRates } from '@/lib/confirmation-card/agent-shadow/stats'
 
 type ShownCard = ConfirmationCardView & {
   addCreativeDetail?: AddCreativeCardDetail
@@ -74,7 +75,8 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
       if (outcome) merged = { ...merged, budgetOutcome: outcome, statusLine: outcome.line }
       return merged
     })
-    return NextResponse.json({ cards: shown })
+    const agentShadowStats = await loadShadowMatchRates(kernel.supabase, params.id)
+    return NextResponse.json({ cards: shown, agentShadowStats })
   } catch (error) {
     const mapped = publicError(error)
     if (mapped.status === 500) console.error('[confirmation-card] list failed')
