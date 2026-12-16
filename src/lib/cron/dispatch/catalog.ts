@@ -51,6 +51,7 @@ export const DISPATCH_CATALOG: readonly DispatchJob[] = [
   { service: 'social-comment-autoreply', route: 'social-comment-autoreply', method: 'GET', auth: 'bearer', schedule: '0 * * * *' },
   { service: 'factory-publish-worker', route: 'factory-publish-worker', method: 'GET', auth: 'bearer', schedule: '5 * * * *' },
   { service: 'factory-dead-letter-rerun', route: 'factory-dead-letter-rerun', method: 'GET', auth: 'bearer', schedule: '15 * * * *' },
+  { service: 'factory-asset-dual-review-retry', route: 'factory-asset-dual-review-retry', method: 'GET', auth: 'bearer', schedule: '35 */6 * * *' },
   { service: 'factory-order-scheduler', route: 'factory-order-scheduler', method: 'GET', auth: 'bearer', schedule: '0 20 * * *' },
   { service: 'factory-publish-sweeper', route: 'factory-publish-sweeper', method: 'GET', auth: 'bearer', schedule: '25 * * * *' },
   { service: 'factory-worker-sweeper', route: 'factory-worker-sweeper', method: 'GET', auth: 'bearer', schedule: '*/5 * * * *' },

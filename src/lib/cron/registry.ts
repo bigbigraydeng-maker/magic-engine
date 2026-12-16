@@ -155,6 +155,7 @@ const CRON_REGISTRY_ENTRIES = [
   { service: 'factory-publish-sweeper', jobName: 'factory-publish-sweeper', schedule: '25 * * * *', logsRuns: true },
   { service: 'factory-publish-worker', jobName: 'factory-publish-worker', schedule: '5 * * * *', logsRuns: true },
   { service: 'factory-dead-letter-rerun', jobName: 'factory-dead-letter-rerun', schedule: '15 * * * *', logsRuns: true, addedAt: '2026-10-27' },
+  { service: 'factory-asset-dual-review-retry', jobName: 'factory-asset-dual-review-retry', schedule: '35 */6 * * *', logsRuns: true, addedAt: '2026-12-17' },
   // 心跳超时收回。2026-10-26 从 GitHub Actions 的 schedule 改挂已有 dispatcher。
   // addedAt 盖住部署后第一次排班前的「从没跑过」。
   { service: 'factory-worker-sweeper', jobName: 'factory-worker-sweeper', schedule: '*/5 * * * *', logsRuns: true, addedAt: '2026-10-26' },
