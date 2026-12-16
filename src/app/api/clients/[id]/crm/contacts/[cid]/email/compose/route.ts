@@ -77,6 +77,7 @@ export async function POST(req: NextRequest, { params }: RouteParams): Promise<N
     body: payload.body,
     expectedRecipient: payload.expectedRecipient,
     template: parsed.template,
+    aiDrafted: ai.id !== null,
   })
   if ('crashed' in result) {
     return NextResponse.json({ error: result.message, reason: 'internal_error' }, { status: 503 })

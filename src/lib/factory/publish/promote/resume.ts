@@ -7,6 +7,7 @@ import { asRecord, computeFingerprint, redlineSurface } from './guards'
 import { recheckReelFacts } from './fact-recheck'
 import { writeCompletionBooks } from './books'
 import { finishStage, type FinishInput } from './publish-steps'
+import { NO_TRACKING_LINK } from './context'
 import { readAuth } from './payload-lock'
 import { portFor } from './platform-port'
 import type { ClaimIds, ClaimTarget } from './action'
@@ -62,18 +63,21 @@ async function buildResume(deps: PromoteDeps, order: PromoteOrder, row: ResumeCo
   const approvedAt = asRecord(order.review_ref)['approved_at']
   const port = target ? portFor(target.platform) : null
   if (!target || !port || !port.matchesStoredAccount(target, pageId) || !target.expect_brand) return fail(422, '发布目标缺失或与工单主页不一致,不能补做收尾')
-  if (!videoId || !first || !order.master_brief_id || typeof approvedAt !== 'string') return fail(422, '补做收尾所需的配置缺失')
-  const hit = await deps.scanRedline(order.client_id, order.master_brief_id, redlineSurface(first.text))
+  if (!videoId || !order.master_brief_id || typeof approvedAt !== 'string') return fail(422, '补做收尾所需的配置缺失')
+  const firstComment = first?.text ?? ''
+  // No tracking link: there is no comment to resend, but a crashed finish still needs its receipts written.
+  if (!firstComment && commentRetry) return fail(422, NO_TRACKING_LINK)
+  const hit = firstComment ? await deps.scanRedline(order.client_id, order.master_brief_id, redlineSurface(firstComment)) : null
   if (hit) return fail(422, `首评命中红线,不能发送: ${hit}`)
   const recheck = await recheckReelFacts({ loadFactSource: deps.loadFactSource, order, now: deps.now(), only: 'first_comment' })
   // Retrying only the comment: nothing else to do, so refuse. Finishing an already-public reel: still write the
   // receipts, just do not send a comment that no longer matches the catalog.
   if (!recheck.ok && commentRetry) return fail(recheck.status, recheck.error)
-  const commentBlockedReason = recheck.ok ? null : recheck.error
-  const fingerprint = computeFingerprint({ videoId, description: '', firstComment: first.text, approvedAt })
+  const commentBlockedReason = recheck.ok ? (firstComment ? null : NO_TRACKING_LINK) : recheck.error
+  const fingerprint = computeFingerprint({ videoId, description: '', firstComment, approvedAt })
   return {
     ok: true, order, claimTarget: { orderId: order.id, row, fingerprint, videoId, pageId }, approvedAt, requestId, commentRetry,
-    finish: { orderId: order.id, clientId: order.client_id, masterBriefId: order.master_brief_id, target, videoId, firstComment: first.text, rowId: row.id, commentBlockedReason },
+    finish: { orderId: order.id, clientId: order.client_id, masterBriefId: order.master_brief_id, target, videoId, firstComment, rowId: row.id, commentBlockedReason },
     publishedAt: String(ref['published_at'] ?? ''), estimated: ref['published_at_estimated'] === true,
     permalink: typeof ref['permalink'] === 'string' ? ref['permalink'] : null,
   }

@@ -69,7 +69,7 @@ export function CrmTabs({ clientId }: { clientId: string; active?: 'all' | 'deci
       <NewMessagesBanner clientId={clientId} />
       {/* 有客人在「交给 AI 跟进」页等放行：放行要员工自己点，这里是员工唯一会看到的提醒（读失败什么都不做）。 */}
       <AiPickupWaitingBanner clientId={clientId} />
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm font-semibold text-me-charcoal/60">
+      <div data-crm-more className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm font-semibold text-me-charcoal/60">
         <span>更多入口：</span>
         {/*
           「我的待跟进」入口（issue #3158 part 3）—— 其实就是「全部客人」页加上

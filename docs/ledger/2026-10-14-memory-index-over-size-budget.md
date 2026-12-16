@@ -1,12 +1,14 @@
 ---
 id: 2026-10-14-memory-index-over-size-budget
 title: 记忆总索引超体积上限，要压回去但一条教训都不许丢
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-14
 source: session:7651314d
 verify_by: 2026-10-21
 verify_how: 跑 ~/.claude/scripts/memory-index-check.sh，三行必须全 OK（体积 < 17000 字节、全部记忆文件都在索引里、没有死链）；再比对合并前后的教训条数与标题清单，少一条就判 failed。另外单独确认「推送订阅着≠进得来」和「英文词表闸对中文等于不存在」两条仍在且已挂进对应分区索引
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 
 `~/.claude/.../memory/MEMORY.md` 现在 24771 字节、上限 17000，检查脚本第一行已经是 FAIL（另两行 OK：414 个记忆文件全在索引里、没有死链）。这是之前就超的，不是某一次改动弄坏的。

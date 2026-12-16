@@ -10,6 +10,7 @@ import {
   AGENT_ADS_SCOPE,
   isExactAgentAdsScope,
 } from '@/lib/auth/agent-ads-scope'
+import { AGENT_FRAME_SCOPE, isExactAgentFrameScope } from '@/lib/auth/agent-frame-scope'
 
 const MAX_NAME_LEN = 80
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -80,12 +81,16 @@ export async function issueAgentAdsKey(input: {
   name: string
   expiresAt: string
   createdByEmail: string | null
+  /** Defaults to the plan-draft scope. The frame-launch line passes its own single scope. */
+  scope?: typeof AGENT_ADS_SCOPE | typeof AGENT_FRAME_SCOPE
 }): Promise<IssuedAgentAdsKey | null> {
+  const scope = input.scope ?? AGENT_ADS_SCOPE
   const fresh = generateApiKey()
-  const inserted = await insertKey(input, fresh)
+  const inserted = await insertKey({ ...input, scope }, fresh)
   if (!inserted) return null
   const scopes = scopeList(inserted.scopes)
-  if (!isExactAgentAdsScope(scopes) || typeof inserted.expires_at !== 'string' || inserted.expires_at === '') {
+  const exact = scope === AGENT_ADS_SCOPE ? isExactAgentAdsScope(scopes) : isExactAgentFrameScope(scopes)
+  if (!exact || typeof inserted.expires_at !== 'string' || inserted.expires_at === '') {
     await revokeKey(inserted.id, input.clientId)
     return null
   }
@@ -130,7 +135,7 @@ interface InsertedKey {
 }
 
 async function insertKey(
-  input: { clientId: string; name: string; expiresAt: string; createdByEmail: string | null },
+  input: { clientId: string; name: string; expiresAt: string; createdByEmail: string | null; scope: string },
   fresh: GeneratedKey,
 ): Promise<InsertedKey | null> {
   const { data, error } = await supabaseAdmin
@@ -140,7 +145,7 @@ async function insertKey(
       key_hash: fresh.hash,
       key_prefix: fresh.prefix,
       name: input.name,
-      scopes: [AGENT_ADS_SCOPE],
+      scopes: [input.scope],
       expires_at: input.expiresAt,
       created_by_email: input.createdByEmail,
     })

@@ -1,12 +1,14 @@
 ---
 id: 2026-10-26-brief-draft-reply-invents-facts
 title: 简报的「建议回复」会凭空编商业事实（试跑里编出「价格有有效期」），私信和邮件两条渠道都有；提示词里那条「答不上来就去问，别猜」没拦住
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-26
 source: session:96dc6edf
 verify_by: 2026-11-16
 verify_how: 修完后拿同一批真实对话重跑只读试跑（做法见 2026-10-26-crm-email-briefs 那张卡），逐句核对建议回复里的每个商业断言（价格、有效期、名额、截止日、退改规则）：要么能在这段对话里找到原话、要么能在 clients 的已核实事实里找到、要么这句话就不该出现。抽 10 段对话，0 条凭空断言才算过；顺手确认私信那条路也一起修好（两条渠道共用同一份提示词）
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 2026-10-26 邮件简报试跑时发现：客人问「我 11 月底付款还能拿到这个价吗」，
 建议回复写成「The price we quoted is valid for a limited time, so we recommend

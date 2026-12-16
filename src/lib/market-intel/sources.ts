@@ -14,11 +14,10 @@ export const MARKET_INTEL_SOURCES: MarketIntelSourceConfig[] = [
     feedUrl: 'https://techcrunch.com/category/artificial-intelligence/feed/',
     categories: ['ai_startup'],
   },
-  {
-    name: 'VentureBeat AI',
-    feedUrl: 'https://venturebeat.com/category/ai/feed/',
-    categories: ['ai_startup', 'llm_news'],
-  },
+  // VentureBeat AI（https://venturebeat.com/category/ai/feed/）—— 2026-12-14 停用。
+  // 2026-09-03 之后连续 101 天 HTTP 429（换 UA、换全站 feed 同样 429），每天把整个任务记成
+  // 「部分失败」。AI 创业与模型话题由 TechCrunch AI 等其它信源覆盖。不在本清单里的信源不会再抓，
+  // 不用改数据库；日后能抓到了再加回来。
   // Search Engine Land（https://searchengineland.com/feed）—— 2026-09-03 停用。
   // 自 2026-08-20 上线起 16/16 次抓取全部 HTTP 403、last_success_at 始终为 null：
   // 生产出口 IP 被站点反爬 WAF 硬拦，不是 feed_url 写错（403 ≠ 404，换 URL 无解），

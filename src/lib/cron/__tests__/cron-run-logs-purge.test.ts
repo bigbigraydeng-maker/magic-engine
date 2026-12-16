@@ -38,6 +38,7 @@ function clientFor(rowCount: number) {
   const selectLimits: number[] = []
   let noiseReads = 0
   let expiredReads = 0
+  const noiseFloors: string[] = []
 
   function answer(state: BuilderState) {
     if (state.op === 'delete') return { error: null }
@@ -81,7 +82,10 @@ function clientFor(rowCount: number) {
         return builder
       },
       lt() { return builder },
-      gt() { return builder },
+      gt(column: string, value: string) {
+        if (column === 'started_at' && state.columns.includes('job_name')) noiseFloors.push(value)
+        return builder
+      },
       is() { return builder },
       order() { return builder },
       then(resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) {
@@ -95,6 +99,7 @@ function clientFor(rowCount: number) {
     supabase: { from } as unknown as SupabaseClient,
     deleteIdBatches,
     selectLimits,
+    noiseFloors,
   }
 }
 
@@ -113,5 +118,16 @@ describe('purgeCronRunLogsBatched delete id chunks', () => {
     expect(db.deleteIdBatches.every((batch) => batch.length > 0 && batch.length <= DELETE_ID_CAP)).toBe(true)
     expect(db.deleteIdBatches.some((batch) => batch.length === DELETE_ID_CAP)).toBe(true)
     expect(db.deleteIdBatches.reduce((sum, batch) => sum + batch.length, 0)).toBe(rowCount * 2)
+  })
+})
+
+describe('purgeCronRunLogsBatched noise scan window', () => {
+  it('never scans for empty rows further back than 14 days, including after a delete', async () => {
+    const db = clientFor(5)
+
+    await purgeCronRunLogsBatched(db.supabase, { now: NOW })
+
+    expect(db.noiseFloors.length).toBeGreaterThan(1)
+    expect(new Set(db.noiseFloors)).toEqual(new Set(['2026-11-13T00:00:00.000Z']))
   })
 })

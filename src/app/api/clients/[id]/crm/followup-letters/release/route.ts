@@ -58,7 +58,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     const still = await checkLetterRelease(await createLetterListDeps(supabaseAdmin, params.id, now), { contactId, requestId }, now)
     // `final`: editing the letter cannot change this answer, so the page does not offer "fix and send again".
     if (!still.ok) return NextResponse.json({ error: still.message, reason: still.reason, final: still.reason !== 'mail_check' }, { status: 409 })
-    const checked = await checkFollowUpLetter(params.id, contactId, { subject, body })
+    const checked = await checkFollowUpLetter(params.id, contactId, { subject, body }, { aiLetterId: ai.id })
     if (!checked.ok) return NextResponse.json({ error: `这封信现在没法检查，没有发：${checked.message}`, reason: checked.reason }, { status: 409 })
     const failed = checked.checks.filter((c) => c.status === 'fail')
     if (failed.length > 0) {
@@ -81,9 +81,10 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
 
   const result = await sendTemplateEmail({
     clientId: params.id, contactId, actorEmail, requestId, subject, body,
-    expectedRecipient: payload?.expectedRecipient, template: null,
+    expectedRecipient: payload?.expectedRecipient, template: null, aiDrafted: true,
   })
   if ('crashed' in result) return NextResponse.json({ error: result.message, reason: 'internal_error' }, { status: 503 })
-  if (!result.ok) return NextResponse.json({ error: result.error, reason: result.reason }, { status: result.status })
+  // `final`: the problem is the guest, not the text, so the page does not offer "fix and send again".
+  if (!result.ok) return NextResponse.json({ error: result.error, reason: result.reason, ...(result.reason === 'booked_elsewhere' ? { final: true } : {}) }, { status: result.status })
   return NextResponse.json({ ok: true, messageId: result.messageId, conversationId: result.conversationId, duplicate: result.duplicate === true })
 }

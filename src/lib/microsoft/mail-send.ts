@@ -56,6 +56,7 @@
 
 import { supabaseAdmin } from '@/lib/supabase'
 import { checkReplyUnsubscribe } from '@/lib/crm/reply-unsubscribe-gate'
+import { isHumanActor } from '@/lib/crm/human-actor'
 import { getValidTokenForConnection } from '@/lib/platform-oauth/token-manager'
 import { MICROSOFT_MAIL_PROVIDER } from '@/lib/microsoft/mail-oauth'
 import { CONNECTION_STATUS } from '@/lib/platform-oauth/vocabulary'
@@ -150,12 +151,16 @@ async function lastInboundMessage(conversationId: string): Promise<{ messageId: 
 
 export type GraphCallResult<T> = { ok: true; value: T } | { ok: false; status: number; error: string }
 
-/** 建一份回复草稿，回真实的消息 id——发之前就知道，才能跟下次同步对上号。 */
+/**
+ * 建一份回复草稿，回真实的消息 id——发之前就知道，才能跟下次同步对上号。
+ * Also returns the draft's subject as Graph built it (e.g. `RE: <guest's subject>`): that is the subject actually sent.
+ * Null when Graph did not give one.
+ */
 async function createReplyDraft(
   token: string,
   parentMessageId: string,
   comment: string,
-): Promise<GraphCallResult<string>> {
+): Promise<GraphCallResult<{ id: string; subject: string | null }>> {
   let res: Response
   try {
     res = await fetch(`${GRAPH}/me/messages/${encodeURIComponent(parentMessageId)}/createReply`, {
@@ -178,9 +183,9 @@ async function createReplyDraft(
     const text = await res.text().catch(() => '')
     return { ok: false, status: res.status, error: `HTTP ${res.status}: ${text.slice(0, 300)}` }
   }
-  const data = (await res.json()) as { id?: string }
+  const data = (await res.json()) as { id?: string; subject?: unknown }
   if (!data.id) return { ok: false, status: res.status, error: '建草稿成功但没拿到消息 id' }
-  return { ok: true, value: data.id }
+  return { ok: true, value: { id: data.id, subject: typeof data.subject === 'string' ? data.subject : null } }
 }
 
 /**
@@ -233,8 +238,37 @@ export async function callWithRetry<T>(
   return call(refreshedToken)
 }
 
+/**
+ * Who pressed send decides whether this touch counts as "a person followed up" (`isAutomatedTouch` reads the flag).
+ * A machine identity has no `@` (`system:auto-catalogue`, `ai:…`; see `human-actor.ts`). An empty sender is unknown
+ * and stays as it was: not automated.
+ */
+export function sentTouchMetadata(sentBy: string): Record<string, unknown> {
+  const actor = sentBy.trim()
+  if (actor === '' || isHumanActor(actor)) return { automated: false, logged_by: null }
+  return { automated: true, logged_by: null, logged_by_system: actor }
+}
+
+/**
+ * The touch's metadata: who sent it, plus the subject actually sent when we know it.
+ * The subject matters because this row wins the idempotency key over the later mailbox sync (which would have carried
+ * it), and the quote rule (`advance-after-quote.ts`) reads only `metadata.subject`. Unknown subject → no key, never a guess.
+ */
+export function sentTouchMetadataWithSubject(sentBy: string, subject: string | null | undefined): Record<string, unknown> {
+  const meta = sentTouchMetadata(sentBy)
+  const s = typeof subject === 'string' ? subject.trim() : ''
+  return s ? { ...meta, subject: s } : meta
+}
+
 /** 补一笔「我们回过他了」的触点——跟 mail-ingest 用同一个幂等键，下次同步不会重复。 */
-export async function writeTouchpoint(clientId: string, contactId: string, messageId: string, body: string): Promise<void> {
+export async function writeTouchpoint(
+  clientId: string,
+  contactId: string,
+  messageId: string,
+  body: string,
+  sentBy: string,
+  subject?: string | null,
+): Promise<void> {
   await supabaseAdmin.from('contact_touchpoints').upsert(
     {
       client_id: clientId,
@@ -244,7 +278,7 @@ export async function writeTouchpoint(clientId: string, contactId: string, messa
       occurred_at: new Date().toISOString(),
       summary: body.slice(0, 120),
       raw: body,
-      metadata: { automated: false, logged_by: null },
+      metadata: sentTouchMetadataWithSubject(sentBy, subject),
       source: 'microsoft_mail',
       source_ref: messageId,
     },
@@ -335,7 +369,8 @@ export async function sendMailReply(input: SendMailReplyInput): Promise<SendMail
     await finishAudit({ status: 'failed', error_message: draft.error })
     return { ok: false, status: 502, error: `建回复草稿失败: ${draft.error}`, reason: 'graph_failed' }
   }
-  const draftId = draft.value
+  const draftId = draft.value.id
+  const draftSubject = draft.value.subject
 
   const sent = await callWithRetry(connection.id, (token) => sendDraft(token, draftId))
   if (!sent.ok) {
@@ -377,7 +412,7 @@ export async function sendMailReply(input: SendMailReplyInput): Promise<SendMail
 
   if (convo.contact_id) {
     try {
-      await writeTouchpoint(convo.client_id, convo.contact_id, draftId, body)
+      await writeTouchpoint(convo.client_id, convo.contact_id, draftId, body, input.sentByEmail, draftSubject)
     } catch (err) {
       console.error('[mail-send] 信发出去了，但补触点失败:', convo.contact_id, err)
     }
