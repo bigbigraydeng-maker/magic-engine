@@ -9,6 +9,7 @@ import {
   checkBannedProducts,
   checkBlockedAssets,
   checkForbidden,
+  checkPoolApproved,
   checkLanding,
   checkPriceWording,
   checkRoles,
@@ -20,6 +21,16 @@ import {
   verdictOf,
 } from '../review-checks'
 import { parseReviewProfile, profileFromRows, type FrameReviewProfile } from '../review-profile'
+import type { CreativePoolEntry } from '../../config'
+
+const TODAY = '2026-12-17'
+const POOL: CreativePoolEntry[] = [
+  { kind: 'meta_video', ref: 'video-1', status: 'approved', promo_window: { kind: 'evergreen' } },
+  { kind: 'meta_video', ref: 'video-old', status: 'approved', promo_window: { kind: 'dated', start: '2026-10-01', end: '2026-11-30' } },
+  { kind: 'meta_video', ref: 'video-cand', status: 'candidate', promo_window: { kind: 'evergreen' } },
+  { kind: 'meta_video', ref: 'video-nowin', status: 'approved' },
+  { kind: 'meta_video', ref: 'video-orig', status: 'approved', alias_refs: ['video-derived'], promo_window: { kind: 'dated', start: '2026-12-01', end: '2027-03-31' } },
+]
 
 const PROFILE: FrameReviewProfile = {
   landingDomains: ['example-tours.co.nz'],
@@ -67,7 +78,7 @@ function draft(over: Partial<AdDraft> = {}, text?: Partial<AdDraft['creatives'][
 
 describe('review checks (deterministic)', () => {
   it('a clean draft passes every check', () => {
-    const checks = deterministicChecks({ draft: draft(), profile: PROFILE, pageText: PAGE, producer: 'agent_key:k', reviewer: 'frame_review_agent' })
+    const checks = deterministicChecks({ draft: draft(), profile: PROFILE, pageText: PAGE, producer: 'agent_key:k', reviewer: 'frame_review_agent', pool: POOL, today: TODAY })
     expect(checks.filter((c) => c.status !== 'pass')).toEqual([])
     expect(verdictOf(checks)).toBe('PASS')
   })
@@ -95,6 +106,25 @@ describe('review checks (deterministic)', () => {
 
   it('a blacklisted photo fails', () => {
     expect(checkBlockedAssets(draft({}, { imageHash: 'blocked-image-hash' }), PROFILE).status).toBe('fail')
+  })
+
+  it('only videos the PM approved into the pool, inside their promo window, pass', () => {
+    expect(checkPoolApproved(draft(), POOL, TODAY).status).toBe('pass')
+    expect(checkPoolApproved(draft({}, { videoId: 'video-derived' }), POOL, TODAY).status).toBe('pass')
+    const notInPool = checkPoolApproved(draft({}, { videoId: 'video-unknown' }), POOL, TODAY)
+    expect(notInPool.status).toBe('fail')
+    expect(notInPool.detail).toContain('不在已批准的素材池里')
+    expect(checkPoolApproved(draft({}, { videoId: 'video-cand' }), POOL, TODAY).status).toBe('fail')
+    expect(checkPoolApproved(draft({}, { videoId: 'video-old' }), POOL, TODAY).detail).toContain('推广期已过')
+    expect(checkPoolApproved(draft({}, { videoId: 'video-nowin' }), POOL, TODAY).detail).toContain('没写推广期')
+  })
+
+  it('an image-only creative or an unreadable pool is never a pass', () => {
+    expect(checkPoolApproved(draft({}, { videoId: undefined, imageHash: 'img-1' }), POOL, TODAY).status).toBe('fail')
+    expect(checkPoolApproved(draft(), null, TODAY).status).toBe('unreadable')
+    expect(checkPoolApproved(draft(), [], TODAY).status).toBe('fail')
+    const two = draft({ creatives: [draft().creatives[0], { ...draft().creatives[0], name: 'B', videoId: 'video-unknown' }] })
+    expect(checkPoolApproved(two, POOL, TODAY).status).toBe('fail')
   })
 
   it('a landing page off the client domain, or without https, fails; missing UTM fails', () => {

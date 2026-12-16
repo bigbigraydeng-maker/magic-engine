@@ -8,7 +8,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { canonicalHashOfInput } from '@/lib/kernel/canonical-hash'
 import type { AdDraft } from '../ad-draft'
+import { parseCreativePool, type CreativePoolEntry } from '../config'
 import { ADS_CREATE_ACTION } from '../draft-and-gate'
+import { nzToday } from '../promo-window'
 import { deterministicChecks, verdictOf, type ReviewCheck } from './review-checks'
 import { loadReviewProfile, type FrameReviewProfile } from './review-profile'
 import { reviewFrames, VISION_MODEL, type VisionDeps } from './review-vision'
@@ -86,14 +88,22 @@ async function loadBuiltDraft(sb: SupabaseClient, clientId: string, draftActionI
   return { status: p.status, draft: p.draft as AdDraft }
 }
 
+/** The client's creative pool, re-read for every review. Null when it cannot be read. */
+async function loadCreativePool(sb: SupabaseClient, clientId: string): Promise<CreativePoolEntry[] | null> {
+  const { data, error } = await sb.from('ad_strategy_configs').select('creative_pool').eq('client_id', clientId).maybeSingle()
+  if (error || !data) return null
+  return parseCreativePool((data as { creative_pool?: unknown }).creative_pool)
+}
+
 async function runChecks(
   draft: AdDraft,
   profile: FrameReviewProfile,
   producer: string,
   deps: ReviewDeps,
+  ctx: { pool: CreativePoolEntry[] | null; today: string },
 ): Promise<ReviewCheck[]> {
   const pageText = draft.linkUrl ? await deps.fetchPage(draft.linkUrl, profile.landingDomains).catch(() => null) : null
-  const fixed = deterministicChecks({ draft, profile, pageText, producer, reviewer: REVIEWER_ROLE })
+  const fixed = deterministicChecks({ draft, profile, pageText, producer, reviewer: REVIEWER_ROLE, ...ctx })
   const visual = await reviewFrames(draft, profile, deps.vision)
   return [...fixed, ...visual]
 }
@@ -115,7 +125,11 @@ export async function reviewFrameDraft(args: {
   const checks: ReviewCheck[] = []
   if (!hold.ok) checks.push({ key: 'frame_agent_origin', status: 'fail', detail: hold.reason })
   if (!profile.ok) checks.push({ key: 'review_profile', status: 'unreadable', detail: profile.reason })
-  else checks.push(...(await runChecks(row.draft, profile.value, producer, args.deps)))
+  else {
+    const pool = await loadCreativePool(args.sb, args.clientId).catch(() => null)
+    const ctx = { pool, today: nzToday(args.now.getTime()) }
+    checks.push(...(await runChecks(row.draft, profile.value, producer, args.deps, ctx)))
+  }
   const receipt: ReviewReceipt = {
     schema: REVIEW_RECEIPT_SCHEMA,
     verdict: verdictOf(checks),
