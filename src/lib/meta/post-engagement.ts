@@ -14,6 +14,7 @@
  */
 
 import { GRAPH_BASE } from './graph-base'
+import { redactSecrets } from './story-graph'
 
 export type FieldRead =
   | { kind: 'value'; value: number }
@@ -28,6 +29,8 @@ export type GraphFailure = {
   reason: string
   code: number | null
   subcode: number | null
+  /** Graph 原样报错（或网络错误原文），钥匙已抹掉。查原因用，不参与判定。 */
+  detail?: string
 }
 
 export interface EngagementRead {
@@ -114,19 +117,53 @@ export function resolveEngagementGraphObjectId(input: {
   return parsed ?? input.postId
 }
 
+/** 帖子那层的字段。图文帖子一直用这一串，不改。 */
+const POST_FIELDS = 'reactions.summary(true).limit(0),comments.summary(true).limit(0),shares'
+/**
+ * 视频那层的字段。视频没有 `shares`（转发数）这一项：问了它，Graph 整条回 #100，
+ * 一个数都拿不到。缺席的 shares 照纪律 2 记 `omitted_unverified`，不当 0。
+ */
+const VIDEO_FIELDS = 'reactions.summary(true).limit(0),comments.summary(true).limit(0)'
+
+/** 读的是帖子那层还是视频那层。 */
+export type EngagementNode = 'post' | 'video'
+
+/** 问 Graph 用的编号就是帖子编号 → 帖子那层；换成了别的编号（工厂片的 video id）→ 视频那层。 */
+export function engagementNodeFor(graphObjectId: string, postId: string): EngagementNode {
+  return graphObjectId === postId ? 'post' : 'video'
+}
+
+const MAX_DETAIL_CHARS = 1000
+
+/**
+ * 报错原文落日志、落库之前抹掉钥匙：已知的钥匙原样和 URI 编码两种都抹，
+ * 再兜底抹掉任何 `access_token=` 参数和 EAA 开头的长串（不知道钥匙时也要抹）。
+ */
+export function scrubGraphText(text: string, secrets: string[] = []): string {
+  return redactSecrets(text, secrets)
+    .replace(/(access_token|appsecret_proof)=[^&\s"']*/gi, '$1=***')
+    .replace(/EAA[A-Za-z0-9]{20,}/g, '***')
+    .slice(0, MAX_DETAIL_CHARS)
+}
+
 /** 读一次。只读，绝不写 Facebook。`fetcher` 可注入以便测试。 */
 export async function fetchPostEngagement(
   postId: string,
   pageAccessToken: string,
   fetcher: typeof fetch = fetch,
+  node: EngagementNode = 'post',
 ): Promise<FetchEngagementResult> {
+  const fields = node === 'video' ? VIDEO_FIELDS : POST_FIELDS
   const url =
     `${GRAPH_BASE}/${encodeURIComponent(postId)}` +
-    `?fields=reactions.summary(true).limit(0),comments.summary(true).limit(0),shares` +
+    `?fields=${fields}` +
     `&access_token=${encodeURIComponent(pageAccessToken)}`
+  const scrub = (text: string) => scrubGraphText(text, [pageAccessToken])
   const fail = (reason: string): FetchEngagementResult => ({
     ok: false,
-    failure: { kind: 'transient', reason: reason.slice(0, 200), code: null, subcode: null },
+    failure: {
+      kind: 'transient', reason: scrub(reason).slice(0, 200), code: null, subcode: null, detail: scrub(reason),
+    },
   })
 
   let res: Response
@@ -140,7 +177,11 @@ export async function fetchPostEngagement(
   // 没有可解析的 JSON（代理错误页 / 网关）—— 永远当临时，别猜。
   if (!body) return fail(`http_${res.status}_no_json`)
   if (body.error && typeof body.error === 'object') {
-    return { ok: false, failure: classifyGraphError(body.error as Record<string, unknown>) }
+    const graphError = body.error as Record<string, unknown>
+    return {
+      ok: false,
+      failure: { ...classifyGraphError(graphError), detail: scrub(JSON.stringify(graphError)) },
+    }
   }
   if (!res.ok) return fail(`http_${res.status}`)
 
