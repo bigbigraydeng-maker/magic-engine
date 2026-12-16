@@ -73,3 +73,30 @@ export function executionProgressTone(done: number, open: number): StatusTone {
   if (ratio >= 0.35) return 'exec'
   return 'rej'
 }
+
+export function fmtHomeMoney(n: number | null, currency = 'NZD'): string {
+  if (n == null) return '—'
+  return `$${n.toFixed(0)} ${currency}`
+}
+
+type HealthLatest = { headline?: string; overall_verdict?: string; insight_date?: string }
+
+export function adCardSpendFromLive(
+  healthLatest: HealthLatest | null | undefined,
+  live: { view?: { accounts?: Parameters<typeof summarizeLiveSpend>[0]; readAtIso?: string } } | null | undefined,
+): { spendLine: string; tone: StatusTone; readAtIso: string | null } {
+  let spendLine = healthLatest?.headline ?? '打开广告健康看详情'
+  let tone = toneForAdVerdict(healthLatest?.overall_verdict)
+  let readAtIso: string | null = null
+  if (live?.view) {
+    if (live.view.readAtIso) readAtIso = live.view.readAtIso
+    const sums = summarizeLiveSpend(live.view.accounts ?? [])
+    if (sums.spend != null && sums.budget != null) {
+      spendLine = `今天 ${fmtHomeMoney(sums.spend)} / 日预算约 ${fmtHomeMoney(sums.budget)}`
+    } else if (sums.spend != null) {
+      spendLine = `今天已花 ${fmtHomeMoney(sums.spend)}`
+    }
+    if (healthLatest?.overall_verdict === 'alert') tone = 'rej'
+  }
+  return { spendLine, tone, readAtIso }
+}

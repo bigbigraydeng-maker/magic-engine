@@ -469,7 +469,10 @@ export async function preflight(deps: KernelDeps, run: ActionRun, now: Date): Pr
     if (!verdict.within) {
       // 🔴 理由里带上走的是哪套信封 —— 否则排查时分不清「人工信封拒了」还是
       //    「AI 信封拒了」，而这两种该做的处置完全不同。
-      const which = verdict.envelopeUsed === 'human_stop' ? '人工止损信封' : '自治信封'
+      const which =
+        verdict.envelopeUsed === 'human_stop' ? '人工止损信封'
+        : verdict.envelopeUsed === 'client_frame' ? '客户框信封'
+        : '自治信封'
       return bad(
         'outside_autonomy_envelope',
         `这一次的改动不在${which}内：${verdict.reasons.join('；')}`,

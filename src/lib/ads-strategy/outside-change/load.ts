@@ -31,6 +31,7 @@ const ACTION_KEYS = [
   'ads.swap_creative',
   'ads.pause_unit',
   'ads.pause_campaign',
+  'ads.undo_auto_action',
 ]
 const SNAP_COLS = 'level, entity_id, entity_name, campaign_id, adset_id, settings_hash, daily_budget_minor, lifetime_budget_minor, currency, effective_status, captured_at'
 

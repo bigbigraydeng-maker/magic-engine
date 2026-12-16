@@ -254,3 +254,18 @@ describe('retestBrokenConnections —— 指错客户的通道', () => {
     expect(res.recovered).toBe(1)
   })
 })
+
+describe('retestBrokenConnections misconfigured target', () => {
+  it('counts a channel pointing at another client as misconfigured, not as a failed run', async () => {
+    const test = vi.fn()
+    const res = await retestBrokenConnections(
+      fakeSupabase({ rows: [row({ site_url: 'https://other-client.com.au', client_domain: 'example.co.nz' })] }),
+      { testConnection: test as never, markTested: async () => {} },
+      NOW,
+    )
+    expect(res.misconfigured).toBe(1)
+    expect(res.stillBroken).toBe(0)
+    expect(res.recovered).toBe(0)
+    expect(test).not.toHaveBeenCalled()
+  })
+})

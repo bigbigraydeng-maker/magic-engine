@@ -57,7 +57,7 @@ export default function CrmHandoverPage({ params }: { params: { id: string } }) 
 
   return (
     <div className="mx-auto w-full max-w-xl px-5 py-6 sm:px-8">
-      <h1 className="mb-1 text-lg font-semibold text-me-charcoal">客人交接</h1>
+      <h1 data-crm-legacy-title className="mb-1 text-lg font-semibold text-me-charcoal">客人交接</h1>
       <p className="mb-4 text-sm text-me-charcoal/70">把一位同事名下的客人整批转给另一位。只改「跟进人」，不动客人的任何记录。</p>
 
       <label className="mb-3 block text-sm">

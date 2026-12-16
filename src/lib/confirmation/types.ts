@@ -40,7 +40,30 @@ export interface ConfirmationTip {
   body: string
 }
 
+/** photo = Tailor-made style cover page (big picture + cream panel); banner = compact red title bar */
+export type CoverStyle = 'photo' | 'banner'
+
+export interface ConfirmationCover {
+  style: CoverStyle
+  /** 'auto' = pick from the itinerary; otherwise a name from HERO_CHOICES */
+  hero: string
+  /** Big title on the cover; empty = use the default */
+  title: string
+}
+
+export const DEFAULT_COVER: ConfirmationCover = { style: 'photo', hero: 'auto', title: '' }
+
+/** Two logos printed on every page header, like the CTS4270729 original (agent logo left, operator logo right). data: URIs, '' = none. */
+export interface ConfirmationLogos {
+  left: string
+  right: string
+}
+
+export const NO_LOGOS: ConfirmationLogos = { left: '', right: '' }
+
 export interface ConfirmationData {
+  cover: ConfirmationCover
+  logos: ConfirmationLogos
   tourCode: string
   groundOperator: string
   operatorTel: string

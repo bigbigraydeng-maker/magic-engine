@@ -4,7 +4,8 @@
  * retries and the run log are on trial.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { createStoryLitePublishFunction, storySweepLogSummary, STORY_LITE_PUBLISH_CRON, STORY_LITE_PUBLISH_FUNCTION_ID, STORY_LITE_PUBLISH_JOB } from '../story-lite-publish'
+import { autoAuthorizeFailures, createStoryLitePublishFunction, storySweepLogSummary, STORY_LITE_PUBLISH_CRON, STORY_LITE_PUBLISH_FUNCTION_ID, STORY_LITE_PUBLISH_JOB, type AutoAuthorizeStepResult } from '../story-lite-publish'
+import { runStoryAutoAuthorize, type AutoAuthorizeSummary } from '@/lib/social/story-lite/auto-authorize'
 import { sendInngestEvent } from '@/lib/workflows/inngest-event'
 import * as storyReconcile from '@/lib/social/story-publish-reconcile'
 import { CLOUD_FN_PREFIX } from '../../client'
@@ -29,7 +30,7 @@ function depsWith(store: InMemoryLiteStore): SenderDeps {
     store,
     switches: { live: false, clientIds: [] },
     config: DEFAULT_SWEEP_CONFIG,
-    checkFile: async () => 'OK',
+    checkFile: async () => 'OK', blockedItems: async () => new Map(),
     getPageToken: async () => null,
     publish: async () => {
       throw new Error('publish must never be called in rehearsal')
@@ -41,6 +42,7 @@ function depsWith(store: InMemoryLiteStore): SenderDeps {
 function build(store: InMemoryLiteStore, extra: {
   reconcileEnabled?: () => boolean
   now?: () => Date
+  autoAuthorize?: (now: Date) => Promise<AutoAuthorizeSummary>
 } = {}) {
   const startRun = vi.fn(async () => 'run-1')
   const finishRun = vi.fn(async (_input: {
@@ -49,6 +51,7 @@ function build(store: InMemoryLiteStore, extra: {
     summary?: SweepSummary
     error?: string
     reconcileEmit?: { ok: boolean; error?: string } | null
+    autoAuthorize?: AutoAuthorizeStepResult | null
   }) => undefined)
   const fn = createStoryLitePublishFunction({ buildDeps: () => depsWith(store), startRun, finishRun, ...extra })
   return { fn, startRun, finishRun }
@@ -154,5 +157,84 @@ describe('story-lite-publish function', () => {
     expect(finishRun).toHaveBeenCalledTimes(1)
     expect(finishRun.mock.calls[0][0]).toMatchObject({ runId: 'run-1', error: 'db down' })
     expect(finishRun.mock.calls[0][0].summary).toBeUndefined()
+  })
+})
+
+describe('story-lite-publish automatic authorisation step', () => {
+  const summary: AutoAuthorizeSummary = {
+    killed: false,
+    clients: 1,
+    records: [{ client_id: 'c', pack_id: 'p', outcome: 'AUTHORIZED', reason: null, notify: 'sent' }],
+  }
+
+  it('runs before the sweep and its record lands in the run log', async () => {
+    const autoAuthorize = vi.fn(async () => summary)
+    const { fn, finishRun } = build(new InMemoryLiteStore(), { autoAuthorize })
+    const step = fakeStep()
+    await handlerOf(fn)({ step })
+    expect(step.run.mock.calls.map((c) => c[0])).toEqual(['start-run', 'auto-authorize', 'sweep', 'finish-run'])
+    expect(autoAuthorize).toHaveBeenCalledTimes(1)
+    expect(finishRun.mock.calls[0][0].autoAuthorize).toEqual({ ok: true, summary })
+    expect(storySweepLogSummary({ records: [], staleExpired: [], counts: {} }, null, { ok: true, summary })).toMatchObject({
+      auto_authorize: { ok: true, summary },
+    })
+  })
+
+  it('🔴 a failing authorisation pass is recorded and the sweep still runs', async () => {
+    const autoAuthorize = vi.fn(async () => { throw new Error('clients unreadable') })
+    const { fn, finishRun } = build(new InMemoryLiteStore(), { autoAuthorize })
+    const step = fakeStep()
+    await expect(handlerOf(fn)({ step })).resolves.toEqual({})
+    expect(step.run.mock.calls.map((c) => c[0])).toEqual(['start-run', 'auto-authorize', 'sweep', 'finish-run'])
+    expect(finishRun.mock.calls[0][0].autoAuthorize).toEqual({ ok: false, error: 'clients unreadable' })
+    expect(finishRun.mock.calls[0][0].error).toBeUndefined()
+  })
+
+  it('🔴 every authorisation error counts as a failure in the run log (never only buried in the summary)', () => {
+    const rec = (outcome: AutoAuthorizeSummary['records'][number]['outcome']) => ({ client_id: 'c', pack_id: 'p', outcome, reason: null, notify: null })
+    const withRecords = (outcomes: Array<AutoAuthorizeSummary['records'][number]['outcome']>): AutoAuthorizeStepResult => ({
+      ok: true, summary: { killed: false, clients: 1, records: outcomes.map(rec) },
+    })
+    expect(autoAuthorizeFailures(null)).toBe(0)
+    expect(autoAuthorizeFailures(withRecords(['AUTHORIZED', 'HELD', 'SKIPPED', 'HELD_REPORTED_BEFORE']))).toBe(0)
+    expect(autoAuthorizeFailures(withRecords(['ERROR', 'AUTHORIZED', 'ERROR']))).toBe(2)
+    expect(autoAuthorizeFailures({ ok: false, error: 'clients unreadable' })).toBe(1)
+  })
+})
+
+describe('story-lite-publish rehearsal: an automatically authorised week flows into the same sweep', () => {
+  it('🔴 opted-in client: the pack is authorised by the system, the due item is checked in rehearsal, nothing is published', async () => {
+    const now = new Date('2026-12-14T19:28:00.000Z')
+    const store = new InMemoryLiteStore()
+    store.seedClient('client-a', { facebook_page_id: '1234567890', client_status: 'active' })
+    const item = (id: string, minutes: number) => ({
+      item_id: id, channel: 'facebook_story' as const, slot_at: new Date(now.getTime() + minutes * 60_000).toISOString(),
+      media_kind: 'image' as const, media_url: `https://cdn.example.com/${id}.jpg`, media_sha256: 'a'.repeat(64),
+      text_line: `Story ${id}`, account_id: '1234567890', source_ref: 'https://example.com/source',
+    })
+    await store.insertPack({ id: 'p1', client_id: 'client-a', title: 'Week', now }, [item('due', 2), item('later', 60 * 24 * 3)])
+    const notify = vi.fn(async () => 'sent')
+    const publish = vi.fn(async () => ({ postId: 'never' }))
+    const fn = createStoryLitePublishFunction({
+      buildDeps: () => ({ ...depsWith(store), now, publish }),
+      startRun: async () => 'run-1',
+      finishRun: async () => undefined,
+      autoAuthorize: () => runStoryAutoAuthorize({
+        now,
+        killed: false,
+        listClients: async () => [{ id: 'client-a', name: 'Client A', calendarConfig: { story_auto_authorize: { enabled: true, basis: 'PM said so' } } }],
+        ports: { store, adminEmails: { has: () => false }, checkFile: async () => 'OK', blockedItems: async () => new Map(), sendEvent: async () => undefined },
+        notify,
+        storyPageHref: () => 'https://app.example.com/story',
+      }),
+    })
+
+    const counts = await handlerOf(fn)({ step: fakeStep() })
+
+    expect(store.allPacks()[0].authorized_by_email).toBe('system:story-auto-authorize')
+    expect(counts).toMatchObject({ DRY_RUN: 1 })
+    expect(publish).not.toHaveBeenCalled()
+    expect(store.allItems().map((i) => [i.item_id, i.status])).toEqual([['due', 'PENDING'], ['later', 'PENDING']])
+    expect(notify).toHaveBeenCalledTimes(1)
   })
 })

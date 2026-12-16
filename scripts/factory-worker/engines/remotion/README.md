@@ -47,6 +47,7 @@ node render.mjs --props <props.json> --out <out.mp4> [--public-dir <素材目录
 | `price` | `{ backdropClip, fromLabel, currencyPrefix(直接拼在金额前，如 `A$`), amount(正整数), qualifier, dateLine, footnote }` |
 | `price.dateLine` | 可选；不写＝价格页不显示日期那一行 |
 | `price.footnoteSize` | 可选整数 30–60，脚注字号，缺省 30 |
+| 出处（可选） | 不影响画面，只给「仅素材」工单的苏东坡官网核对用：`hook.sourceUrl`+`hook.sourceQuote`（覆盖开场 3 行和徽章）、每条 `items[i].sourceUrl`+`sourceQuote`、顶层 `sourceUrl`+`itemLabelSourceQuote`/`revealTitleSourceQuote`、`price.sourceUrl`+`sourceQuote`（价格那行）及可选的 `qualifierSourceQuote`/`dateLineSourceQuote`/`footnoteSourceQuote`（不写就用 `sourceQuote`）。链接和片段要么都填要么都不填；出片机只查格式，片段是否真在官网、是否按顺序含这句话由苏东坡核。屏幕上任何一行没有出处 = 未核验，进不了素材池 |
 
 时长随 `beats` 与条目数动态计算：开场 4 拍，每条目 2 拍，价格揭晓 8 拍（`src/timing.ts`），没有写死条目数。
 
@@ -87,6 +88,28 @@ props 里没有任何默认值，缺项直接拒。`src/montage.ts` 的卡口（
 - `loadTemplate('montage')` 同时返回 `recipeGaps`（配方里这套 props 满足不了的列）：镜头池没有 `person` → 「真人出镜/自拍感」未满足；没有 `own` 来源 → 「真实感」未满足。`render.mjs` 会打印出来，出片机写进 `segments.json` 的 `recipe_gaps`。
 - 每条镜头带 `lenFrames`（时长帧数）、可选 `luma`（平均亮度，用来拉平镜头间亮度差）、`source`（own / stock / ai）。
 - 音画偏差：节拍对应帧整体后移 `MONTAGE_SYNC_SHIFT_FRAMES = 2` 帧（实测：1 帧时偏差 −33 毫秒，2 帧时 +1 毫秒）。
+
+### 配音版（montage 加 `voiceover`，2026-12-09）
+
+同一个 `montage` 模板，props 里写了 `voiceover` 就进入「配音版」：真实实拍长镜头 + 画外音 + 卡点音乐，给年长观众看的节奏。不写 `voiceover` 的老 props 规则一条不变。
+
+| 字段 | 规则 |
+|---|---|
+| `voiceover` | `{ file, gain(0.5–2), duckMusicTo(0.05–1) }`：配音文件放素材库（如 `vo/xxx.mp3`）；有字幕的时间段音乐自动压到 `duckMusicTo` 倍，前后各 6 帧渐变 |
+| `shots` | 配音版必填，逐个镜头 `{ clip(镜头池序号), beats(1–16), startSec? }`，拍数合计必须等于 `totalBeats`；相邻两镜不能用同一条素材；镜头都切在拍点上，不闪白、不抖、不黑白 |
+| `words` | 配音版里当作底部字幕：每条最长 64 字符、最多 16 拍，第一条从第 0 拍开始（第 0 帧就有字）；绑了 `clipTag` 的字幕，它覆盖的每个镜头都必须是该标签的素材（防张冠李戴） |
+| `logoMode` | `always` ＝ logo 第一帧到最后一帧常驻（配音版画在片尾淡出层之上，最后一帧也看得到） |
+| 时长 | 配音版最长 45 秒、最多 96 拍；`fastBars` 必须是空数组；镜头池最少 4 条 |
+
+配音和字幕时间来自 `../../tools/elevenlabs-voiceover.mjs`，图库实拍进素材库走 `../../tools/stage-licensed-stock.mjs`（见下）。
+
+### 配音工具（`scripts/factory-worker/tools/elevenlabs-voiceover.mjs`）
+
+读配音稿（一行一条字幕）和客户品牌包 `brandkit/factory_profile.json` 的 `narration` 段（语言、声音、禁用词、是否禁写价格、字幕最短秒数、logo 方式），先按客户规矩查稿子；**默认演练**，只报字符数不调接口。加 `--confirm-spend` 才调 ElevenLabs「带时间轴」接口，写出 `<name>.mp3` 和 `<name>.alignment.json`（含回执、每条字幕起止秒）；不覆盖已有文件。`--beats <节拍.json> --total-beats <n>` 把字幕对齐到拍点，打印可直接放进 props 的 `words`；`--from-alignment <文件>` 用已生成的配音重新对拍点，不再花额度。钥匙只从环境变量 `ELEVENLABS_API_KEY` 读，不打印。
+
+### 图库实拍入库（`scripts/factory-worker/tools/stage-licensed-stock.mjs`）
+
+有授权的图库视频（Pexels 等）进客户素材库的唯一入口：**复制**原件到 `remotion-assets/stock/<name>.mp4`（原件不动不改名，不覆盖已有文件），旁边写 `<name>.mp4.provenance.json`（来源、作者、授权、核对日期、是否核过地点、`track: licensed_stock`、`price_endorsement: false`、sha256）。BY-SA、非商用授权一律拒收。打印一条 `source: "stock"` 的镜头配置。图库画面只当氛围，不给真实价格背书；`place_verified=false` 的不配具体地名字幕。
 
 ## 明信片模板（`--template postcard`）
 

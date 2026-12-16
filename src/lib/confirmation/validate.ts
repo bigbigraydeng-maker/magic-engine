@@ -1,4 +1,6 @@
-import type { ConfirmationData } from './types'
+import { DEFAULT_COVER, NO_LOGOS, type ConfirmationData } from './types'
+import { isLogo } from './logo-rules'
+import { MAX_COVER_TITLE } from './cover'
 
 /** A tour code is one token of letters/digits/hyphens (e.g. CTS4270729), never with spaces. */
 const TOUR_CODE_RE = /^[A-Z0-9][A-Z0-9-]{3,31}$/
@@ -67,5 +69,20 @@ export function parseConfirmation(input: unknown): { ok: true; data: Confirmatio
   if (!strings(o.inclusions)) return bad('inclusions')
   if (!strings(o.exclusions)) return bad('exclusions')
   if (!arrOf(o.tips, (x): x is { title: string; body: string } => isObj(x) && str(x.title) && str(x.body))) return bad('tips')
-  return { ok: true, data: o as unknown as ConfirmationData }
+  // cover is newer than saved drafts: missing -> default; present -> must be well formed
+  let cover = DEFAULT_COVER
+  if (o.cover !== undefined) {
+    const c = o.cover
+    if (!isObj(c) || (c.style !== 'photo' && c.style !== 'banner') || !str(c.hero) || !str(c.title)) return bad('cover')
+    // over-long titles (older drafts, direct API calls) are cut so the cover stays on one line
+    cover = { style: c.style, hero: c.hero, title: c.title.slice(0, MAX_COVER_TITLE) }
+  }
+  // logos are newer still: missing -> none; present -> two small PNG/JPEG data URIs (or '')
+  let logos = NO_LOGOS
+  if (o.logos !== undefined) {
+    const l = o.logos
+    if (!isObj(l) || !isLogo(l.left) || !isLogo(l.right)) return bad('logos')
+    logos = { left: l.left, right: l.right }
+  }
+  return { ok: true, data: { ...(o as unknown as ConfirmationData), cover, logos } }
 }

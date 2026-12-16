@@ -1,19 +1,29 @@
 /**
  * POST /api/clients/[id]/tiktok-ads/execute
  *
- * P18.C.2+3: Execute a TikTok Ads action (pause, reactivate, adjust budget).
+ * P18.C.2+3: Execute a TikTok Ads action (pause campaign, lower budget).
+ *
+ * Internal operators only, and only changes that cannot add spend. Every
+ * client shares one TikTok access token, so the advertiser must be proven to
+ * be this client's before anything is touched. Reactivating a campaign and
+ * raising a budget stay with the PM in TikTok Ads Manager itself (403
+ * `pm_only`), the same line the Google and Meta paths hold.
  *
  * Body JSON:
- *   action_type             — 'ads.pause_campaign' | 'ads.adjust_bid' | 'ads.reactivate_campaign'
+ *   action_type             — 'ads.pause_campaign' | 'ads.adjust_bid'
  *   campaign_id             — TikTok campaign ID string
  *   tiktok_advertiser_id    — TikTok advertiser account ID (overrides env)
  *   params?                 — extra params:
- *     new_daily_budget        (adjust_bid only) — new daily budget in whole currency units (AUD/NZD)
+ *     new_daily_budget        (adjust_bid only) — new budget in whole currency units
+ *                             (AUD/NZD); must be lower than today's, by at most 20%
  *     execution_item_id       — optional link to flywheel execution item
  *
  * Responses:
  *   200  { success, actionId, campaignId, before, after }
  *   400  missing required fields
+ *   403  not an internal operator, advertiser not proven to be this client's
+ *        (code advertiser_not_registered), or a change that could add spend
+ *        (reactivate / budget increase → code pm_only)
  *   422  unsupported action_type / budget out of ±20% safe range
  *   424  TIKTOK_ADS_ACCESS_TOKEN not configured
  *   502  TikTok Marketing API call failed
@@ -21,7 +31,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase'
-import { requirePaidClientAccess } from '@/lib/auth/client-access'
+import { requireOperatorAccess } from '@/lib/auth/client-access'
 import {
   getCampaign,
   setCampaignStatus,
@@ -29,14 +39,24 @@ import {
   loadTikTokAdsCreds,
 } from '@/lib/tiktok-ads/client'
 import { checkBudgetWithinSafeRange } from '@/lib/tiktok-ads/guardrails'
+import { clientOwnsTikTokAdvertiser } from '@/lib/tiktok-ads/ownership'
 import { ADS_ACTION_TYPE } from '@/lib/flywheel/vocabulary'
 import { resolveAndLogAdsExpectedMetric } from '@/lib/flywheel/ads-expected-metric'
 
-const SUPPORTED_ACTION_TYPES = new Set([
+// Supported action types — none of them can add spend.
+const SUPPORTED_ACTION_TYPES: ReadonlySet<string> = new Set([
   ADS_ACTION_TYPE.PAUSE_CAMPAIGN,
   ADS_ACTION_TYPE.ADJUST_BID,
+])
+
+// Known actions that would add spend: refused here, left to the PM.
+const PM_ONLY_ACTION_TYPES: ReadonlySet<string> = new Set([
   ADS_ACTION_TYPE.REACTIVATE_CAMPAIGN,
 ])
+
+const PM_ONLY_MESSAGE =
+  'This change could add spend, so ME does not make it. ' +
+  'The PM makes it in TikTok Ads Manager directly.'
 
 interface RouteParams {
   params: { id: string }
@@ -47,7 +67,7 @@ interface ExecuteBody {
   campaign_id:           string
   tiktok_advertiser_id?: string
   params?: {
-    new_daily_budget?:   number
+    new_daily_budget?:   unknown
     execution_item_id?:  string
   }
 }
@@ -56,7 +76,9 @@ export async function POST(req: NextRequest, { params }: RouteParams): Promise<N
   const clientId = params.id
 
   // ── Auth ─────────────────────────────────────────────────────────────────
-  const access = await requirePaidClientAccess(clientId)
+  // Internal operators only: a paid client's own staff must not be able to
+  // change ads through the shared access token.
+  const access = await requireOperatorAccess(clientId)
   if (!access.ok) {
     return NextResponse.json({ error: access.error }, { status: access.status })
   }
@@ -78,8 +100,11 @@ export async function POST(req: NextRequest, { params }: RouteParams): Promise<N
     )
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  if (!SUPPORTED_ACTION_TYPES.has(action_type as any)) {
+  if (PM_ONLY_ACTION_TYPES.has(action_type)) {
+    return NextResponse.json({ error: PM_ONLY_MESSAGE, code: 'pm_only' }, { status: 403 })
+  }
+
+  if (!SUPPORTED_ACTION_TYPES.has(action_type)) {
     return NextResponse.json(
       {
         error: `Unsupported action_type: "${action_type}". ` +
@@ -88,9 +113,6 @@ export async function POST(req: NextRequest, { params }: RouteParams): Promise<N
       { status: 422 },
     )
   }
-
-  // TODO P18.D: Validate tiktok_advertiser_id against clients.tiktok_ad_account_id
-  // to prevent IDOR — currently trusts caller-supplied value (acceptable at P18.C skeleton stage).
 
   // ── Credentials ───────────────────────────────────────────────────────────
   const creds = loadTikTokAdsCreds(tiktok_advertiser_id)
@@ -103,6 +125,19 @@ export async function POST(req: NextRequest, { params }: RouteParams): Promise<N
     return NextResponse.json(
       { error: `TikTok Ads not configured. Missing: ${missing.join(', ')}` },
       { status: 424 },
+    )
+  }
+
+  // ── Advertiser ownership ──────────────────────────────────────────────────
+  // Checked on the advertiser actually used (body value or env fallback): the
+  // shared token reaches every advertiser it was granted on.
+  if (!(await clientOwnsTikTokAdvertiser(clientId, creds.advertiserId))) {
+    return NextResponse.json(
+      {
+        error: 'This TikTok advertiser is not registered to this client, so ME will not change it.',
+        code:  'advertiser_not_registered',
+      },
+      { status: 403 },
     )
   }
 
@@ -145,15 +180,11 @@ export async function POST(req: NextRequest, { params }: RouteParams): Promise<N
       actionSuccess = await setCampaignStatus(creds, campaign_id, 'DISABLE')
       after = { ...before, status: 'DISABLE' }
 
-    } else if (action_type === ADS_ACTION_TYPE.REACTIVATE_CAMPAIGN) {
-      actionSuccess = await setCampaignStatus(creds, campaign_id, 'ENABLE')
-      after = { ...before, status: 'ENABLE' }
-
     } else if (action_type === ADS_ACTION_TYPE.ADJUST_BID) {
       const newBudget = actionParams.new_daily_budget
-      if (!newBudget || newBudget <= 0) {
+      if (typeof newBudget !== 'number' || !Number.isSafeInteger(newBudget) || newBudget <= 0) {
         return NextResponse.json(
-          { error: 'params.new_daily_budget is required and must be positive for ads.adjust_bid' },
+          { error: 'params.new_daily_budget (positive whole number) is required for ads.adjust_bid' },
           { status: 400 },
         )
       }
@@ -165,7 +196,20 @@ export async function POST(req: NextRequest, { params }: RouteParams): Promise<N
         )
       }
 
-      // Safety guardrail: ±20% limit
+      // Only lowering is allowed. Fails closed when today's budget is unreadable.
+      const currentBudget = before.budget
+      if (typeof currentBudget !== 'number' || !Number.isFinite(currentBudget) || newBudget >= currentBudget) {
+        return NextResponse.json(
+          {
+            error: PM_ONLY_MESSAGE,
+            code:  'pm_only',
+            current_budget: typeof currentBudget === 'number' && Number.isFinite(currentBudget) ? currentBudget : null,
+          },
+          { status: 403 },
+        )
+      }
+
+      // Safety guardrail: at most 20% lower
       const guardrail = checkBudgetWithinSafeRange(before.budget, newBudget)
       if (!guardrail.ok) {
         return NextResponse.json(
@@ -203,7 +247,13 @@ export async function POST(req: NextRequest, { params }: RouteParams): Promise<N
       action_type,
       execution_mode:    'third_party',
       vendor:            'tiktok_ads',
-      payload:           { before, after, advertiser_id: creds.advertiserId },
+      payload:           {
+        before,
+        after,
+        advertiser_id:  creds.advertiserId,
+        // Who made the change: this is an internal-only write path.
+        operator_email: access.user.email ?? null,
+      },
       expected_metric:   expectedMetric,
     })
     .select('id')

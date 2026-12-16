@@ -1,7 +1,7 @@
 ---
 id: 2026-10-18-agent-standard-process-v01
 title: ME 后台 Agent 标准化流程定到 v0.2——五关，不另起名单问卷巡检，只把已有的串起来，新增两条硬规矩；等 PM 认可
-status: done
+status: expired
 owner: agent
 decided_on: 2026-10-18
 done_on: 2026-10-18
@@ -9,6 +9,8 @@ done_ref: pr:2848
 source: session:c668eb35
 verify_by: 2026-10-28
 verify_how: 看三件：①PM 是否认可五关和「PM 只在预算/审核/授权三处出现」的七件事清单 ②立项卡的机器检查（方案第 8 节第 5 条，扩展 ledger-check.yml）是否按第 11 节打分后立项——没有它第 1 关形同虚设 ③下一个新 Agent 需求是否完整走了一遍五关、卡在哪一关
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 方案：docs/specs/2026-10-18-me-agent-standard-process-v0.2.md（v0.1 已标作废）。PM 10-18 授权读全仓、不写代码、不重复造轮子。
 v0.1 被子牙魏征判「改完能采纳」共 14 条必改，根子是另起了名单、问卷和巡检，跟 9-24 自治计划、10-18 闭环骨架、9-28 支柱稿三份重叠。v0.2 撤回自建名册，在 9-24 PM 已认的名单上加五列；立项只新增两问；体检并进闭环骨架那一套每周巡检。

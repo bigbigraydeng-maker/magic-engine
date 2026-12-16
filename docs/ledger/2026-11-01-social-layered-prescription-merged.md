@@ -1,12 +1,14 @@
 ---
 id: 2026-11-01-social-layered-prescription-merged
 title: 社媒四层开方五条都已定；阶段判据是起步版本，跑一段时间再调
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-11-01
 source: doc:docs/specs/2026-10-29-social-goal-driven-impact-loop-v1.md
 verify_by: 2026-11-08
 verify_how: 打开设计稿第 10 节，第 8 到 12 条都应标 2026-11-02 已定，且第 8 条写明阶段判据是起步版本、以后再调。按周名额的代码还没做就不算完成
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 2026-11-02 09:14 阶段判据按建议数采纳，作为起步版本，跑一段时间再调。事实库 20 条、真实素材 15 件、按时发出 4 周、每种形式每组 10 条回执、连续 12 周。
 阶段按每个客户、每个平台用该客户自己的账号数据现算，目前只算 Facebook。

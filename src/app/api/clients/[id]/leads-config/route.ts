@@ -1,10 +1,11 @@
 /**
  * 客户的 leads 模块配置 —— GET / PATCH。
  *
- * 四项：
+ * 五项：
  *   · 要不要把这个客户的邮件反应（谁打开了、谁点了链接）同步进 CRM
  *   · **客户自己的邮件域名** —— 同域来信是同事，不进客人名单
  *   · **同行 / 分销的域名** —— 是真业务，但跟进方式完全不同，单独分类
+ *   · 广告当天变差要不要提醒、什么算变差（只提醒，不改广告）
  *   · **网站表单来了新客资，发邮件通知谁** —— 客户自己的收件箱（而不是只进 ME 后台
  *     CRM，FDE 才看得到）。2026-08-19 补上：Park Homes 的合同白纸黑字写了「表单要
  *     把询盘发到 115parkhomes@gmail.com」，之前 /api/clients/[id]/leads 只落库，
@@ -25,6 +26,11 @@ import { parseEmailList } from '@/lib/leads/parse-email-list'
 import { parsePhoneList, toPhoneCountry } from '@/lib/leads/parse-phone-list'
 import { readOwnPhoneNumbers } from '@/lib/leads/own-phone-numbers'
 import { readAudienceId, writeAudienceId } from '@/lib/mailchimp/audience-config'
+import {
+  earlyWarningSettingsPatch,
+  readEarlyWarningSettings,
+  type EarlyWarningSettings,
+} from '@/lib/ads-strategy/monitoring/predictive-early-warning/switch'
 
 export interface LeadsConfig {
   /** 开了才会把邮件打开/点击同步进这个客户的 CRM。 */
@@ -39,6 +45,8 @@ export interface LeadsConfig {
   ownPhoneNumbers: string[]
   /** 网站表单每来一条新客资，best-effort 邮件通知的收件人清单。 */
   notifyEmails: string[]
+  /** 广告当天变差的提醒。只有 ME 内部的人看得到、改得了：收提醒的是 ME，客户不该能关掉它。 */
+  adsEarlyWarning?: EarlyWarningSettings
   /**
    * Meta 广告线索往哪个 Mailchimp 名单里送。空 = 不送（出口关闭）。
    *
@@ -49,7 +57,7 @@ export interface LeadsConfig {
   mailchimpAudienceId?: string
 }
 
-function readConfig(raw: unknown): LeadsConfig {
+function readConfig(raw: unknown, internal: boolean): LeadsConfig {
   const o = (raw ?? {}) as Record<string, unknown>
   const rules = readDomainRules(o)
   const notifyEmails = Array.isArray(o.notify_emails)
@@ -62,6 +70,7 @@ function readConfig(raw: unknown): LeadsConfig {
     tradeDomains: rules.trade,
     ownPhoneNumbers: readOwnPhoneNumbers(o),
     notifyEmails,
+    ...(internal && { adsEarlyWarning: readEarlyWarningSettings(o) }),
   }
 }
 
@@ -92,7 +101,7 @@ export async function GET(
   }
 
   return NextResponse.json({
-    config: { ...readConfig(data.leads_config), mailchimpAudienceId: audience.audienceId },
+    config: { ...readConfig(data.leads_config, access.role === 'admin'), mailchimpAudienceId: audience.audienceId },
   })
 }
 
@@ -104,6 +113,7 @@ interface PatchBody {
   tradeDomains?: unknown
   ownPhoneNumbers?: unknown
   notifyEmails?: unknown
+  adsEarlyWarning?: unknown
 }
 
 export async function PATCH(
@@ -188,6 +198,15 @@ export async function PATCH(
     rejected.push(...parsed.rejected)
   }
 
+  if (body.adsEarlyWarning !== undefined) {
+    if (access.role !== 'admin') {
+      return NextResponse.json({ error: '这一项只有 ME 的人能改' }, { status: 403 })
+    }
+    const parsed = earlyWarningSettingsPatch(body.adsEarlyWarning)
+    if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
+    Object.assign(patch, parsed.patch)
+  }
+
   if (body.ownPhoneNumbers !== undefined) {
     if (typeof body.ownPhoneNumbers !== 'string' && !Array.isArray(body.ownPhoneNumbers)) {
       return NextResponse.json({ error: 'ownPhoneNumbers 要么是一段文字，要么是一个清单' }, { status: 400 })
@@ -253,7 +272,7 @@ export async function PATCH(
         return NextResponse.json({ error: `保存成功但回读失败: ${readErr.message}` }, { status: 500 })
       }
       return NextResponse.json({
-        config: { ...readConfig(row?.leads_config), mailchimpAudienceId: audienceWritten },
+        config: { ...readConfig(row?.leads_config, access.role === 'admin'), mailchimpAudienceId: audienceWritten },
         rejected: [],
       })
     }
@@ -290,7 +309,7 @@ export async function PATCH(
   }
 
   return NextResponse.json({
-    config: { ...readConfig(next), ...(audienceWritten !== undefined && { mailchimpAudienceId: audienceWritten }) },
+    config: { ...readConfig(next, access.role === 'admin'), ...(audienceWritten !== undefined && { mailchimpAudienceId: audienceWritten }) },
     // 能存的都存了，认不出来的单独说 —— 不因为几条填错就整次拒绝，
     // 那会让人把已经填对的十条一起丢掉。
     rejected: Array.from(new Set(rejected)),

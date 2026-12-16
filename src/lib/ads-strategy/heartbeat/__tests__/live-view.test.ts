@@ -86,7 +86,7 @@ describe('getLiveToday cache', () => {
     }
   }
 
-  it('reads Meta once within 60s, again after', async () => {
+  it('reads Meta once within cache TTL, again after', async () => {
     const d = deps()
     await getLiveToday('c1', d)
     await getLiveToday('c1', d)

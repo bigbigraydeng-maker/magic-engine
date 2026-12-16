@@ -16,8 +16,10 @@ import {
 } from '@/lib/tailor-made/types';
 import type { ReviewItem } from '@/lib/tailor-made/extract';
 import AiComposer, { type ChatTurn } from './AiComposer';
+import HeroPicker from './HeroPicker';
 import ReviewPanel, { sectionIdForPath } from './ReviewPanel';
 import { pollTailorMadeJob } from '@/lib/tailor-made/poll-job';
+import { importOverwriteWarning } from '@/lib/tailor-made/import-guard';
 
 /**
  * Tailor-made 行程单编辑器。
@@ -183,6 +185,12 @@ export default function TailorMadeEditor({
   /** 上传每日行程文件（Word / PDF / 纯文本），一次解析成整份行程。 */
   const importSource = useCallback(
     async (file: File) => {
+      // 上传是整张替换：编号对不上时先问一句，免得把另一位客人的行程盖进这张单
+      const warning = importOverwriteWarning(payloadRef.current, file.name);
+      if (warning && !window.confirm(warning.message)) {
+        setImportNote(`没有上传：文件编号 ${warning.fileRef} 和这张单 ${warning.currentRef} 对不上。另一位客人请回列表新建行程单。`);
+        return;
+      }
       setImportBusy(true);
       setImportNote(null);
       try {
@@ -601,22 +609,12 @@ export default function TailorMadeEditor({
 
             {/* 封面：系统按目的地自动选，但一定有猜错的时候，所以明说选了什么并给换的入口 */}
             {heroChoices.length > 0 && (
-              <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-black/5 pt-3">
-                <span className="text-xs text-me-charcoal/55">
-                  封面：
-                  {heroName
-                    ? <strong className="ml-1 text-me-charcoal/80">系统选了「{heroChoices.find(c=>c.name===heroName)?.label ?? heroName}」</strong>
-                    : <span className="ml-1">默认</span>}
-                </span>
-                <select
-                  value={heroName ?? ''}
-                  onChange={(e) => e.target.value && void changeHero(e.target.value)}
-                  className="rounded-md border border-black/15 px-2 py-1 text-xs"
-                >
-                  <option value="">换一张…</option>
-                  {heroChoices.map((c) => <option key={c.name} value={c.name}>{c.label}</option>)}
-                </select>
-              </div>
+              <HeroPicker
+                clientId={clientId}
+                choices={heroChoices}
+                current={heroName}
+                onPick={(name) => void changeHero(name)}
+              />
             )}
           </section>
 

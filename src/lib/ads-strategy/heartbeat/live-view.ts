@@ -5,7 +5,8 @@
  */
 import { readHeartbeatAccount, type HeartbeatAccountRead, type HeartbeatAdsetSample } from './read';
 
-export const LIVE_CACHE_TTL_MS = 60_000;
+/** Aligns with dashboard live panels polling every 120s — reduces Meta reads without changing numbers. */
+export const LIVE_CACHE_TTL_MS = 120_000;
 /** Shown when a successful ad set read came back empty because every ad set is paused. */
 export const ALL_PAUSED_LABEL = '全部暂停';
 const ZERO_DECIMAL_CURRENCIES = new Set(['JPY', 'KRW', 'VND', 'CLP']);

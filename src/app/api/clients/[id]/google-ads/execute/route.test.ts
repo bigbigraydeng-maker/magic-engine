@@ -12,9 +12,11 @@ import { NextRequest } from 'next/server'
 // ── Auth mock ─────────────────────────────────────────────────────────────────
 
 const mockRequireAccess = vi.fn()
+const mockPaidAccess = vi.fn()
 vi.mock('@/lib/auth/client-access', () => ({
-  requireDashboardClientAccess: (...args: unknown[]) => mockRequireAccess(...args),
-  requirePaidClientAccess: (...args: unknown[]) => mockRequireAccess(...args),
+  requireOperatorAccess: (...args: unknown[]) => mockRequireAccess(...args),
+  // The paid-client gate also admits a client's own staff; the route must not use it.
+  requirePaidClientAccess: (...args: unknown[]) => mockPaidAccess(...args),
 }))
 
 // ── Google Ads client mocks ───────────────────────────────────────────────────
@@ -33,6 +35,13 @@ vi.mock('@/lib/google-ads/client', () => ({
   addCampaignNegativeKeyword:   (...args: unknown[]) => mockAddNegativeKw(...args),
 }))
 
+// ── Tenant boundary mock ──────────────────────────────────────────────────────
+
+const mockOwnsAccount = vi.fn()
+vi.mock('@/lib/google-ads/creds-loader', () => ({
+  clientOwnsGoogleAdsAccount: (...args: unknown[]) => mockOwnsAccount(...args),
+}))
+
 // ── Guardrails mock ───────────────────────────────────────────────────────────
 
 const mockCheckBudget  = vi.fn()
@@ -46,11 +55,12 @@ vi.mock('@/lib/google-ads/guardrails', () => ({
 // ── supabaseAdmin mock ────────────────────────────────────────────────────────
 
 const mockDbSingle = vi.fn()
+const mockInsert = vi.fn()
 
 vi.mock('@/lib/supabase', () => ({
   supabaseAdmin: {
     from: vi.fn(() => ({
-      insert: vi.fn(() => ({
+      insert: vi.fn((row: unknown) => (mockInsert(row), {
         select: vi.fn(() => ({
           single: mockDbSingle,
         })),
@@ -77,7 +87,11 @@ const MOCK_CAMPAIGN = {
   id:     CAMPAIGN_ID,
   name:   'Test Campaign AU',
   status: 'ENABLED' as const,
-  campaignBudget: { amountMicros: '5000000', deliveryMethod: 'STANDARD' },
+  campaignBudget: {
+    amountMicros: '5000000',
+    deliveryMethod: 'STANDARD',
+    resourceName: 'customers/123/campaignBudgets/456',
+  },
 }
 
 const ROUTE_CTX = { params: { id: CLIENT_ID } }
@@ -100,9 +114,11 @@ describe('POST /api/clients/[id]/google-ads/execute — P18.B', () => {
     vi.clearAllMocks()
 
     // Default: auth ok
-    mockRequireAccess.mockResolvedValue({ ok: true })
+    mockRequireAccess.mockResolvedValue({ ok: true, user: { email: 'ops@example.com' } })
     // Default: creds configured
     mockLoadCreds.mockReturnValue(MOCK_CREDS)
+    // Default: the id is this client's registered account
+    mockOwnsAccount.mockResolvedValue(true)
     // Default: campaign fetched
     mockGetCampaign.mockResolvedValue(MOCK_CAMPAIGN)
     // Default: API calls succeed
@@ -129,6 +145,30 @@ describe('POST /api/clients/[id]/google-ads/execute — P18.B', () => {
   })
 
   // ── Input validation ──────────────────────────────────────────────────────
+
+  it('gates on internal-operator access for this client, never the paid-client gate', async () => {
+    const { POST } = await import('./route')
+    await POST(
+      makeRequest({ action_type: 'ads.pause_campaign', campaign_id: CAMPAIGN_ID, google_ads_customer_id: CUSTOMER_ID }),
+      ROUTE_CTX,
+    )
+    expect(mockRequireAccess).toHaveBeenCalledWith(CLIENT_ID)
+    expect(mockPaidAccess).not.toHaveBeenCalled()
+  })
+
+  it("refuses a client's own staff (operator gate 403) and touches nothing", async () => {
+    mockRequireAccess.mockResolvedValue({ ok: false, error: 'Forbidden', status: 403 })
+
+    const { POST } = await import('./route')
+    const res = await POST(
+      makeRequest({ action_type: 'ads.pause_campaign', campaign_id: CAMPAIGN_ID, google_ads_customer_id: CUSTOMER_ID }),
+      ROUTE_CTX,
+    )
+    expect(res.status).toBe(403)
+    expect(mockLoadCreds).not.toHaveBeenCalled()
+    expect(mockGetCampaign).not.toHaveBeenCalled()
+    expect(mockSetStatus).not.toHaveBeenCalled()
+  })
 
   it('returns 400 when action_type is missing', async () => {
     const { POST } = await import('./route')
@@ -178,6 +218,27 @@ describe('POST /api/clients/[id]/google-ads/execute — P18.B', () => {
     expect(res.status).toBe(400)
   })
 
+  // ── Tenant boundary ───────────────────────────────────────────────────────
+
+  it("returns 403 and touches nothing when the account is not this client's", async () => {
+    // One shared manager credential serves every client; the caller-supplied id
+    // is the only thing that selects whose campaigns get changed.
+    mockOwnsAccount.mockResolvedValue(false)
+
+    const { POST } = await import('./route')
+    const res  = await POST(
+      makeRequest({ action_type: 'ads.pause_campaign', campaign_id: CAMPAIGN_ID, google_ads_customer_id: '9999999999' }),
+      ROUTE_CTX,
+    )
+    expect(res.status).toBe(403)
+    expect(mockOwnsAccount).toHaveBeenCalledWith(expect.anything(), CLIENT_ID, '9999999999')
+    expect(mockLoadCreds).not.toHaveBeenCalled()
+    expect(mockGetCampaign).not.toHaveBeenCalled()
+    expect(mockSetStatus).not.toHaveBeenCalled()
+    expect(mockSetBudget).not.toHaveBeenCalled()
+    expect(mockAddNegativeKw).not.toHaveBeenCalled()
+  })
+
   // ── Credentials not configured ────────────────────────────────────────────
 
   it('returns 424 when Google Ads credentials are not configured', async () => {
@@ -224,7 +285,7 @@ describe('POST /api/clients/[id]/google-ads/execute — P18.B', () => {
     expect(mockSetStatus.mock.calls[0][2]).toBe('PAUSED')
   })
 
-  it('reactivates campaign via ads.reactivate_campaign', async () => {
+  it('refuses to reactivate a campaign (could add spend) and touches nothing', async () => {
     mockGetCampaign.mockResolvedValue({ ...MOCK_CAMPAIGN, status: 'PAUSED' })
 
     const { POST } = await import('./route')
@@ -234,9 +295,11 @@ describe('POST /api/clients/[id]/google-ads/execute — P18.B', () => {
     )
     const json = await res.json()
 
-    expect(res.status).toBe(200)
-    expect(json.after.status).toBe('ENABLED')
-    expect(mockSetStatus.mock.calls[0][2]).toBe('ENABLED')
+    expect(res.status).toBe(403)
+    expect(json.code).toBe('pm_only')
+    expect(mockLoadCreds).not.toHaveBeenCalled()
+    expect(mockSetStatus).not.toHaveBeenCalled()
+    expect(mockDbSingle).not.toHaveBeenCalled()
   })
 
   it('returns 502 when setCampaignStatus fails', async () => {
@@ -260,7 +323,7 @@ describe('POST /api/clients/[id]/google-ads/execute — P18.B', () => {
         campaign_id:            CAMPAIGN_ID,
         google_ads_customer_id: CUSTOMER_ID,
         params: {
-          new_daily_budget_micros: 5_500_000,
+          new_daily_budget_micros: 4_500_000,
           budget_resource_name:    'customers/123/campaignBudgets/456',
         },
       }),
@@ -271,8 +334,50 @@ describe('POST /api/clients/[id]/google-ads/execute — P18.B', () => {
     expect(res.status).toBe(200)
     expect(json.success).toBe(true)
     expect(mockSetBudget).toHaveBeenCalledOnce()
-    expect(mockSetBudget.mock.calls[0][2]).toBe(5_500_000)
-    expect(json.after.budget_micros).toBe('5500000')
+    expect(mockSetBudget.mock.calls[0][2]).toBe(4_500_000)
+    expect(json.after.budget_micros).toBe('4500000')
+  })
+
+  it("refuses a budget that is not this campaign's own, before the ±20% guard can be fooled", async () => {
+    // The guard compares against THIS campaign's budget; a different budget's
+    // resource name would be approved on the wrong amount and then changed.
+    const { POST } = await import('./route')
+    const res = await POST(
+      makeRequest({
+        action_type:            'ads.adjust_bid',
+        campaign_id:            CAMPAIGN_ID,
+        google_ads_customer_id: CUSTOMER_ID,
+        params: {
+          new_daily_budget_micros: 4_500_000,
+          budget_resource_name:    'customers/123/campaignBudgets/999',
+        },
+      }),
+      ROUTE_CTX,
+    )
+    expect(res.status).toBe(422)
+    expect(mockSetBudget).not.toHaveBeenCalled()
+  })
+
+  it('refuses a budget change when the campaign budget reference is unknown', async () => {
+    mockGetCampaign.mockResolvedValue({
+      ...MOCK_CAMPAIGN,
+      campaignBudget: { amountMicros: '5000000', deliveryMethod: 'STANDARD' },
+    })
+    const { POST } = await import('./route')
+    const res = await POST(
+      makeRequest({
+        action_type:            'ads.adjust_bid',
+        campaign_id:            CAMPAIGN_ID,
+        google_ads_customer_id: CUSTOMER_ID,
+        params: {
+          new_daily_budget_micros: 4_500_000,
+          budget_resource_name:    'customers/123/campaignBudgets/456',
+        },
+      }),
+      ROUTE_CTX,
+    )
+    expect(res.status).toBe(422)
+    expect(mockSetBudget).not.toHaveBeenCalled()
   })
 
   it('returns 400 when new_daily_budget_micros is missing for adjust_bid', async () => {
@@ -296,7 +401,7 @@ describe('POST /api/clients/[id]/google-ads/execute — P18.B', () => {
         action_type:            'ads.adjust_bid',
         campaign_id:            CAMPAIGN_ID,
         google_ads_customer_id: CUSTOMER_ID,
-        params: { new_daily_budget_micros: 5_500_000 },
+        params: { new_daily_budget_micros: 4_500_000 },
       }),
       ROUTE_CTX,
     )
@@ -313,13 +418,110 @@ describe('POST /api/clients/[id]/google-ads/execute — P18.B', () => {
         campaign_id:            CAMPAIGN_ID,
         google_ads_customer_id: CUSTOMER_ID,
         params: {
-          new_daily_budget_micros: 5_500_000,
+          new_daily_budget_micros: 4_500_000,
           budget_resource_name:    'customers/123/campaignBudgets/456',
         },
       }),
       ROUTE_CTX,
     )
     expect(res.status).toBe(422)
+  })
+
+  it('refuses a budget increase, even inside ±20%, and writes nothing', async () => {
+    const { POST } = await import('./route')
+    const res = await POST(
+      makeRequest({
+        action_type:            'ads.adjust_bid',
+        campaign_id:            CAMPAIGN_ID,
+        google_ads_customer_id: CUSTOMER_ID,
+        params: {
+          new_daily_budget_micros: 5_500_000,
+          budget_resource_name:    'customers/123/campaignBudgets/456',
+        },
+      }),
+      ROUTE_CTX,
+    )
+    const json = await res.json()
+    expect(res.status).toBe(403)
+    expect(json.code).toBe('pm_only')
+    expect(mockSetBudget).not.toHaveBeenCalled()
+    expect(mockDbSingle).not.toHaveBeenCalled()
+  })
+
+  it('refuses a budget equal to today\'s (no-op is not a decrease)', async () => {
+    const { POST } = await import('./route')
+    const res = await POST(
+      makeRequest({
+        action_type:            'ads.adjust_bid',
+        campaign_id:            CAMPAIGN_ID,
+        google_ads_customer_id: CUSTOMER_ID,
+        params: {
+          new_daily_budget_micros: 5_000_000,
+          budget_resource_name:    'customers/123/campaignBudgets/456',
+        },
+      }),
+      ROUTE_CTX,
+    )
+    expect(res.status).toBe(403)
+    expect(mockSetBudget).not.toHaveBeenCalled()
+  })
+
+  it('refuses a budget change when today\'s budget is unreadable', async () => {
+    mockGetCampaign.mockResolvedValue({
+      ...MOCK_CAMPAIGN,
+      campaignBudget: { ...MOCK_CAMPAIGN.campaignBudget, amountMicros: 'not-a-number' },
+    })
+    const { POST } = await import('./route')
+    const res = await POST(
+      makeRequest({
+        action_type:            'ads.adjust_bid',
+        campaign_id:            CAMPAIGN_ID,
+        google_ads_customer_id: CUSTOMER_ID,
+        params: {
+          new_daily_budget_micros: 4_500_000,
+          budget_resource_name:    'customers/123/campaignBudgets/456',
+        },
+      }),
+      ROUTE_CTX,
+    )
+    expect(res.status).toBe(403)
+    expect(mockSetBudget).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a fraction', 4_499_999.6],
+    ['a string', '4500000'],
+  ])('refuses new_daily_budget_micros that is %s', async (_label, value) => {
+    const { POST } = await import('./route')
+    const res = await POST(
+      makeRequest({
+        action_type:            'ads.adjust_bid',
+        campaign_id:            CAMPAIGN_ID,
+        google_ads_customer_id: CUSTOMER_ID,
+        params: {
+          new_daily_budget_micros: value,
+          budget_resource_name:    'customers/123/campaignBudgets/456',
+        },
+      }),
+      ROUTE_CTX,
+    )
+    expect(res.status).toBe(400)
+    expect(mockSetBudget).not.toHaveBeenCalled()
+  })
+
+  it('refuses an unknown negative keyword match type', async () => {
+    const { POST } = await import('./route')
+    const res = await POST(
+      makeRequest({
+        action_type:            'ads.add_negative_keyword',
+        campaign_id:            CAMPAIGN_ID,
+        google_ads_customer_id: CUSTOMER_ID,
+        params: { keyword_text: 'china visa', keyword_match_type: 'POSITIVE' },
+      }),
+      ROUTE_CTX,
+    )
+    expect(res.status).toBe(400)
+    expect(mockAddNegativeKw).not.toHaveBeenCalled()
   })
 
   it('returns 422 when budget change exceeds ±20%', async () => {
@@ -336,7 +538,7 @@ describe('POST /api/clients/[id]/google-ads/execute — P18.B', () => {
         campaign_id:            CAMPAIGN_ID,
         google_ads_customer_id: CUSTOMER_ID,
         params: {
-          new_daily_budget_micros: 9_000_000,
+          new_daily_budget_micros: 3_000_000,
           budget_resource_name:    'customers/123/campaignBudgets/456',
         },
       }),
@@ -417,6 +619,16 @@ describe('POST /api/clients/[id]/google-ads/execute — P18.B', () => {
     // The insert mock captures the passed data via the chain
     // Just verify it returns 200 successfully
     expect(mockDbSingle).toHaveBeenCalledOnce()
+  })
+
+  it('records which operator made the change in the audit payload', async () => {
+    const { POST } = await import('./route')
+    await POST(
+      makeRequest({ action_type: 'ads.pause_campaign', campaign_id: CAMPAIGN_ID, google_ads_customer_id: CUSTOMER_ID }),
+      ROUTE_CTX,
+    )
+    const row = mockInsert.mock.calls[0][0] as { payload: { operator_email: string | null } }
+    expect(row.payload.operator_email).toBe('ops@example.com')
   })
 
   it('returns 200 with warning when DB insert fails (action was still executed)', async () => {

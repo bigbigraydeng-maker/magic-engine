@@ -7,6 +7,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { MaliangCheck } from '@/lib/maliang/render-check'
 import { stampWorkOrderOutput } from '@/lib/maliang/review-disposition'
 import { remotionNineGridInput } from '@/lib/maliang/remotion-review-input'
+import { parseVisualRedlines } from '@/lib/maliang/visual-redlines'
 import { isAssetOnly } from '@/lib/factory/deliverable'
 import { isExternalUpload } from '@/lib/factory/talent-consent'
 import { applyMaliangToAdmitChecklist } from '@/lib/factory/admit-finished'
@@ -64,7 +65,7 @@ export async function readWorkOrderContext(
     return { ok: false, reason: 'video_url_mismatch' }
   }
 
-  const client = await supabase.from('clients').select('name').eq('id', data.client_id).maybeSingle()
+  const client = await supabase.from('clients').select('name, factory_config').eq('id', data.client_id).maybeSingle()
   if (client.error) return { ok: false, reason: `client_read_failed: ${client.error.message}` }
   if (!client.data) return { ok: false, reason: 'client_not_found' }
 
@@ -86,6 +87,7 @@ export async function readWorkOrderContext(
         brandName: typeof clientRow.name === 'string' ? clientRow.name : '',
         brief: row.brief,
         caption,
+        visualRedlines: parseVisualRedlines(clientRow.factory_config),
       }),
     },
   }

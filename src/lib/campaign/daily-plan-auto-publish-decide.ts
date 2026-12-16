@@ -57,6 +57,29 @@ export function nzDateString(now: Date): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Auckland' }).format(now)
 }
 
+/** How far ahead a Post whose own time today has passed is moved (Facebook needs at least 15 minutes). */
+export const LATE_SLOT_LEAD_MINUTES = 20
+/** The latest New Zealand time a moved Post may go out the same day; after it the date is MISSED_WINDOW. */
+export const LATE_SLOT_LATEST = '21:00'
+
+/**
+ * Same-day send time ("HH:MM", New Zealand) for a Post whose own time has passed: the first 5-minute mark at least
+ * LATE_SLOT_LEAD_MINUTES from `now`. Null when that is no longer `date` in New Zealand or is after LATE_SLOT_LATEST.
+ */
+export function lateSlotTime(now: Date, date: string): string | null {
+  const at = new Date(now.getTime() + LATE_SLOT_LEAD_MINUTES * 60_000)
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Pacific/Auckland', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(at)
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find(p => p.type === type)?.value ?? ''
+  if (`${part('year')}-${part('month')}-${part('day')}` !== date) return null
+  const partMinute = at.getUTCSeconds() > 0 || at.getUTCMilliseconds() > 0 ? 1 : 0
+  const minutes = Math.ceil((Number(part('hour')) * 60 + Number(part('minute')) + partMinute) / 5) * 5
+  const [latestHour, latestMinute] = LATE_SLOT_LATEST.split(':').map(Number)
+  if (minutes > latestHour * 60 + latestMinute) return null
+  return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`
+}
+
 /**
  * Add N calendar days to a `YYYY-MM-DD` string, staying in that format.
  *
@@ -125,6 +148,52 @@ export function readAutoPublishSwitches(env: {
 export function isLiveFor(switches: AutoPublishSwitches, clientId: string): boolean {
   if (!switches.live) return false
   return switches.clientIds.includes(clientId.toLowerCase())
+}
+
+/**
+ * What the deployed environment holds for the live switches, without the values themselves: enough to tell
+ * "not set" from "set but not exactly `true`" (a space, a capital, quotes) from the run log alone.
+ */
+export interface LiveSwitchDiagnosis {
+  live_set: boolean
+  live_strict_true: boolean
+  /** True once surrounding spaces and quotes are dropped and the case ignored: the value was meant as `true`. */
+  live_loose_true: boolean
+  live_length: number
+  clients_set: boolean
+  clients_count: number
+}
+
+export function describeLiveSwitch(env: {
+  DAILY_PLAN_AUTO_PUBLISH_LIVE?: string
+  DAILY_PLAN_AUTO_PUBLISH_CLIENTS?: string
+}): LiveSwitchDiagnosis {
+  const raw = env.DAILY_PLAN_AUTO_PUBLISH_LIVE
+  const loose = (raw ?? '').trim().replace(/^["']+|["']+$/g, '').trim().toLowerCase()
+  const clients = readAutoPublishSwitches(env).clientIds
+  return {
+    live_set: raw !== undefined && raw !== '',
+    live_strict_true: raw === 'true',
+    live_loose_true: loose === 'true',
+    live_length: raw?.length ?? 0,
+    clients_set: (env.DAILY_PLAN_AUTO_PUBLISH_CLIENTS ?? '').trim() !== '',
+    clients_count: clients.length,
+  }
+}
+
+/**
+ * Whether one grant publishes for real. A person's grant needs the global `live` switch AND the client on the
+ * allow-list. The system's standing grant needs the client's standing switch, plus a live source: the global
+ * `live` switch, or the client's own live switch (`clientLive`, a per-client setting with a recorded basis). The
+ * client live switch never makes a person's grant live, and never acts without the standing switch.
+ */
+export function grantIsLive(
+  switches: AutoPublishSwitches,
+  clientId: string,
+  grant: { systemGrant: boolean; standingOn: boolean; clientLive?: boolean },
+): boolean {
+  if (grant.systemGrant) return grant.standingOn && (switches.live || grant.clientLive === true)
+  return isLiveFor(switches, clientId)
 }
 
 // ─── Recall evidence ──────────────────────────────────────────────────────────

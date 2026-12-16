@@ -5,6 +5,15 @@
  * Three operations: build a preview, authorise a pack (record only), revoke a pack.
  * Every function returns a `LiteResult`; nothing throws for expected outcomes.
  */
+import {
+  BLOCKED_ASSET_LIST_UNREADABLE,
+  DROPPED_AT_AUTHORIZE_REASON,
+  MISSED_BEFORE_AUTHORIZE_REASON,
+  SYSTEM_AUTHORIZER_EMAIL,
+  SYSTEM_AUTHORIZER_USER_ID,
+  systemVerdict,
+  type StoryAutoAuthorizeSettings,
+} from './auto-authorize-rules'
 import { computeItemFingerprint, computePackContentHash } from './fingerprint'
 import type { LiteStore } from './store'
 import type { LiteActor, LiteChannel, LiteFileCheck, LiteItem, LiteItemStatus, LiteMediaKind, LitePack } from './types'
@@ -14,6 +23,11 @@ export interface LiteServicePorts {
   adminEmails: { has(email: string): boolean }
   /** Re-download the file and compare its hash. Injected: the service never touches the network. */
   checkFile(item: LiteItem): Promise<LiteFileCheck>
+  /**
+   * Items whose picture (or the original photo it was made from) is on the client's blocked-asset list, with the
+   * problem codes to add; 'unreadable' when the list or the library cannot be read (nothing may then go ahead).
+   */
+  blockedItems(clientId: string, items: LiteItem[]): Promise<ReadonlyMap<string, string[]> | 'unreadable'>
   sendEvent(event: { id: string; name: string; data: Record<string, unknown> }): Promise<void>
 }
 
@@ -156,6 +170,19 @@ function uniqueInOrder(codes: string[]): string[] {
   return out
 }
 
+/** The blocked-asset lookup; a thrown error counts as unreadable (fail closed). */
+async function readBlockedItems(
+  ports: LiteServicePorts,
+  clientId: string,
+  items: LiteItem[],
+): Promise<ReadonlyMap<string, string[]> | 'unreadable'> {
+  try {
+    return await ports.blockedItems(clientId, items)
+  } catch {
+    return 'unreadable'
+  }
+}
+
 /** Load the pack and its items, or a 404 when either is missing. */
 async function loadPackAndItems(
   ports: LiteServicePorts,
@@ -194,10 +221,11 @@ async function buildPreviewItems(
   pageId: string | null | undefined,
   now: Date,
   lifetimeDays: number,
+  blocked: ReadonlyMap<string, string[]>,
 ): Promise<{ previewItems: LitePreviewItem[]; allProblems: string[] }> {
   const checked = await mapWithLimit(items, PREVIEW_CHECK_CONCURRENCY, async (item) => ({
     item,
-    problems: await itemProblems(ports, item, pageId, now, lifetimeDays),
+    problems: [...(await itemProblems(ports, item, pageId, now, lifetimeDays)), ...(blocked.get(item.item_id) ?? [])],
   }))
   const previewItems: LitePreviewItem[] = checked.map(({ item, problems }) => ({
     item_id: item.item_id,
@@ -237,7 +265,17 @@ export async function buildLitePreview(input: {
 }): Promise<LiteResult<LitePreview>> {
   const admin = requireGlobalAdmin(input.ports, input.actor)
   if (!admin.ok) return admin
+  return previewCore(input)
+}
 
+/** The preview itself, every machine check included. Callers decide who may see it. */
+async function previewCore(input: {
+  ports: LiteServicePorts
+  packId: string
+  clientId: string
+  now: Date
+  lifetimeDays?: number
+}): Promise<LiteResult<LitePreview>> {
   const lifetime = resolveLifetimeDays(input.lifetimeDays)
   if (!lifetime.ok) return lifetime
 
@@ -247,6 +285,7 @@ export async function buildLitePreview(input: {
 
   const registration = await input.ports.store.getClientRegistration(input.clientId)
   const state = packState(pack, input.now)
+  const blocked = await readBlockedItems(input.ports, input.clientId, items)
 
   const { previewItems, allProblems } = await buildPreviewItems(
     input.ports,
@@ -254,8 +293,10 @@ export async function buildLitePreview(input: {
     registration?.facebook_page_id ?? null,
     input.now,
     lifetime.value,
+    blocked === 'unreadable' ? new Map() : blocked,
   )
   const blocking = packBlocking(allProblems, registration?.client_status, state)
+  if (blocked === 'unreadable') blocking.push(BLOCKED_ASSET_LIST_UNREADABLE)
 
   const expiresAt = new Date(input.now.getTime() + lifetime.value * DAY_MS).toISOString()
 
@@ -363,6 +404,10 @@ async function writeAuthorization(input: {
   lifetimeDays: number
   contentHash: string
   now: Date
+  /** Set only by the system authoriser: the instruction it acts on, carried in the event. */
+  basis?: string
+  /** Set only by the system authoriser: items it recorded as missed because their time had passed. */
+  missedBeforeAuthorize?: number
 }): Promise<LiteResult<LiteAuthorizeOutcome>> {
   const { ports, packId, clientId, actor, now } = input
   const items = await ports.store.getItems(packId, clientId)
@@ -392,6 +437,13 @@ async function writeAuthorization(input: {
       authorized_by_email: byEmail,
       authorization: 'AUTHORIZED',
       provider_impact: 'NONE',
+      ...(input.basis === undefined
+        ? {}
+        : {
+            authorized_by: 'system',
+            authorization_basis: input.basis,
+            missed_before_authorize: input.missedBeforeAuthorize ?? 0,
+          }),
     },
   })
   return ok({
@@ -444,6 +496,115 @@ export async function authorizeLitePack(input: {
     lifetimeDays: lifetime.value,
     contentHash: preview.content_hash,
     now: input.now,
+  })
+}
+
+export type LiteSystemAuthorizeOutcome =
+  | {
+      mode: 'AUTHORIZED'
+      pack_id: string
+      expires_at: string
+      /** Items authorised to send (the overdue ones are not counted). */
+      item_count: number
+      missed_count: number
+      /** The items recorded as missed because their time passed before the week was authorised. */
+      missed_item_ids: string[]
+      /** The items left out because a check failed on them (recorded as missed; the rest of the week goes). */
+      dropped: LitePreviewItem[]
+      first_slot: string
+      last_slot: string
+    }
+  | { mode: 'HELD'; preview: LitePreview }
+
+/**
+ * Record each overdue pending item as missed (the sweep's own claim-then-settle path). Returns the ids recorded.
+ * If settling fails the item is put back to pending, so it is never left claimed (a claim left behind would later
+ * read as "not sure whether it was sent").
+ */
+async function markItemsMissed(ports: LiteServicePorts, itemIds: string[], reasonCode: string, now: Date): Promise<string[]> {
+  const missed: string[] = []
+  for (const itemId of itemIds) {
+    const claimed = await ports.store.claimItem(itemId, now)
+    if (claimed === null) continue
+    try {
+      if (await ports.store.settleItem({ itemId, to: 'MISSED', reasonCode, now })) missed.push(itemId)
+    } catch (error: unknown) {
+      await ports.store.settleItem({ itemId, to: 'PENDING', reasonCode: null, now }).catch(() => false)
+      throw error
+    }
+  }
+  return missed
+}
+
+/** The switch, passed in so this can never be called with it off: killed or no basis = refused. */
+export interface SystemAuthorizeSwitch {
+  settings: StoryAutoAuthorizeSettings
+  killed: boolean
+}
+
+function switchBasis(input: SystemAuthorizeSwitch): string | null {
+  if (input.killed || !input.settings.enabled) return null
+  const basis = input.settings.basis?.trim() ?? ''
+  return basis.length > 0 ? basis : null
+}
+
+/**
+ * The system authoriser (a client that switched on automatic Story authorisation). Runs the very same preview
+ * checks a person sees. One difference: one item never holds the whole week back. Items whose time already passed,
+ * and items with a failed check (a picture on the client's blocked list included), are left out —
+ * recorded as missed, never sent — and the rest is authorised. Only pack-wide problems or nothing left to send hold
+ * the week; then it returns the preview so the caller can say what is stuck. Recorded under the system identity,
+ * never a person's. The client's switch and the kill switch are required inputs: off = refused.
+ */
+export async function authorizeLitePackAsSystem(input: {
+  ports: LiteServicePorts
+  packId: string
+  clientId: string
+  lifetimeDays: number
+  switch: SystemAuthorizeSwitch
+  now: Date
+}): Promise<LiteResult<LiteSystemAuthorizeOutcome>> {
+  const basis = switchBasis(input.switch)
+  if (basis === null) return fail(403, 'AUTO_AUTHORIZE_OFF')
+  const previewResult = await previewCore(input)
+  if (!previewResult.ok) return previewResult
+  const preview = previewResult.value
+  // Someone else authorised or stopped it in the meantime: nothing to do, nothing to report.
+  if (preview.state !== 'DRAFT') return fail(409, 'PACK_NOT_DRAFT')
+  const verdict = systemVerdict(preview, input.now)
+  if (verdict.blocking.length > 0) {
+    return ok({ mode: 'HELD', preview: { ...preview, items: verdict.listedItems, blocking: verdict.blocking, can_authorize: false } })
+  }
+
+  // Status is not part of the content hash, so the preview's hash still holds after this.
+  const missed = await markItemsMissed(input.ports, verdict.overdueItemIds, MISSED_BEFORE_AUTHORIZE_REASON, input.now)
+  const droppedIds = await markItemsMissed(input.ports, verdict.droppedItems.map((item) => item.item_id), DROPPED_AT_AUTHORIZE_REASON, input.now)
+  // An item that could not be set aside (someone else touched it) must not go out unnoticed: stop, try next sweep.
+  if (droppedIds.length !== verdict.droppedItems.length) return fail(409, 'DROPPED_ITEM_NOT_SET_ASIDE')
+  const written = await writeAuthorization({
+    ports: input.ports,
+    packId: input.packId,
+    clientId: input.clientId,
+    actor: { id: SYSTEM_AUTHORIZER_USER_ID, email: SYSTEM_AUTHORIZER_EMAIL, allowedClientId: null },
+    lifetimeDays: preview.lifetime_days,
+    contentHash: preview.content_hash,
+    now: input.now,
+    basis,
+    missedBeforeAuthorize: missed.length,
+  })
+  if (!written.ok) return written
+  if (written.value.mode !== 'AUTHORIZED') return fail(500, 'UNEXPECTED_PREVIEW')
+  const slots = verdict.sendableSlots
+  return ok({
+    mode: 'AUTHORIZED',
+    pack_id: written.value.pack_id,
+    expires_at: written.value.expires_at,
+    item_count: slots.length,
+    missed_count: missed.length,
+    missed_item_ids: missed,
+    dropped: verdict.droppedItems,
+    first_slot: slots[0],
+    last_slot: slots[slots.length - 1],
   })
 }
 

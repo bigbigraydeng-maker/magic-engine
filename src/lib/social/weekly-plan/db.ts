@@ -69,6 +69,28 @@ export async function readLatestWeeklyPlan(
   return parseStored(data.id, data.plan_data)
 }
 
+/**
+ * Whether ANY stored plan row for this week was declined. A later, undecided row (the plan is re-drafted when its
+ * slots change) does not undo a decline. 'unreadable' on a read error.
+ */
+export async function hasDeclinedWeeklyPlan(
+  db: SupabaseClient,
+  clientId: string,
+  weekStart: string,
+): Promise<boolean | 'unreadable'> {
+  const { data, error } = await db
+    .from('social_plans')
+    .select('id')
+    .eq('client_id', clientId)
+    .eq('platform', 'facebook')
+    .eq('plan_data->>planKind', WEEKLY_SLOT_PLAN_KIND)
+    .eq('plan_data->>weekStart', weekStart)
+    .eq('plan_data->approval->>status', 'declined')
+    .limit(1)
+  if (error) return 'unreadable'
+  return Array.isArray(data) && data.length > 0
+}
+
 export async function saveWeeklyPlan(
   db: SupabaseClient,
   clientId: string,

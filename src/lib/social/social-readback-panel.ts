@@ -34,6 +34,7 @@ export const READBACK_REASON_ZH: Record<string, string> = {
   null_value: '数值为空',
   shares_7d_constant_zero_unverified: '汇总分享数不可信',
   retries_exhausted: '读数重试已用尽',
+  graph_field_unsupported: 'Facebook 不认读数请求里的某一项，要改读数代码',
 }
 
 export type ReadbackWindowStatus = 'pending' | 'read' | 'missing'

@@ -1,11 +1,13 @@
 ---
 id: 2026-11-12-twinme-first-customers-professionals-small-business-via-partners
 title: TwinMe 第一批客户：华人专业人士（个人品牌）+ 本地小商户，主要由 Magic Network 伙伴带来；ME 老客户追加购买不在第一批
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-11-12
 source: session:6610c9ad
 verify_how: 对照：①产品默认给两类客户两套起步风格（专业人士=图标信息卡，小商户=真实素材+客户素材包）；②客户注册 TwinMe 时能带上伙伴的推荐码，订单和续费能回传给 Magic Network 算佣金；③对外页面承诺与实际能力一致（发布平台数、配音、交付时限）。
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 PM 11-12 在「卖给谁」里回「专业人士 小商户 经销商带来」（我列了四类：专业人士 / 小商户 / 经销商带来 / ME 老客户追加购买，ME 老客户没选）。
 由此带出、还没做的：TwinMe ↔ Magic Network 的连接（推荐码归属、订单/续费回传算佣金；Magic Network 是独立系统 bigbigraydeng-maker/magic-network，分润规则 USANA-style）；两类客户的起步风格；对外承诺核对——产品页写「七平台发布」，而目前能做的是 FB/IG 且 Meta 应用未过审，抖音/视频号/小红书要国内手机号或实名微信；产品页「中英文配音」与「客户自己录」不符（11-10 已记）。

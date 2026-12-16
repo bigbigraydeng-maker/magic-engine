@@ -1,12 +1,14 @@
 ---
 id: 2026-10-14-cts-monthly-fund-6250-staged-budget
 title: PM 把月基金从 5,000 提到 6,250、每日设定上限约 187；分阶段表定稿待批
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-10-14
 verify_by: 2026-10-21
 verify_how: PM 批了分阶段表；第 1 步开投后第 14 天拿到 ≥25 条线索的判定；11 月 Meta 实际花费不超过基金留给它的部分，谷歌仍有约 736 可用
 source: session:90a50c3b
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 月基金 6,250 是谷歌加 Meta 合计；11 月 Meta 预计约 5,514，只给谷歌留约 736，是吃满基金的那个月。
 三步：还款当天只恢复 115；10/21 起官方 48（BoC 24 + Tale 24，只投看过内容的人）；第 14 天判定后到 72，加 Shanghai 12。

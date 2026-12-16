@@ -9,8 +9,10 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { filterRowsWithClientIdCamel } from '@/lib/clients/external-data-pull-allowlist'
 import { isoWeekKey } from '@/lib/flywheel/seo-weekly'
 import { normalizeSlug, parseProtectedSlugs, readProtectedRaw } from '@/lib/seo/protected-pages'
+import { parseMaxFactRewrites } from './fact-rewrite'
 import { STEP6_JOB_NAME } from './receipts'
 import type { MetaCycleClientConfig } from './types'
 
@@ -49,6 +51,8 @@ export interface MetaCycleRosterEntry {
   keywordFallbackLocations: number[]
   /** See MetaCycleClientConfig.protectedSlugs — validated here so a malformed config value can never silently become "protect nothing". */
   protectedSlugs: string[]
+  /** See MetaCycleClientConfig.maxFactRewrites — always a validated integer here. */
+  maxFactRewrites: number
 }
 
 export type RosterResult =
@@ -77,7 +81,10 @@ function parseKeywordFallbackLocations(raw: unknown): number[] {
  * No client-name allowlist (same warning as loadSnapshotRoster/getClientCompetitors) —
  * to exclude a client, flip their config flag, don't add an ID list here.
  */
-export async function loadMetaCycleRoster(supabase: SupabaseClient): Promise<RosterResult> {
+export async function loadMetaCycleRoster(
+  supabase: SupabaseClient,
+  options?: { applyExternalPullAllowlist?: boolean },
+): Promise<RosterResult> {
   const { data, error } = await supabase
     .from('clients')
     .select('id, domain, semrush_db, seo_config')
@@ -92,7 +99,8 @@ export async function loadMetaCycleRoster(supabase: SupabaseClient): Promise<Ros
     return entry ? [entry] : []
   })
 
-  return { ok: true, entries }
+  const applyAllowlist = options?.applyExternalPullAllowlist !== false
+  return { ok: true, entries: applyAllowlist ? filterRowsWithClientIdCamel(entries) : entries }
 }
 
 function rowToEntry(row: { id?: unknown; domain?: unknown; semrush_db?: unknown; seo_config?: unknown }): MetaCycleRosterEntry | null {
@@ -122,6 +130,7 @@ function rowToEntry(row: { id?: unknown; domain?: unknown; semrush_db?: unknown;
       ? cfg.brand_terms.filter((t: unknown): t is string => typeof t === 'string' && t.trim().length > 0).map((t: string) => t.trim())
       : [],
     protectedSlugs: protectedResult.entries,
+    maxFactRewrites: parseMaxFactRewrites(cfg.meta_cycle_max_fact_rewrites),
   }
 }
 
@@ -154,6 +163,7 @@ export function toClientConfig(entry: MetaCycleRosterEntry): MetaCycleClientConf
     keywordFallbackLocations: entry.keywordFallbackLocations,
     brandTerms: entry.brandTerms,
     protectedSlugs: entry.protectedSlugs,
+    maxFactRewrites: entry.maxFactRewrites,
   }
 }
 

@@ -126,3 +126,33 @@ describe('留给员工的情况', () => {
     expect(decideAiPickup(input([call(60, { outcome: 'missed_inbound' }, 'inbound')]))).toBeNull()
   })
 })
+
+describe('AI 接走：要打满几通（PM 2026-12-11 CTS「打两通」）', () => {
+  const two = { neverCalledDays: 2, afterLastCallMinutes: 120, minCallsBeforeAi: 2 }
+  const lead = (iso: string) => input([], { leadAt: iso })
+  it('只打了一通没接：两天内留给员工打第二通', () => {
+    const now = new Date(Date.parse(LEAD) + 30 * 3_600_000)
+    expect(decideAiPickup({ ...input([noAnswer(60)]), now }, two)).toBeNull()
+  })
+  it('只打了一通，过了两天没人再打：交给 AI，理由写明', () => {
+    const now = new Date(Date.parse(LEAD) + 60 + 49 * 3_600_000)
+    const d = decideAiPickup({ ...input([noAnswer(60)]), now }, two)
+    expect(d?.rule).toBe('not_reached')
+    expect(d?.why).toContain('2 天没再打')
+  })
+  it('一小时内连拨两下算一通，不算两通', () => {
+    const now = new Date(Date.parse(LEAD) + 10 * 3_600_000)
+    expect(decideAiPickup({ ...input([noAnswer(60), noAnswer(65)]), now }, two)).toBeNull()
+  })
+  it('两通隔开打、都没接，最后一通过了 2 小时：交给 AI', () => {
+    const now = new Date(Date.parse(LEAD) + 10 * 3_600_000)
+    const d = decideAiPickup({ ...input([noAnswer(60), noAnswer(300)]), now }, two)
+    expect(d?.rule).toBe('not_reached')
+    expect(d?.why).toContain('打了 2 次')
+  })
+  it('没设这个数的客户：一通没接照旧交（默认 1）', () => {
+    const now = new Date(Date.parse(LEAD) + 10 * 3_600_000)
+    expect(decideAiPickup({ ...input([noAnswer(60)]), now }, { neverCalledDays: 2, afterLastCallMinutes: 120 })?.rule).toBe('not_reached')
+    expect(lead(LEAD).touches).toEqual([])
+  })
+})

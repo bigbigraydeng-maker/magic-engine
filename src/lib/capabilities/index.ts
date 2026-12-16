@@ -27,6 +27,7 @@ import {
   createBudgetMovePlanCapability,
   createSwapCreativeCapability,
 } from './ads/deferred-to-human'
+import { createUndoAutoActionCapability } from './ads/undo-auto-action'
 import { createConfirmationHoldCapability } from './confirmation-hold'
 
 /**
@@ -56,6 +57,8 @@ export function createCapabilities(
     'ads.budget_move_plan':       createBudgetMovePlanCapability(sb),
     'ads.add_retargeting_adset':  createAddRetargetingAdsetCapability(sb),
     'ads.swap_creative':          createSwapCreativeCapability(sb),
+    // 撤回一次已做成的暂停 / 减预算（PM 2026-12-06）。
+    'ads.undo_auto_action':       createUndoAutoActionCapability(sb),
     // Records a human click only. The step refuses to run.
     'governance.p0_confirmation': createConfirmationHoldCapability(sb),
   }

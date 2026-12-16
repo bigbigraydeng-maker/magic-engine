@@ -5,11 +5,13 @@
 // 租约与栅栏:抢占后授权状态一直保持 claimed,直到收尾写成 consumed(或失败时显式释放成 failed /
 // meta_published_db_pending);所有写入都带 attempt_id 栅栏,被别的请求接管就中止。
 
+import { isOnPlatformOrderStatus } from '@/lib/factory/platform-draft-status'
 import { sanitizeFailReason } from '../publish-display'
+import { readStateAfterError } from './error-readback'
 import { asRecord, redlineSurface } from './guards'
 import { fenced, mutatePayload, readAuth, withAuth } from './payload-lock'
 import type { PromoteContext } from './context'
-import type { AuthorizationStatus, PromoteDeps, PromoteResult } from './types'
+import { PromoteMetaError, type AuthorizationStatus, type PromoteDeps, type PromoteResult } from './types'
 
 type Fail = Extract<PromoteResult, { ok: false }>
 const fail = (status: number, error: string): Fail => ({ ok: false, status, error })
@@ -22,15 +24,20 @@ export interface PublishedFacts {
   permalink: string | null
   /** true = 本次没有调用 Meta 转公开(早已公开或上次已完成)。 */
   synced: boolean
+  /** Facebook 报了这个错,但回读确认这一次已经公开。 */
+  recoveredFrom?: string
 }
 
-/** 显式释放租约(失败时立即可重试),并可顺带保留已知的真实发布时间。尽力而为,栅栏不符则不写。 */
+/**
+ * 显式释放租约(失败时立即可重试),并可顺带保留已知的真实发布时间。尽力而为,栅栏不符则不写。
+ * 「已调用」和「结果不明」两个记号默认都清掉(= 确认没公开);不明时由调用方传 outcome_unknown 留住。
+ */
 export async function releaseLease(
   deps: PromoteDeps, ref: { id: string; client_id: string }, attemptId: string,
-  status: AuthorizationStatus, reason: string, keep: Partial<{ published_at: string; published_at_estimated: boolean }> = {},
+  status: AuthorizationStatus, reason: string, keep: Partial<{ published_at: string; published_at_estimated: boolean; outcome_unknown: true }> = {},
 ): Promise<void> {
   await mutatePayload(deps, ref, fenced(attemptId, (cur) => withAuth(cur, {
-    status, fail_reason: sanitizeFailReason(reason), promote_called_at: undefined, ...keep,
+    status, fail_reason: sanitizeFailReason(reason), promote_called_at: undefined, outcome_unknown: undefined, ...keep,
   })), 3)
 }
 
@@ -46,16 +53,40 @@ export async function decidePublished(deps: PromoteDeps, ctx: PromoteContext, cl
     }
   }
   if (ctx.view.published) return decideAlreadyPublic(deps, ctx, ref, attemptId, auth)
-  const stamped = await mutatePayload(deps, ref, fenced(attemptId, (cur) => withAuth(cur, { promote_called_at: iso(deps) })), 3)
+  const calledAt = iso(deps)
+  const stamped = await mutatePayload(deps, ref, fenced(attemptId, (cur) => withAuth(cur, { promote_called_at: calledAt })), 3)
   if (!stamped.ok) return fail(409, '写调用时间失败或已被另一请求接管,未调用 Facebook')
   try {
     const out = await deps.meta.promote(ctx.target, ctx.videoId)
     return { publishedAt: out.published_at, estimated: out.published_at_estimated === true, permalink: out.permalink ?? ctx.view.permalink, synced: false }
   } catch (e) {
-    const reason = msgOf(e)
-    await releaseLease(deps, ref, attemptId, 'failed', reason)
-    return fail(502, `转公开失败,工单仍是草稿,可以重新预览再试: ${reason}`)
+    return settlePromoteError(deps, ctx, ref, attemptId, calledAt, e)
   }
+}
+
+/** Facebook 报错不等于没公开:先回读,已公开按本次公开收尾,确认是草稿才说草稿,读不到就说不知道。 */
+async function settlePromoteError(
+  deps: PromoteDeps, ctx: PromoteContext, ref: { id: string; client_id: string }, attemptId: string,
+  calledAt: string, error: unknown,
+): Promise<PublishedFacts | Fail> {
+  const reason = msgOf(error)
+  const after = await readStateAfterError(deps, ctx.target, ctx.videoId)
+  if (after.state === 'public') {
+    deps.alert(`Facebook 转公开时报错,但回读已公开,按已公开收尾 order=${ctx.order.id}: ${reason}`)
+    // 抢占前刚读到还是草稿,现在公开了 = 这一次调用生效,时间就是调用那一刻(跟正常路径一样取自我们的钟)。
+    // 不标估算:估算 = 人在后台手动公开、时间靠猜,每天自测据此分「系统发的」和「人发的」。
+    return { publishedAt: calledAt, estimated: false, permalink: after.permalink ?? ctx.view.permalink, synced: false, recoveredFrom: reason }
+  }
+  // Facebook 已经收下、只是还读不到公开 → 随时可能变公开,不能说成草稿
+  const accepted = error instanceof PromoteMetaError && error.kind === 'accepted_not_public'
+  if (after.state === 'draft' && !accepted) {
+    await releaseLease(deps, ref, attemptId, 'failed', reason)
+    return fail(502, `转公开失败,报错后回读仍是草稿,可以重新预览再试: ${reason}`)
+  }
+  const why = after.state === 'draft' ? 'Facebook 收下了但还读不到公开' : `没读到状态: ${after.why}`
+  // 回执只留 200 字:原报错和原因各截一段,谁也不把谁挤掉
+  await releaseLease(deps, ref, attemptId, 'failed', `结果不明。原报错: ${reason.slice(0, 100)}。${why.slice(0, 70)}`, { outcome_unknown: true })
+  return fail(502, `不确定有没有公开。先到 Facebook 主页看,再在视频工厂点「转为公开发布」(已公开的只会同步记录)。原报错: ${reason.slice(0, 100)}。${why}`)
 }
 
 /** 视频在 Facebook 上已经公开(人手转过,或上次调用成功但没记上):取已知的真实时间,否则估算,再不行就拒绝。 */
@@ -77,7 +108,11 @@ async function decideAlreadyPublic(
 export async function writeTraffic(deps: PromoteDeps, ctx: PromoteContext, facts: PublishedFacts, attemptId: string): Promise<Fail | null> {
   const ref = { id: ctx.row.id, client_id: ctx.row.client_id }
   const done = await mutatePayload(deps, ref, fenced(attemptId, (cur) => ({
-    ...withAuth(cur, { published_at: facts.publishedAt, published_at_estimated: facts.estimated, late_backfill: facts.estimated }),
+    ...withAuth(cur, {
+      published_at: facts.publishedAt, published_at_estimated: facts.estimated, late_backfill: facts.estimated,
+      ...(facts.recoveredFrom ? { recovered_from_error: facts.recoveredFrom } : {}),
+      ...(readAuth(cur).outcome_unknown ? { outcome_unknown: undefined } : {}),
+    }),
     video_state: 'PUBLISHED', published_at: facts.publishedAt, published_at_estimated: facts.estimated,
     ...(facts.permalink ? { permalink: facts.permalink } : {}),
   })), 3)
@@ -100,7 +135,7 @@ export async function writeOrder(deps: PromoteDeps, ctx: PromoteContext, facts: 
 async function writeOrderOnce(deps: PromoteDeps, ctx: PromoteContext, facts: PublishedFacts, requestId: string): Promise<Fail | null> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const fresh = await deps.store.loadOrder(ctx.order.id)
-    if (!fresh || fresh.status !== 'published') return fail(409, '工单状态在转公开过程中变了,请核对')
+    if (!fresh || !isOnPlatformOrderStatus(fresh.status)) return fail(409, '工单状态在转公开过程中变了,请核对')
     const cur = asRecord(fresh.published_ref)
     if (cur['video_state'] === 'PUBLISHED' && cur['promote_request_id'] === requestId) return null
     if (cur['video_state'] !== 'DRAFT') return fail(409, '工单已不是草稿状态,请核对')
@@ -147,8 +182,13 @@ async function firstCommentBlocked(deps: PromoteDeps, f: FinishInput): Promise<s
   }
 }
 
+function blockedLabel(f: FinishInput): string {
+  if (!f.commentBlockedReason) return '首评命中红线'
+  return f.firstComment ? '首评没过团目录复核' : '首评没有追踪链接'
+}
+
 async function sendFirstComment(deps: PromoteDeps, f: FinishInput, blocked: string | null): Promise<string | null> {
-  if (blocked) { deps.alert(`${f.commentBlockedReason ? '首评没过团目录复核' : '首评命中红线'},未发送 order=${f.orderId}: ${blocked}`); return null }
+  if (blocked) { deps.alert(`${blockedLabel(f)},未发送 order=${f.orderId}: ${blocked}`); return null }
   try {
     return await deps.meta.ensureFirstComment({ target: f.target, videoId: f.videoId, idempotencyTag: f.orderId, message: f.firstComment })
   } catch (e) {
@@ -173,7 +213,7 @@ async function rescanAfterPublish(deps: PromoteDeps, f: FinishInput): Promise<st
 async function markCommentPending(deps: PromoteDeps, orderId: string, pending: boolean): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const fresh = await deps.store.loadOrder(orderId)
-    if (!fresh || fresh.status !== 'published') return
+    if (!fresh || !isOnPlatformOrderStatus(fresh.status)) return
     const cur = asRecord(fresh.published_ref)
     if ((cur['first_comment_pending'] === true) === pending) return
     const next = { ...cur }

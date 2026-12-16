@@ -22,6 +22,14 @@ describe('buildReelScheduledItems', () => {
     }
   })
 
+  it('voided because a person excluded it → told to revoke, never to approve it again', () => {
+    const [item] = buildReelScheduledItems([{ client_id: 'c1', payload: grant('stale', { reason: 'excluded_by_card' }) }], () => 'Acme', '2026-11-09')
+    expect(item.what).toContain('排除标记')
+    expect(item.how).toContain('不要重新授权')
+    const [changed] = buildReelScheduledItems([{ client_id: 'c1', payload: grant('stale', { reason: 'content_changed' }) }], () => 'Acme', '2026-11-09')
+    expect(changed.how).toContain('重新预览再授权')
+  })
+
   it('rows without a readable grant are ignored', () => {
     expect(buildReelScheduledItems([{ client_id: 'c1', payload: {} }, { client_id: 'c1', payload: null }], () => 'CTS', '2026-11-09')).toEqual([])
   })

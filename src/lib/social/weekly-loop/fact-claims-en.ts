@@ -124,6 +124,17 @@ const CRUISE_STOPLIST: ReadonlySet<string> = new Set([
   'luxury',
   'overnight',
   'deluxe',
+  // Pronouns and bare function words before the verb ("you cruise the Yangtze", "then cruise on"); 'll' is the tail
+  // of "you'll cruise". Keep out any word that also ends a ship's name: 'i' (ships are numbered "… I"), 'will', 'may'
+  // and 'can' (given names), 'or' ("… d'Or"). Copy using those before "cruise" is still stopped.
+  'you',
+  'we',
+  'they',
+  'who',
+  'll',
+  'to',
+  'and',
+  'then',
 ]);
 
 const DURATION_REGEX =

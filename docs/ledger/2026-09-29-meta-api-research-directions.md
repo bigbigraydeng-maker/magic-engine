@@ -1,12 +1,14 @@
 ---
 id: 2026-09-29-meta-api-research-directions
 title: PM 过了一遍 Meta 开发者平台调研——批 Meta 业务插件(自动化onboard)+内容效果对比测试，弃商品橱窗/广告透明度库
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-09-29
 source: session:5b9407a2
 verify_by: 2026-10-13
 verify_how: "看 docs/registry/platform-candidates.md 或对应设计稿是否已经为「Meta 业务插件」开出一份可执行的方案（含：联系 Meta 代表申请白名单的进度、企业验证②③步骤是否已推进、选哪个『垂直领域』注册）；「内容效果对比测试」是否已排进社媒支柱的待办。两条都还没推进则转 ROADMAP 待认领"
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 
 扫了 Meta 开发者平台 43 个产品，PM 拍板：

@@ -23,16 +23,12 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServerClient } from '@supabase/ssr'
 import { cookies } from 'next/headers'
 import { resolveRedirectForSession } from '@/lib/auth/resolve-redirect'
-
-function sanitizeNext(next: unknown): string {
-  if (typeof next !== 'string') return '/dashboard'
-  return next.startsWith('/') && !next.startsWith('//') ? next : '/dashboard'
-}
+import { safeInternalPath } from '@/lib/auth/safe-internal-path'
 
 export async function POST(request: NextRequest) {
   const body = await request.json().catch(() => null)
   const { email, token, next } = body ?? {}
-  const safePath = sanitizeNext(next)
+  const safePath = safeInternalPath(next, '/dashboard')
 
   if (typeof email !== 'string' || !email.includes('@')) {
     return NextResponse.json({ error: 'A valid email is required' }, { status: 400 })

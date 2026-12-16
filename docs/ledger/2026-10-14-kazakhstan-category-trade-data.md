@@ -1,12 +1,14 @@
 ---
 id: 2026-10-14-kazakhstan-category-trade-data
 title: 哈萨克斯坦品类数据换成官方贸易统计；发现进口报关价疑似报低，照实报关约贵一成
-status: decided
+status: expired
 owner: pm
 decided_on: 2026-10-14
 source: doc:docs/research/2026-10-14-kazakhstan-import-data-by-category.md
 verify_by: 2026-10-22
 verify_how: 看下一步前两项有没有做完（拉欧亚经济联盟关税税率和强制认证清单，官网可查、不花钱）。做完就把「照实报关约贵一成」这个估算用真实税率算准；没做就提醒一次。在算准之前，那个「一成」只能当示意，不许写进任何对外内容或报价。
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 12 个品类的进口额、中国份额、到岸单价已换成联合国贸易库官方数字，原来的二手转述作废。
 发现：十个品类里中方报的出口额比哈方报的进口额高 63% 到 369%，重量只差 11% 到 34%，指向进口报关价报低；轮胎两边都只差 7% 可作自校验。

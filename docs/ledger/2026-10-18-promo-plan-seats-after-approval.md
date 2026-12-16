@@ -1,12 +1,14 @@
 ---
 id: 2026-10-18-promo-plan-seats-after-approval
 title: 推广计划批准之后，剩余座位过时了没有地方改——先记下来，这一刀不做
-status: decided
+status: expired
 owner: agent
 decided_on: 2026-10-18
 source: session:579d2d02
 verify_by: 2026-11-08
 verify_how: 看 PR2（锁闸那一刀）的设计里有没有给出答案：要么允许批准后单独更新座位数且不动批准，要么明确写「过时就退回草稿改」并在页面提示；两者选其一且落到代码，才算解
+last_checked: 2026-12-11
+check_note: 过期两周以上没核，PM 12-11 同意标过期不追（不等于验过）
 ---
 查实：保存接口只接受草稿（status 不是 draft 直接 409），所以批准后座位数改不了；把座位剔出内容指纹只在草稿期起作用。
 现在的两条路都不好：退回草稿改会掉批准；不改就一直显示过时的座位数。

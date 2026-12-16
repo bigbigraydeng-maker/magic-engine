@@ -51,3 +51,52 @@ export interface AdsTrackingPostLaunchRequestedData {
   /** 开投时刻（ISO） */
   readonly launched_at: string
 }
+
+// ─── 广告线六站自测（docs/specs/2026-12-04-ads-line-six-station-exam.md）────────────────────────
+
+/**
+ * 手动叫醒一轮自测（定时之外，例如部署后当场试跑）。只对演示旅行社跑；`dry_run: true` 不推 Telegram。
+ * 🔴 不调广告平台、不给任何客户或客人发东西。
+ */
+export const ADS_LINE_SELFTEST_REQUESTED = 'ads.line_selftest.requested'
+
+export interface AdsLineSelftestRequestedData {
+  readonly dry_run?: boolean
+  /** 谁叫醒的 / 为什么；只进日志 */
+  readonly reason?: string
+}
+
+// ─── 卫青 · 主脑每天早报（docs/specs/2026-12-05-ads-weiqing-head-v1.md）─────────────────────────
+
+/**
+ * 手动叫醒一轮主脑早报（定时之外，例如部署后当场试跑）。`dry_run: true` 照样读数、调模型、拼消息，只是不推 Telegram。
+ * 🔴 只提议：不动任何广告、不向内核提交动作、不调广告平台、不给客户发东西。
+ */
+export const ADS_WEIQING_HEAD_REQUESTED = 'ads.weiqing_head.requested'
+
+export interface AdsWeiqingHeadRequestedData {
+  /** 默认演练（不推送）；只有写 false 才真推 */
+  readonly dry_run?: boolean
+  /** 谁叫醒的 / 为什么；只进日志 */
+  readonly reason?: string
+}
+
+// ─── 框内自动开投（docs/specs/2026-12-11-ads-frame-auto-launch-v0.md，PM 2026-12-10「直接投」）──────────
+
+/** 框内起草入口把一条全新的暂停草稿建好了 → 审核 agent 开审，PASS 才开投。dry_run: true 只审不开。 */
+export const ADS_FRAME_DRAFT_BUILT = 'ads.frame_draft.built'
+
+/** 框内自动开投读回在投 → 数据 agent 第 1 / 3 / 7 天抓数。 */
+export const ADS_FRAME_LAUNCH_LIVE = 'ads.frame_launch.live'
+
+export interface AdsFrameDraftBuiltData {
+  readonly client_id: string
+  readonly draft_action_id: string
+  readonly dry_run?: boolean
+}
+
+export interface AdsFrameLaunchLiveData {
+  readonly client_id: string
+  readonly draft_action_id: string
+  readonly launched_at: string
+}

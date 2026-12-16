@@ -100,7 +100,7 @@ export default function LiveTodayPanel({ clientId, part }: { clientId: string; p
       {error && <p className="mt-2 text-sm text-red-700">{error}</p>}
       {view && (
         <>
-          <p className="mt-1 text-xs text-gray-400">读取时间 {fmtTime(view.readAtIso)}（60 秒内重复刷新不会重读 Meta）</p>
+          <p className="mt-1 text-xs text-gray-400">读取时间 {fmtTime(view.readAtIso)}（120 秒内重复刷新不会重读 Meta）</p>
           {view.accounts.length === 0 && <p className="mt-2 text-sm text-gray-500">没有可读取的正式广告账户（被隐藏的旧账户不在这里看）。</p>}
           {view.accounts.map(acc => <AccountBlock key={acc.adAccountId} acc={acc} part={part} />)}
         </>

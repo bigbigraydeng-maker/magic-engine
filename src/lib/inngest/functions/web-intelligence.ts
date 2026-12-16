@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { inngest, CLOUD_FN_PREFIX } from '../client'
 import { supabaseAdmin as db } from '@/lib/supabase'
-import { allowedClient, requestSchema } from '@/lib/web-intelligence/contracts'
+import { isClientAllowedForExternalDataPull } from '@/lib/clients/external-data-pull-allowlist'
+import { allowedClient, fxIsCurrent, requestSchema } from '@/lib/web-intelligence/contracts'
 import { readRun } from '@/lib/web-intelligence/store'
 import { loadCompetitors } from '@/lib/web-intelligence/targets'
 import { authorize, startCapture, collectCapture, stopUnfinishedCapture, understand, settle } from '@/lib/web-intelligence/runner'
@@ -36,15 +37,20 @@ export const webIntelligenceCapture = inngest.createFunction({
   return { request_id: run.id, status: 'reconciliation', no_execute: true }
 })
 
-/** Existing Inngest owns the schedule. Unconfigured clients produce no work. */
+/** Existing Inngest owns the schedule. Unconfigured clients produce no work.
+ *  汇率过期的客户也不派活：预算闸一定会拒（fx_stale），派了只是每天多几条报错。更新汇率即恢复。 */
 export const webIntelligenceDue = inngest.createFunction({
   id: `${CLOUD_FN_PREFIX}web-intelligence-due`, retries: 1,
 }, { cron: 'TZ=Pacific/Auckland 0 6 * * *' }, async ({ step }) => {
   const clients = await step.run('enabled-clients', async () => {
     if (!process.env.WEB_INTELLIGENCE_ALLOWED_CLIENT_IDS) return []
-    const r = await db.from('web_intelligence_settings').select('client_id').eq('enabled', true).eq('entitled', true)
+    const r = await db.from('web_intelligence_settings').select('client_id,fx_as_of').eq('enabled', true).eq('entitled', true)
     if (r.error) throw new Error('settings_read_failed')
-    return r.data.map(row => row.client_id as string).filter(allowedClient)
+    return r.data
+      .filter(row => fxIsCurrent(row.fx_as_of as string | null))
+      .map(row => row.client_id as string)
+      .filter(allowedClient)
+      .filter((id) => isClientAllowedForExternalDataPull(id))
   })
   for (const clientId of clients) {
     const due = await step.run(`due-${clientId}`, () => dueTargets(clientId))
@@ -66,7 +72,10 @@ export const webIntelligenceTrafficDue = inngest.createFunction({
     if (!process.env.WEB_INTELLIGENCE_ALLOWED_CLIENT_IDS) return []
     const r = await db.from('web_intelligence_settings').select('client_id').eq('enabled', true).eq('entitled', true)
     if (r.error) throw new Error('settings_read_failed')
-    return r.data.map(row => row.client_id as string).filter(allowedClient)
+    return r.data
+      .map(row => row.client_id as string)
+      .filter(allowedClient)
+      .filter((id) => isClientAllowedForExternalDataPull(id))
   })
   const results: Array<{ client_id: string; domains: number; persisted: number; duplicates: number; write_failures: number; cost_usd: number; error?: string }> = []
   for (const clientId of clients) {
