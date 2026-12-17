@@ -26,7 +26,7 @@ import { checkReplyUnsubscribe } from '@/lib/crm/reply-unsubscribe-gate'
 import { isHumanFollowup } from '@/lib/crm/lead-followup-due'
 import { isAutomatedTouch } from '@/lib/crm/automated-touch'
 import { isQuoteEmailSubject } from '@/lib/crm/advance-after-quote'
-import { callWithRetry, sendMailReply, mailReplyWindow, writeTouchpoint } from '../mail-send'
+import { callWithRetry, replyCommentHtml, sendMailReply, mailReplyWindow, writeTouchpoint } from '../mail-send'
 
 const INPUT = {
   clientId: 'c1',
@@ -266,6 +266,24 @@ describe('令牌按对话所在的那个邮箱取', () => {
     mockGraph({ createReply: [{ ok: false, status: 401 }, { ok: false, status: 401 }] })
     const r = await sendMailReply(INPUT)
     expect(r).toMatchObject({ ok: false, status: 502, reason: 'graph_failed' })
+  })
+})
+
+describe('回复正文的换行', () => {
+  it('纯文本换行变成 <br>，不然客人收到的是挤成一段的信', () => {
+    expect(replyCommentHtml('Kia ora Andrea,\n\nHello.\n\nWarm regards,\n\nBaker Gu')).toBe(
+      'Kia ora Andrea,<br><br>Hello.<br><br>Warm regards,<br><br>Baker Gu',
+    )
+  })
+  it('Windows 换行一样处理，尖括号和 & 被转义，不会被当成网页标签', () => {
+    expect(replyCommentHtml('a\r\nb <i>x</i> & c')).toBe('a<br>b &lt;i&gt;x&lt;/i&gt; &amp; c')
+  })
+  it('真发到 Graph 的 createReply 请求里带的是带 <br> 的正文', async () => {
+    mockDb({ conversation: CONNECTED, lastInboundMessageId: 'm-in', connection: CONNECTION })
+    mockGraph({ createReply: [{ ok: true, id: 'g-br' }] })
+    await sendMailReply({ ...INPUT, body: 'line one\n\nline two' })
+    const call = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.find((c) => String(c[0]).includes('/createReply'))
+    expect(JSON.parse((call?.[1] as { body: string }).body).comment).toBe('line one<br><br>line two')
   })
 })
 

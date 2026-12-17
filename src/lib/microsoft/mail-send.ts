@@ -156,6 +156,20 @@ export type GraphCallResult<T> = { ok: true; value: T } | { ok: false; status: n
  * Also returns the draft's subject as Graph built it (e.g. `RE: <guest's subject>`): that is the subject actually sent.
  * Null when Graph did not give one.
  */
+/**
+ * Graph's createReply `comment` is read as HTML, so plain-text line breaks collapse into one paragraph (12-17: a
+ * follow-up typed in the CRM reply box reached the guest as a single block). The staff typed plain text: escape it
+ * and turn each line break into <br>.
+ */
+export function replyCommentHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\r\n?/g, '\n')
+    .replace(/\n/g, '<br>')
+}
+
 async function createReplyDraft(
   token: string,
   parentMessageId: string,
@@ -174,7 +188,7 @@ async function createReplyDraft(
         // 请求头，两边才认得出是同一封（见那边文件头「4」的说明）。
         Prefer: 'IdType="ImmutableId"',
       },
-      body: JSON.stringify({ comment }),
+      body: JSON.stringify({ comment: replyCommentHtml(comment) }),
     })
   } catch (err) {
     return { ok: false, status: 0, error: err instanceof Error ? err.message : String(err) }
