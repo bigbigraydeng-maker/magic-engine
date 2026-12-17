@@ -80,7 +80,7 @@ function walkForbidden(value: unknown, depth: number): string | null {
 // ─── Shared helpers ───────────────────────────────────────────────────────────
 
 /** Rejects any top-level key not in `allowed`. Returns the error or null. */
-function rejectUnknownKeys(body: Record<string, unknown>, allowed: readonly string[]): string | null {
+export function rejectUnknownKeys(body: Record<string, unknown>, allowed: readonly string[]): string | null {
   const allowedSet = new Set(allowed)
   for (const key of Object.keys(body)) {
     if (!allowedSet.has(key)) return `unknown_field:${key}`
@@ -97,7 +97,7 @@ const ISO_8601_RE =
  * Reads the required optimistic-concurrency token. The original string is
  * returned unchanged; it is never reformatted.
  */
-function readExpectedUpdatedAt(body: Record<string, unknown>): ParseResult<string> {
+export function readExpectedUpdatedAt(body: Record<string, unknown>): ParseResult<string> {
   const raw = body.expectedUpdatedAt
   if (typeof raw !== 'string') return { ok: false, error: 'invalid_expected_updated_at' }
   if (raw.length === 0 || raw.length > MAX_EXPECTED_UPDATED_AT) {
@@ -128,7 +128,7 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
  * When `allowTabNewline` is true, tab (U+0009) and newline (U+000A) are
  * permitted and do not count as control characters.
  */
-function hasControlChars(text: string, allowTabNewline: boolean): boolean {
+export function hasControlChars(text: string, allowTabNewline: boolean): boolean {
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i)
     if (allowTabNewline && (code === 0x09 || code === 0x0a)) continue
@@ -157,7 +157,7 @@ function readUuid(raw: unknown, allowNull: boolean): string | null | undefined {
 }
 
 /** ISO date or null; `allowNull` controls whether null is accepted. */
-function readIsoDate(raw: unknown, allowNull: boolean): string | null | undefined {
+export function readIsoDate(raw: unknown, allowNull: boolean): string | null | undefined {
   if (raw === null || raw === undefined) return allowNull ? null : undefined
   return typeof raw === 'string' && isIsoDate(raw) ? raw : undefined
 }

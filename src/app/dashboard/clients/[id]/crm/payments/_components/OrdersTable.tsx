@@ -1,9 +1,11 @@
 'use client'
 
 import Link from 'next/link'
+import { Fragment, useState } from 'react'
 import { MUTED_TEXT, SECONDARY_BUTTON } from '../../_components/bookings/booking-styles'
 import { dateLabel, milestoneCellText } from './payments-format'
 import type { OverviewListRow } from '@/lib/crm/booking-overview-types'
+import { PassengersPanel } from './PassengersPanel'
 
 interface OrdersTableProps {
   clientId: string
@@ -16,10 +18,13 @@ interface OrdersTableProps {
   refreshing: boolean
   onPage: (page: number) => void
   onOpenRow: (row: OverviewListRow) => void
+  /** Called after any traveller is added, edited or removed. */
+  onTravellersChanged?: () => void
 }
 
 export function OrdersTable(props: OrdersTableProps): JSX.Element {
   const dim = props.refreshing ? 'opacity-50 transition-opacity' : ''
+  const [expanded, setExpanded] = useState<string | null>(null)
   if (props.rows.length === 0) {
     return (
       <div aria-busy={props.refreshing} className={dim}>
@@ -49,13 +54,29 @@ export function OrdersTable(props: OrdersTableProps): JSX.Element {
           </thead>
           <tbody>
             {props.rows.map((row) => (
-              <OrderRow
-                key={row.bookingId}
-                row={row}
-                clientId={props.clientId}
-                today={props.today}
-                onOpenRow={props.onOpenRow}
-              />
+              <Fragment key={row.bookingId}>
+                <OrderRow
+                  row={row}
+                  clientId={props.clientId}
+                  today={props.today}
+                  onOpenRow={props.onOpenRow}
+                  expanded={expanded === row.bookingId}
+                  onToggle={() => setExpanded((cur) => (cur === row.bookingId ? null : row.bookingId))}
+                />
+                {expanded === row.bookingId && (
+                  <tr className="border-b border-me-charcoal/10 bg-me-ivory/60">
+                    <td colSpan={7} className="px-3 py-3" id={`travellers-${row.bookingId}`}>
+                      <PassengersPanel
+                        clientId={props.clientId}
+                        bookingId={row.bookingId}
+                        partySize={row.partySize}
+                        cancelled={row.status === 'cancelled'}
+                        onChanged={() => props.onTravellersChanged?.()}
+                      />
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
             ))}
           </tbody>
         </table>
@@ -75,6 +96,8 @@ interface OrderRowProps {
   clientId: string
   today: string
   onOpenRow: (row: OverviewListRow) => void
+  expanded: boolean
+  onToggle: () => void
 }
 
 function OrderRow(props: OrderRowProps): JSX.Element {
@@ -107,6 +130,20 @@ function OrderRow(props: OrderRowProps): JSX.Element {
             已取消
           </span>
         )}
+        <div>
+          <button
+            type="button"
+            aria-expanded={props.expanded}
+            aria-controls={`travellers-${row.bookingId}`}
+            className="mt-1 min-h-[32px] text-xs font-semibold text-me-charcoal/70 underline hover:text-me-charcoal focus-visible:ring-2 focus-visible:ring-me-ochre"
+            onClick={(e) => {
+              e.stopPropagation()
+              props.onToggle()
+            }}
+          >
+            {props.expanded ? '收起客人名单' : '客人名单'}
+          </button>
+        </div>
       </th>
       <td className="px-3 py-2">
         <div>{row.tourName ?? '（团目录里已找不到这个团）'}</div>
