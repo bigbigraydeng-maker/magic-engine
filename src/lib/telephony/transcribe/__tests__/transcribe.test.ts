@@ -168,13 +168,13 @@ const goodDeps = (store: AnalysisStore, over: Partial<Parameters<typeof runCallA
 })
 
 describe('分析流水线', () => {
-  it('开关关着（默认）：什么都不做——不下载、不转写、不分析', async () => {
-    const m = makeStore({ conn: { analysisEnabled: false } })
+  it('开关关着（默认）：仍下载录音，但不转写、不分析', async () => {
+    const m = makeStore({ conn: { analysisEnabled: false, analysisEnabledAt: null } })
     let touched = false
     const r = await runCallAnalysis(goodDeps(m.store, { transcribe: async () => { touched = true; return { text: 'x', model: 'm' } } }), ref)
-    expect(r).toMatchObject({ status: 'skipped', detail: 'analysis_not_enabled' })
+    expect(r).toMatchObject({ status: 'done', detail: 'recording_only' })
     expect(touched).toBe(false)
-    expect(m.files.size).toBe(0)
+    expect(m.files.size).toBe(1)
   })
   it('完整成功：录音入私有桶（按客户/年份/数据库 uuid，不用供应商给的通话编号）→ 转写 → 分析（编造的事实被丢）→ 标记触点待复核', async () => {
     const m = makeStore()
@@ -257,10 +257,13 @@ describe('审查后补的防线', () => {
     expect(await runCallAnalysis(goodDeps(m.store), ref)).toMatchObject({ status: 'skipped', detail: 'before_enabled_at' })
     expect(m.files.size).toBe(0)
   })
-  it('连接停用 / 没有开关时间 / 不是 Twilio：不处理', async () => {
-    expect((await runCallAnalysis(goodDeps(makeStore({ conn: { active: false } }).store), ref)).detail).toBe('analysis_not_enabled')
-    expect((await runCallAnalysis(goodDeps(makeStore({ conn: { analysisEnabledAt: null } }).store), ref)).detail).toBe('analysis_not_enabled')
+  it('连接停用 / 不是 Twilio：不处理；analysis 关时仍下载录音但不转写', async () => {
+    expect((await runCallAnalysis(goodDeps(makeStore({ conn: { active: false } }).store), ref)).detail).toBe('connection_inactive')
     expect((await runCallAnalysis(goodDeps(makeStore({ call: { provider: 'voipline' } }).store), { ...ref, provider: 'voipline' })).detail).toBe('unsupported_provider')
+    const offAnalysis = makeStore({ conn: { analysisEnabled: false, analysisEnabledAt: null } })
+    const rOff = await runCallAnalysis(goodDeps(offAnalysis.store), ref)
+    expect(rOff).toMatchObject({ status: 'done', detail: 'recording_only' })
+    expect(offAnalysis.call.recordingStatus).toBe('downloaded')
   })
   it('令牌变量名不在 TWILIO_AUTH_TOKEN_ 前缀内：不读环境变量、不下载', async () => {
     const m = makeStore({ conn: { secretRef: 'SUPABASE_SERVICE_ROLE_KEY' } })
@@ -348,14 +351,24 @@ describe('原话核验：第二轮审查补的反例', () => {
 })
 
 describe('补扫：逐连接各查各的', () => {
-  it('每个连接用自己的开启时刻；没开启时刻的连接不扫；各连接名额互不挤占', async () => {
+  it('每个连接用自己的开启时刻；analysis 关的连接只扫待下载录音；各连接名额互不挤占', async () => {
     const asked: Array<[string, string, number]> = []
+    const pending: Array<[string, number]> = []
     const out = await planAnalysisSweep({
-      listEnabledConnections: async () => [{ id: 'c1', analysis_enabled_at: '2026-10-12T00:00:00Z' }, { id: 'c2', analysis_enabled_at: null }, { id: 'c3', analysis_enabled_at: '2026-10-13T00:00:00Z' }],
+      listEnabledConnections: async () => [
+        { id: 'c1', analysis_enabled: true, analysis_enabled_at: '2026-10-12T00:00:00Z' },
+        { id: 'c2', analysis_enabled: false, analysis_enabled_at: null },
+        { id: 'c3', analysis_enabled: true, analysis_enabled_at: '2026-10-13T00:00:00Z' },
+      ],
       listCalls: async (id, since, limit) => { asked.push([id, since, limit]); return [{ client_id: 'k', provider: 'twilio', provider_call_id: `call-${id}` }] },
+      listCallsPendingRecording: async (id, _since, limit) => {
+        pending.push([id, limit])
+        return [{ client_id: 'k', provider: 'twilio', provider_call_id: `pending-${id}` }]
+      },
     })
     expect(asked).toEqual([['c1', '2026-10-12T00:00:00Z', 10], ['c3', '2026-10-13T00:00:00Z', 10]])
-    expect(out.map((r) => r.provider_call_id)).toEqual(['call-c1', 'call-c3'])
+    expect(pending).toEqual([['c2', 10]])
+    expect(out.map((r) => r.provider_call_id).sort()).toEqual(['call-c1', 'call-c3', 'pending-c2'].sort())
   })
 })
 

@@ -94,12 +94,19 @@ function messagingEvent(
     message.text = over.text ?? '请问明天有团吗？'
   }
 
-  const event: Record<string, unknown> = {
-    sender: { id: over.psid ?? PSID },
-    recipient: { id: PAGE_ID },
-    timestamp: over.timestampMs ?? 1788336000000,
-    message,
-  }
+  const event: Record<string, unknown> = over.isEcho
+    ? {
+        sender: { id: PAGE_ID },
+        recipient: { id: over.psid ?? PSID },
+        timestamp: over.timestampMs ?? 1788336000000,
+        message,
+      }
+    : {
+        sender: { id: over.psid ?? PSID },
+        recipient: { id: PAGE_ID },
+        timestamp: over.timestampMs ?? 1788336000000,
+        message,
+      }
   if (over.referral) event.referral = over.referral
   return event
 }
@@ -113,6 +120,7 @@ interface Captured {
   convoUpserts: { row: Record<string, unknown>; opts: unknown }[]
   updates: { table: string; payload: Record<string, unknown> }[]
   msgUpserts: { row: Record<string, unknown>; opts: unknown }[]
+  touchpointUpserts: { row: Record<string, unknown>; opts: unknown }[]
   filters: Record<string, Record<string, unknown>>
 }
 
@@ -127,7 +135,14 @@ function stubDb(
     optoutUnlinkedUpdateFails?: boolean
   } = {},
 ): Captured {
-  const captured: Captured = { convoSelects: [], convoUpserts: [], msgUpserts: [], updates: [], filters: {} }
+  const captured: Captured = {
+    convoSelects: [],
+    convoUpserts: [],
+    msgUpserts: [],
+    touchpointUpserts: [],
+    updates: [],
+    filters: {},
+  }
 
   mockFrom.mockImplementation((table: string) => {
     let result: unknown = { data: null, error: null }
@@ -143,6 +158,10 @@ function stubDb(
       },
       is: (col: string, val: unknown) => {
         f[`__is_${col}`] = val
+        return chain
+      },
+      lt: (col: string, val: unknown) => {
+        f[`__lt_${col}`] = val
         return chain
       },
       update: (payload: Record<string, unknown>) => {
@@ -173,6 +192,9 @@ function stubDb(
           result = opts.msgUpsertFails
             ? { data: null, error: { message: 'message upsert failed' } }
             : { data: null, error: null }
+        } else if (table === 'contact_touchpoints') {
+          captured.touchpointUpserts.push({ row, opts: upsertOpts })
+          result = { data: null, error: null }
         }
         return chain
       },
@@ -379,13 +401,27 @@ describe('POST — 消息落库', () => {
     expect(captured.msgUpserts[0].row).toMatchObject({ media_type: 'image', media_id: 'https://cdn.example/x.jpg' })
   })
 
-  it('Page 自己消息的回声（is_echo）不当成客户消息处理', async () => {
-    const captured = stubDb()
-    const res = await POST(makePost(webhookPayload([messagingEvent({ isEcho: true })])))
+  it('Page 回声（is_echo）写入出站消息并刷新 CRM 触点，不当成客户来信', async () => {
+    const captured = stubDb({
+      existingConversation: { id: 'convo-row-id', conversation_id: 't_1', contact_id: 'contact-9' },
+    })
+    const res = await POST(makePost(webhookPayload([messagingEvent({ isEcho: true, text: 'Hi from staff' })])))
     expect(res.status).toBe(200)
     expect(captured.convoUpserts).toHaveLength(0)
-    expect(captured.msgUpserts).toHaveLength(0)
+    expect(captured.msgUpserts[0].row).toMatchObject({ direction: 'outbound', body: 'Hi from staff' })
+    expect(captured.touchpointUpserts[0].row).toMatchObject({
+      contact_id: 'contact-9',
+      direction: 'outbound',
+      channel: 'messenger',
+    })
     expect(sendInngestEvent).not.toHaveBeenCalled()
+  })
+
+  it('回声但找不到已存会话 → 200，不落库（避免陌生号码灌进 CRM）', async () => {
+    const captured = stubDb({ existingConversation: null })
+    const res = await POST(makePost(webhookPayload([messagingEvent({ isEcho: true })])))
+    expect(res.status).toBe(200)
+    expect(captured.msgUpserts).toHaveLength(0)
   })
 })
 
