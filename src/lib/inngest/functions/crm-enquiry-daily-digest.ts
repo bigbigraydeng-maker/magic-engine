@@ -87,7 +87,13 @@ export interface EnquiryClientReceipt {
   /** 今天约好回电、写进信里的人数。null = 这次没读出来（信里照说）。 */
   readonly callbacks_today?: number | null
   /** "Follow up today" section: how many guests listed; null = could not be read (the email says so). */
-  readonly followups?: { first_call?: number; second_call: number; email_no_reply: number; ai_changes: number } | null
+  readonly followups?: {
+    reply_first: number
+    first_call: number
+    second_call: number
+    link_clicks: number
+    ai_handled_yesterday: number
+  } | null
   /** 被排除的 ME 测试线索人数。 */
   readonly test_excluded: number
   readonly sent: boolean
@@ -225,7 +231,15 @@ async function runForClient(
       ...base,
       ...counts,
       callbacks_today: callbacks === null ? null : callbacks.length,
-      ...(followups === undefined ? {} : { followups: followups === null ? null : { first_call: followups.firstCall.length, second_call: followups.secondCall.length, email_no_reply: followups.emailNoReply.length, ai_changes: followups.aiChanges.length } }),
+      ...(followups === undefined ? {} : {
+        followups: followups === null ? null : {
+          reply_first: followups.replyFirst.length,
+          first_call: followups.firstCall.length,
+          second_call: followups.secondCall.length,
+          link_clicks: followups.linkClickers.length,
+          ai_handled_yesterday: followups.aiHandledYesterday,
+        },
+      }),
       sent: r.sent,
       no_publish: !r.sent,
       ...(r.reason ? { reason: r.reason } : {}),
