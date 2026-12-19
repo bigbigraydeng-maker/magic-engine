@@ -46,16 +46,18 @@ describe('the email', () => {
   const digest = { enquiries: [], chats: [], orphans: 0, testExcluded: 0 }
   const base = { clientId: 'c', clientName: 'X', day: 'Mon, 30 Nov', timeZone: 'Pacific/Auckland', digest, today: 'Tue, 1 Dec' }
 
-  it('puts the calls first and counts them in the subject', () => {
+  const followups = { replyFirst: [], firstCall: [], secondCall: [], linkClickers: [], aiHandledYesterday: 0 }
+
+  it('lists booked calls and counts them toward the subject total', () => {
     const callbacks = callbacksToday([person('a')], [booked('a')], WINDOW)
-    const html = buildEnquiryBody({ ...base, callbacks })
-    expect(html.indexOf('Calls booked for today')).toBeLessThan(html.indexOf('enquiries on'))
+    const html = buildEnquiryBody({ ...base, callbacks, followups })
+    expect(html).toContain('Calls booked for today')
     expect(html).toContain('Guest a')
-    expect(buildEnquirySubject('X', base.day, digest, callbacks)).toContain('1 call booked today')
+    expect(buildEnquirySubject('X', base.day, digest, followups, callbacks)).toContain('1 call')
   })
 
-  it('says "none" and "could not be loaded" differently', () => {
-    expect(buildEnquiryBody({ ...base, callbacks: [] })).toContain('No calls are booked for today')
-    expect(buildEnquiryBody({ ...base, callbacks: null })).toContain('could not be loaded')
+  it('hides the booked block when empty but warns when the read failed', () => {
+    expect(buildEnquiryBody({ ...base, callbacks: [], followups })).not.toContain('Calls booked for today')
+    expect(buildEnquiryBody({ ...base, callbacks: null, followups })).toContain('Could not be loaded')
   })
 })
