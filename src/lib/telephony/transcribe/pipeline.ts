@@ -95,7 +95,9 @@ export interface PipelineDeps {
 }
 
 export interface PipelineResult {
-  status: 'skipped' | 'done' | 'recording_failed' | 'transcript_failed' | 'analysis_failed' | 'waiting'
+  /** recording_saved = analysis is off: the recording is in our bucket and nothing more happens. Never 'done', so the
+   *  post-call draft (which listens for 'done') is not triggered without the guest-consent switch. */
+  status: 'skipped' | 'done' | 'recording_saved' | 'recording_failed' | 'transcript_failed' | 'analysis_failed' | 'waiting'
   detail?: string
 }
 
@@ -147,7 +149,7 @@ export async function runCallAnalysis(
     }
   }
 
-  if (!analysisEnabled) return { status: 'done', detail: 'recording_only' }
+  if (!analysisEnabled) return { status: 'recording_saved', detail: 'recording_only' }
 
   // 服务商密钥没配：直接等待，不耗次数、不记失败（补上密钥后下一轮自动继续）。
   const serviceSid = deps.env('TWILIO_INTELLIGENCE_SERVICE_SID')

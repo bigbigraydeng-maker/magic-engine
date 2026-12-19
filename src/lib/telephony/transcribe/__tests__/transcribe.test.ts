@@ -172,7 +172,7 @@ describe('分析流水线', () => {
     const m = makeStore({ conn: { analysisEnabled: false, analysisEnabledAt: null } })
     let touched = false
     const r = await runCallAnalysis(goodDeps(m.store, { transcribe: async () => { touched = true; return { text: 'x', model: 'm' } } }), ref)
-    expect(r).toMatchObject({ status: 'done', detail: 'recording_only' })
+    expect(r).toMatchObject({ status: 'recording_saved', detail: 'recording_only' })
     expect(touched).toBe(false)
     expect(m.files.size).toBe(1)
   })
@@ -262,7 +262,7 @@ describe('审查后补的防线', () => {
     expect((await runCallAnalysis(goodDeps(makeStore({ call: { provider: 'voipline' } }).store), { ...ref, provider: 'voipline' })).detail).toBe('unsupported_provider')
     const offAnalysis = makeStore({ conn: { analysisEnabled: false, analysisEnabledAt: null } })
     const rOff = await runCallAnalysis(goodDeps(offAnalysis.store), ref)
-    expect(rOff).toMatchObject({ status: 'done', detail: 'recording_only' })
+    expect(rOff).toMatchObject({ status: 'recording_saved', detail: 'recording_only' })
     expect(offAnalysis.call.recordingStatus).toBe('downloaded')
   })
   it('令牌变量名不在 TWILIO_AUTH_TOKEN_ 前缀内：不读环境变量、不下载', async () => {

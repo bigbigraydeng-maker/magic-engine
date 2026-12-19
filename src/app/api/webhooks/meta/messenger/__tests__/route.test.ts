@@ -650,7 +650,7 @@ describe('POST — opt-out 检测接入（Codex 复审补，跟 WhatsApp 对称�
 describe('POST — 一条坏消息不能带走一整批', () => {
   it('批量投递里第 1 条失败 → 第 2 条仍然入库，并回 503 让 Meta 重投', async () => {
     let call = 0
-    const captured: Captured = { convoSelects: [], convoUpserts: [], msgUpserts: [], updates: [], filters: {} }
+    const captured: Captured = { convoSelects: [], convoUpserts: [], msgUpserts: [], updates: [], filters: {}, touchpointUpserts: [] }
     mockFrom.mockImplementation((table: string) => {
       let result: unknown = { data: null, error: null }
       const chain: Record<string, unknown> = {
