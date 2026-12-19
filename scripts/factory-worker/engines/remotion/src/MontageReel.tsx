@@ -3,7 +3,7 @@ import { captionFontSizeFor } from './priceSize'
 import { AbsoluteFill, Audio, interpolate, OffthreadVideo, Sequence, staticFile, useCurrentFrame, useVideoConfig } from 'remotion'
 import { Logo } from './components'
 import { FrameOverlay } from './FrameOverlay'
-import { overlayWindows, resolveFramePlan } from './frame'
+import { END_WINDOW_FRAMES_SHORT, overlayWindows, resolveFramePlan } from './frame'
 import { fontFamily } from './theme'
 import { aspectFromCanvas, portraitCoverBox, templateProps } from './aspect'
 import { useStage } from './stage'
@@ -11,6 +11,7 @@ import {
   parseMontageReelProps,
   computeMontageTiming,
   buildMontageSegments,
+  enrichTestimonialMontage,
   montageFrameOf,
   isNarrated,
   rnd,
@@ -24,9 +25,11 @@ const tornClip = 'polygon(0% 6%, 6% 0%, 14% 5%, 24% 0%, 36% 6%, 48% 0%, 60% 5%, 
 
 const Cut: React.FC<{ props: MontageReelProps; seg: MontageSegment; narrated: boolean }> = ({ props, seg, narrated }) => {
   const frame = useCurrentFrame()
-  const punch = narrated
-    ? interpolate(frame, [0, seg.dur], [1.0, 1.06], { extrapolateRight: 'clamp' })
-    : interpolate(frame, [0, 5], [1.22, 1.04], { extrapolateRight: 'clamp' })
+  const punch = seg.freezeZoom
+    ? interpolate(frame, [0, seg.dur], [1.02, 1.1], { extrapolateRight: 'clamp' })
+    : narrated
+      ? interpolate(frame, [0, seg.dur], [1.0, 1.06], { extrapolateRight: 'clamp' })
+      : interpolate(frame, [0, 5], [1.22, 1.04], { extrapolateRight: 'clamp' })
   const sx = !narrated && frame < 4 ? (rnd(seg.from + frame) - 0.5) * 26 : 0
   const sy = !narrated && frame < 4 ? (rnd(seg.from + frame + 9) - 0.5) * 26 : 0
   // photosensitivity: flash only on the bar downbeat (every 4 beats); never on every cut
@@ -47,7 +50,7 @@ const Cut: React.FC<{ props: MontageReelProps; seg: MontageSegment; narrated: bo
   return (
     <AbsoluteFill style={{ overflow: 'hidden', background: '#000' }}>
       <AbsoluteFill style={{ transform: `translate(${sx}px, ${sy}px) scale(${punch})`, filter }}>
-        <OffthreadVideo src={staticFile(clip.file)} startFrom={seg.start} muted style={clipStyle} />
+        <OffthreadVideo src={staticFile(clip.file)} startFrom={seg.start} playbackRate={seg.playbackRate ?? 1} muted style={clipStyle} />
       </AbsoluteFill>
       {!narrated && seg.bw ? <AbsoluteFill style={{ background: props.brandColor, mixBlendMode: 'multiply', opacity: 0.55 }} /> : null}
       <AbsoluteFill style={{ background: '#fff', opacity: flash }} />
@@ -71,17 +74,12 @@ const WordSlam: React.FC<{ word: MontageWord; brandColor: string }> = ({ word, b
   )
 }
 
-const Caption: React.FC<{ word: MontageWord; dur: number }> = ({ word, dur }) => {
-  // The opening caption is fully visible on frame 0 so the first frame is never text-less.
-  const frame = useCurrentFrame()
+const Caption: React.FC<{ word: MontageWord }> = ({ word }) => {
   const stage = useStage()
   const placed = stage.place({ left: 60, top: 1000, width: 960, fontSize: 60, lines: 3, lineHeight: 1.2 })
   const fs = stage.fit(captionFontSizeFor(word.text, 60, placed.width), placed, 60)
-  const fadeIn = word.at === 0 ? 1 : interpolate(frame, [0, 6], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })
-  const fadeOut = interpolate(frame, [dur - 6, dur], [1, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })
-  const opacity = Math.min(fadeIn, fadeOut)
   return (
-    <div style={{ position: 'absolute', left: placed.left, width: placed.width, top: placed.top, display: 'flex', justifyContent: 'center', opacity }}>
+    <div style={{ position: 'absolute', left: placed.left, width: placed.width, top: placed.top, display: 'flex', justifyContent: 'center' }}>
       <div style={{ fontFamily, fontWeight: 800, fontSize: fs, color: '#fff', background: 'rgba(0,0,0,0.55)', borderRadius: 18, padding: `${fs * 0.3}px ${fs * 0.5}px`, lineHeight: 1.2, textAlign: 'center', textShadow: '0 2px 8px rgba(0,0,0,0.6)', maxWidth: placed.width, textWrap: 'balance' }}>{word.text}</div>
     </div>
   )
@@ -119,14 +117,19 @@ function duckAt(frame: number, intervals: Array<[number, number]>, to: number): 
 }
 
 export const MontageReel: React.FC<Record<string, unknown>> = (rawProps) => {
-  const props = parseMontageReelProps(templateProps(rawProps))
+  const props = enrichTestimonialMontage(parseMontageReelProps(templateProps(rawProps)))
   const narrated = isNarrated(props)
   const timing = computeMontageTiming(props)
   const segments = buildMontageSegments(props)
   const frame = useCurrentFrame()
   const plan = resolveFramePlan('montage', props)
-  const windows = overlayWindows(timing.totalFrames)
-  const fade = interpolate(frame, [timing.totalFrames - 8, timing.totalFrames], [1, 0], { extrapolateLeft: 'clamp' })
+  const endWindow = plan.endCard ? END_WINDOW_FRAMES_SHORT : undefined
+  const windows = overlayWindows(timing.totalFrames, endWindow)
+  const captionHoldUntil = plan.hook ? windows.hookFrames : 0
+  const fadeEnd = Math.max(0, timing.contentFrames - 8)
+  const fade = narrated
+    ? interpolate(frame, [fadeEnd, timing.contentFrames], [1, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })
+    : interpolate(frame, [timing.totalFrames - 8, timing.totalFrames], [1, 0], { extrapolateLeft: 'clamp' })
   const volAt = (f: number): number => interpolate(f, [0, 6, timing.totalFrames - 24, timing.totalFrames - 2], [0, 1, 1, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })
   const vol = volAt(frame)
   const logoUntil = plan.endCard ? windows.endFrom : timing.totalFrames
@@ -141,15 +144,26 @@ export const MontageReel: React.FC<Record<string, unknown>> = (rawProps) => {
       <AbsoluteFill style={{ background: 'radial-gradient(ellipse at 50% 45%, rgba(0,0,0,0) 45%, rgba(0,0,0,0.55) 100%)' }} />
       {props.words.map((w, i) => {
         const from = montageFrameOf(props.beats, w.at)
-        const dur = montageFrameOf(props.beats, w.at + w.beats) - from
-        return (<Sequence key={i} from={from} durationInFrames={dur}>{narrated ? <Caption word={w} dur={dur} /> : <WordSlam word={w} brandColor={props.brandColor} />}</Sequence>)
+        const nextFrom =
+          i + 1 < props.words.length
+            ? montageFrameOf(props.beats, props.words[i + 1].at)
+            : montageFrameOf(props.beats, w.at + w.beats)
+        if (narrated && captionHoldUntil > 0 && nextFrom <= captionHoldUntil) {
+          return null
+        }
+        const visFrom = narrated && captionHoldUntil > 0 ? Math.max(from, captionHoldUntil) : from
+        const dur = Math.max(1, nextFrom - visFrom)
+        return (
+          <Sequence key={i} from={visFrom} durationInFrames={dur}>
+            {narrated ? <Caption word={w} /> : <WordSlam word={w} brandColor={props.brandColor} />}
+          </Sequence>
+        )
       })}
       {narrated ? null : <Grain />}
       {!narrated && logoSeq}
       <AbsoluteFill style={{ background: '#000', opacity: 1 - fade }} />
-      {/* Narrated reels keep the logo above the closing fade so it is visible on the very last frame. */}
-      {narrated && logoSeq}
-      <FrameOverlay totalFrames={timing.totalFrames} hook={plan.hook} endCard={plan.endCard} brandColor={props.brandColor} />
+      {narrated ? logoSeq : null}
+      <FrameOverlay totalFrames={timing.totalFrames} hook={plan.hook} endCard={plan.endCard} brandColor={props.brandColor} endWindowFrames={endWindow} />
       {narrated && voiceover !== undefined ? (
         <>
           <Audio src={staticFile(props.musicFile)} volume={(f) => volAt(f) * (props.musicGain ?? 1) * duckAt(f, duckIntervals, voiceover.duckMusicTo)} />

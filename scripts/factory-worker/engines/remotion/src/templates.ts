@@ -8,6 +8,7 @@ import {
   collectMontageAssetFiles,
   computeMontageTiming,
   buildMontageSegments,
+  enrichTestimonialMontage,
   recipeGapsOf,
   type RecipeGap,
 } from './montage.ts';
@@ -110,7 +111,7 @@ export function loadTemplate(id: TemplateId, input: unknown): LoadedTemplate {
     // Never fall through to montage for an unknown id: a missed template must be refused, not mis-rendered.
     throw new Error(`未知模板：${String(id)}`);
   }
-  const props = parseMontageReelProps(input);
+  const props = enrichTestimonialMontage(parseMontageReelProps(input));
   const totalFrames = computeMontageTiming(props).totalFrames;
   // Throws a readable error for layouts that would only crash later at render time.
   buildMontageSegments(props);
