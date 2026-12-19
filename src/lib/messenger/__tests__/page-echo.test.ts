@@ -8,7 +8,7 @@ import { storeMessengerStaffEcho } from '../page-echo'
 const mockFrom = vi.mocked(supabaseAdmin.from)
 
 describe('storeMessengerStaffEcho', () => {
-  it('stores outbound row and touchpoint for linked thread', async () => {
+  it('stores the outbound row but never writes the human-reply touchpoint (echo cannot tell staff from AI)', async () => {
     const touchpoints: unknown[] = []
     mockFrom.mockImplementation((table: string) => {
       const chain: Record<string, unknown> = {
@@ -36,6 +36,7 @@ describe('storeMessengerStaffEcho', () => {
       message: { mid: 'm1', is_echo: true, text: 'Staff reply' },
     })
     expect(out?.messageId).toBe('m1')
-    expect(touchpoints).toHaveLength(1)
+    expect(out?.contactId).toBe('person-1')
+    expect(touchpoints).toHaveLength(0)
   })
 })

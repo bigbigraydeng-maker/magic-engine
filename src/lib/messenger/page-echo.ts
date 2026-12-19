@@ -1,11 +1,16 @@
 /**
- * Messenger webhook echoes (message_echoes / is_echo): staff replies from Business Suite or the
- * mobile app. Same idea as WhatsApp smb_message_echoes — durably store the outbound row and
- * advance the CRM touchpoint when the thread is already linked to a contact.
+ * Messenger webhook echoes (message_echoes / is_echo): replies the Page sent from Business Suite,
+ * the mobile app, Meta's AI assistant or an automated reply. Durably store the outbound row on the
+ * existing thread so it shows up straight away.
+ *
+ * It deliberately does NOT write the "we replied on Messenger" CRM touchpoint. An echo cannot tell a
+ * staff reply from Meta's AI / auto-replies (no tags, no thread context here), and counting a bot
+ * reply as "we contacted them" hides a hot lead from today's call list — the failure
+ * `lastHumanOutboundAt` in link-contacts exists to prevent (CTS: 47 of 509 threads). The hourly
+ * Graph sync reads the whole thread with tags and writes that touchpoint with the full judgment.
  */
 
 import { supabaseAdmin } from '@/lib/supabase'
-import { advanceOutboundTouch } from '@/lib/messenger/link-contacts'
 
 interface MessengerEchoEvent {
   sender?: { id?: string }
@@ -78,10 +83,6 @@ export async function storeMessengerStaffEcho(
     .eq('id', existing.id)
     .eq('client_id', clientId)
   if (convErr) throw new Error(`conversations update failed: ${convErr.message}`)
-
-  if (existing.contactId) {
-    await advanceOutboundTouch(clientId, existing.id, existing.contactId, sentAt)
-  }
 
   return { conversationId: existing.id, messageId: msg.mid, contactId: existing.contactId, sentAt }
 }

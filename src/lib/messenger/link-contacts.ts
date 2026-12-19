@@ -230,7 +230,7 @@ function lastHumanOutboundAt(messages: LinkConversationInput['messages']): strin
  * 根因（秒回判据误伤 ME 发出的消息）改动面更大、影响整条同步链，单独做 ——
  * `conversation_outbound_log` 里记着每一条 ME 发出的消息 id，本可以不靠猜。
  */
-export async function advanceOutboundTouch(
+async function advanceOutboundTouch(
   clientId: string,
   conversationId: string,
   contactId: string,

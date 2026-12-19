@@ -401,7 +401,7 @@ describe('POST — 消息落库', () => {
     expect(captured.msgUpserts[0].row).toMatchObject({ media_type: 'image', media_id: 'https://cdn.example/x.jpg' })
   })
 
-  it('Page 回声（is_echo）写入出站消息并刷新 CRM 触点，不当成客户来信', async () => {
+  it('Page 回声（is_echo）写入出站消息，不当成客户来信，也不写「我们回复过」触点（分不出真人和 Meta AI）', async () => {
     const captured = stubDb({
       existingConversation: { id: 'convo-row-id', conversation_id: 't_1', contact_id: 'contact-9' },
     })
@@ -409,11 +409,7 @@ describe('POST — 消息落库', () => {
     expect(res.status).toBe(200)
     expect(captured.convoUpserts).toHaveLength(0)
     expect(captured.msgUpserts[0].row).toMatchObject({ direction: 'outbound', body: 'Hi from staff' })
-    expect(captured.touchpointUpserts[0].row).toMatchObject({
-      contact_id: 'contact-9',
-      direction: 'outbound',
-      channel: 'messenger',
-    })
+    expect(captured.touchpointUpserts).toHaveLength(0)
     expect(sendInngestEvent).not.toHaveBeenCalled()
   })
 
