@@ -39,26 +39,47 @@ export const telephonyCallAnalysis = inngest.createFunction(
 
 export interface SweepCandidate { client_id: string; provider: string; provider_call_id: string }
 export interface SweepDeps {
-  listEnabledConnections(): Promise<Array<{ id: string; analysis_enabled_at: string | null }>>
+  listEnabledConnections(): Promise<Array<{ id: string; analysis_enabled: boolean; analysis_enabled_at: string | null }>>
   /** 某连接在 since 之后、次数没超限、还没分析完的通话（按开始时间升序，最多 limit 条）。 */
   listCalls(connectionId: string, since: string, limit: number): Promise<SweepCandidate[]>
+  /** 待下载录音（不要求 analysis 开关；since 忽略，仅用于接口一致）。 */
+  listCallsPendingRecording(connectionId: string, _since: string, limit: number): Promise<SweepCandidate[]>
 }
 export const SWEEP_PER_CONNECTION = 10
+
+function dedupeCandidates(rows: SweepCandidate[]): SweepCandidate[] {
+  const seen = new Set<string>()
+  const out: SweepCandidate[] = []
+  for (const r of rows) {
+    const key = `${r.client_id}:${r.provider}:${r.provider_call_id}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(r)
+  }
+  return out
+}
 
 /** 逐个连接各查各的（各用各自的开启时刻）：别的连接的老通话不会挤占名额，开启之前的通话永远不会被选中。 */
 export async function planAnalysisSweep(deps: SweepDeps): Promise<SweepCandidate[]> {
   const out: SweepCandidate[] = []
   for (const c of await deps.listEnabledConnections()) {
-    if (!c.analysis_enabled_at) continue
-    out.push(...(await deps.listCalls(c.id, c.analysis_enabled_at, SWEEP_PER_CONNECTION)))
+    if (c.analysis_enabled && c.analysis_enabled_at) {
+      out.push(...(await deps.listCalls(c.id, c.analysis_enabled_at, SWEEP_PER_CONNECTION)))
+    } else {
+      out.push(...(await deps.listCallsPendingRecording(c.id, '', SWEEP_PER_CONNECTION)))
+    }
   }
-  return out
+  return dedupeCandidates(out)
 }
 
 export const supabaseSweepDeps: SweepDeps = {
   async listEnabledConnections() {
-    const { data } = await supabaseAdmin.from('telephony_connections').select('id, analysis_enabled_at').eq('analysis_enabled', true).eq('active', true).eq('provider', 'twilio')
-    return (data ?? []) as Array<{ id: string; analysis_enabled_at: string | null }>
+    const { data } = await supabaseAdmin
+      .from('telephony_connections')
+      .select('id, analysis_enabled, analysis_enabled_at')
+      .eq('active', true)
+      .eq('provider', 'twilio')
+    return (data ?? []) as Array<{ id: string; analysis_enabled: boolean; analysis_enabled_at: string | null }>
   },
   async listCalls(connectionId, since, limit) {
     const { data, error } = await supabaseAdmin
@@ -76,6 +97,20 @@ export const supabaseSweepDeps: SweepDeps = {
       .order('started_at', { ascending: true })
       .limit(limit)
     if (error) throw new Error(`读待分析通话失败: ${error.message}`)
+    return (data ?? []) as SweepCandidate[]
+  },
+  async listCallsPendingRecording(connectionId, _since, limit) {
+    const { data, error } = await supabaseAdmin
+      .from('telephony_calls')
+      .select('client_id, provider, provider_call_id')
+      .eq('connection_id', connectionId)
+      .eq('provider', 'twilio')
+      .eq('recording_status', 'pending_download')
+      .lt('started_at', new Date(Date.now() - 3 * 60_000).toISOString())
+      .lt('recording_attempts', MAX_STEP_ATTEMPTS)
+      .order('started_at', { ascending: true })
+      .limit(limit)
+    if (error) throw new Error(`读待下载录音失败: ${error.message}`)
     return (data ?? []) as SweepCandidate[]
   },
 }

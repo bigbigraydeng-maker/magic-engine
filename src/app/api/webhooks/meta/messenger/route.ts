@@ -59,6 +59,7 @@ import { CONVERSATION_MESSAGE_RECEIVED_EVENT } from '@/lib/conversations/events'
 import { isOptOutKeyword, recordOptOutKeywordTouch } from '@/lib/messenger-agent/optout'
 import { recordOptOutWriteFailure } from '@/lib/messenger-agent/optout-failures'
 import { assessPageBinding } from '@/lib/meta/page-sync-authorization'
+import { storeMessengerStaffEcho } from '@/lib/messenger/page-echo'
 
 export const dynamic = 'force-dynamic'
 
@@ -521,8 +522,14 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       }
 
       try {
+        const echo = await storeMessengerStaffEcho(lookup.clientId, pageId, event)
+        if (echo) {
+          stored++
+          continue
+        }
+
         const result = await storeMessage(lookup.clientId, pageId, event)
-        if (!result) continue // echo / non-message event — not an error, nothing to store
+        if (!result) continue // non-message event — not an error, nothing to store
         stored++
 
         // 🔴 Codex 复审（2026-09-15，PR #1736）实测发现：这条渠道从来没检测过
