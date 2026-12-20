@@ -9,6 +9,8 @@ verify_by: 2026-12-20
 verify_how: PM 第一次点「公开」后，YouTube 回执是 published，且第二天自测那一行 YouTube 是「通」。查法：youtube_publish_receipts 里 CTS 有 stage=public_step、status=published、no_publish=false 的行，且对应的 staging 行 detail 里有 long_video_link（谁挂的、哪一集、读回文字）；次日社媒自测那一行写「YouTube 通」。到期还没人点过公开 → 只盖章写「还没点过」，不翻 failed
 done_on: 2026-12-07
 done_ref: pr:4101
+last_checked: 2026-12-20
+check_note: 12-20 读 youtube_publish_receipts：public_step 共 8 行全是 blocked、没有 published；staging 52 行 blocked，最后一次 12-20 05:02 UTC。还没有一次成功公开，按卡上写法只盖章不翻 failed
 ---
 按 §11：频率 中 / IMPACT 高（社媒第 4 站发布）/ 收入 中 → P2。风险 A 级。
 设计说明：docs/specs/2026-12-06-youtube-shorts-outlet.md。
