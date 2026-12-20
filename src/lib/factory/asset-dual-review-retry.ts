@@ -28,6 +28,11 @@ export type RetryDecision = 'retry' | 'wait' | 'exhausted' | 'skip'
 
 export interface RetryStore {
   list(): Promise<{ ok: true; rows: StuckRow[] } | { ok: false; reason: string }>
+  /**
+   * True when the order already passed the checks and an upload-confirmation card is waiting for a person.
+   * Running it again would issue one more card each time, so it is skipped. A read failure counts as waiting.
+   */
+  hasOpenUploadCard(id: string): Promise<boolean>
   /** Count the attempt before it runs, so a crash in the run can never loop forever. */
   bump(id: string, count: number, at: string): Promise<'ok' | 'conflict' | 'error'>
 }
@@ -41,6 +46,7 @@ export interface RetrySummary {
   passed: number
   stillFailing: number
   waiting: number
+  awaitingCard: number
   exhausted: string[]
   failed: number
   reason?: string
@@ -89,7 +95,7 @@ export async function runAssetDualReviewRetry(
   const listed = await store.list()
   const summary: RetrySummary = {
     ok: true, dryRun: options.dryRun, scanned: 0, planned: 0, retried: 0, passed: 0,
-    stillFailing: 0, waiting: 0, exhausted: [], failed: 0,
+    stillFailing: 0, waiting: 0, awaitingCard: 0, exhausted: [], failed: 0,
   }
   if (!listed.ok) return { ...summary, ok: false, reason: listed.reason || UNREADABLE }
   summary.scanned = listed.rows.length
@@ -97,9 +103,13 @@ export async function runAssetDualReviewRetry(
   const todo: StuckRow[] = []
   for (const row of listed.rows) {
     const decision = decideRetry(row, options.nowMs)
-    if (decision === 'wait') summary.waiting += 1
-    else if (decision === 'exhausted') summary.exhausted.push(row.id.slice(0, 8))
-    else if (decision === 'retry' && todo.length < limit) todo.push(row)
+    if (decision === 'wait') {
+      summary.waiting += 1
+    } else if (decision === 'retry' || decision === 'exhausted') {
+      if (await store.hasOpenUploadCard(row.id)) summary.awaitingCard += 1
+      else if (decision === 'exhausted') summary.exhausted.push(row.id.slice(0, 8))
+      else if (todo.length < limit) todo.push(row)
+    }
   }
   summary.planned = todo.length
   if (options.dryRun) return summary
