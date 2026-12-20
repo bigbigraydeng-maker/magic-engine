@@ -44,6 +44,17 @@ function store(): RetryStore {
       }
       return { ok: true as const, rows }
     },
+    async hasOpenUploadCard(id) {
+      const { data, error } = await supabaseAdmin
+        .from('flywheel_actions')
+        .select('id')
+        .eq('action_type', 'ads.video_upload_hold')
+        .eq('payload->>workOrderId', id)
+        .in('payload->>status', ['holding', 'writing'])
+        .limit(1)
+      if (error) return true
+      return (data ?? []).length > 0
+    },
     async bump(id, count, at) {
       const current = await supabaseAdmin
         .from('content_work_orders')

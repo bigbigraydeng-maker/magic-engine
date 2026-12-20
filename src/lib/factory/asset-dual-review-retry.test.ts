@@ -76,7 +76,7 @@ describe('decideRetry', () => {
   })
 })
 
-function harness(rows: StuckRow[], opts: { pass: boolean }) {
+function harness(rows: StuckRow[], opts: { pass: boolean }, openCards: Set<string> = new Set()) {
   const bumps: Array<{ id: string; count: number }> = []
   const writes: Array<{ id: string; patch: Record<string, unknown> }> = []
   const pools: CreativePoolEntry[][] = []
@@ -86,6 +86,7 @@ function harness(rows: StuckRow[], opts: { pass: boolean }) {
   const version: ConfigVersion = { exists: true, updatedAt: '2026-12-17T00:00:00.000Z' }
   const store: RetryStore = {
     list: async () => ({ ok: true, rows }),
+    hasOpenUploadCard: async (id) => openCards.has(id),
     bump: async (id, count) => {
       bumps.push({ id, count })
       return 'ok'
@@ -151,6 +152,14 @@ describe('runAssetDualReviewRetry', () => {
     const summary = await runAssetDualReviewRetry(h.store, h.io, { dryRun: false, nowMs: NOW, maxPerRun: 2 })
     expect(summary.retried).toBe(2)
     expect(summary.exhausted).toEqual(['dead0000'])
+  })
+
+  it('skips an order that already has an open upload card, so no second card is issued', async () => {
+    const rows = [row('a', failed()), row('b', failed()), row('dead0000-x', failed(RETRY_LIMIT))]
+    const h = harness(rows, { pass: true }, new Set(['a', 'dead0000-x']))
+    const summary = await runAssetDualReviewRetry(h.store, h.io, { dryRun: false, nowMs: NOW })
+    expect(h.bumps.map((b) => b.id)).toEqual(['b'])
+    expect(summary).toMatchObject({ retried: 1, awaitingCard: 2, exhausted: [] })
   })
 
   it('reports an unreadable list as not ok', async () => {
