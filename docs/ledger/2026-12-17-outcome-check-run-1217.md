@@ -4,7 +4,7 @@ title: 效果核对（12-17 周四）：核 11 张效果卡，3 张成、1 张�
 status: done
 owner: agent
 decided_on: 2026-12-17
-source: scheduled:outcome-check-weekly
+source: session:b4b4b894
 done_on: 2026-12-17
 done_ref: pr:4322
 verify_by: 2026-12-19
