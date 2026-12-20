@@ -58,7 +58,7 @@ type CallResult =
   | { ok: false; kind: StoreErrorKind; code: string }
 
 /** Runs an rpc call, mapping thrown errors and res.error to typed failures. */
-async function callRpc(db: SupabaseClient, fn: string, args: RpcArgs): Promise<CallResult> {
+export async function callRpc(db: SupabaseClient, fn: string, args: RpcArgs): Promise<CallResult> {
   try {
     const res = await db.rpc(fn, args)
     if (res.error) {

@@ -21,6 +21,7 @@ import { PaymentsErrorBoundary } from './_components/PaymentsErrorBoundary'
 import { EmptyState } from './_components/EmptyState'
 import { OrdersFilters } from './_components/OrdersFilters'
 import { OrdersTable } from './_components/OrdersTable'
+import { GuestListHeader } from './_components/GuestListHeader'
 import { usePaymentsOverview } from './_components/usePaymentsOverview'
 import { PAGE_HEADING, groupTitle } from './_components/payments-format'
 import {
@@ -232,9 +233,15 @@ interface OrdersSectionProps {
 
 function OrdersSection(props: OrdersSectionProps): JSX.Element {
   const { clientId, query, data, refreshing, navigate, onOpenRow } = props
+  // 客人名单有增删改后，重新统计上方那一行。
+  const [guestVersion, setGuestVersion] = useState(0)
+  const departureId = query.departureId !== null && query.departureId !== 'none' ? query.departureId : null
   return (
     <section className="space-y-3">
       <h2 className="text-lg font-black text-me-charcoal">全部订单</h2>
+      {departureId !== null && (
+        <GuestListHeader clientId={clientId} departureId={departureId} version={guestVersion} />
+      )}
       <OrdersFilters
         tours={tourOptionsOf(data, query)}
         tourId={query.tourId}
@@ -255,6 +262,7 @@ function OrdersSection(props: OrdersSectionProps): JSX.Element {
         refreshing={refreshing}
         onPage={(p) => navigate({ page: p })}
         onOpenRow={onOpenRow}
+        onTravellersChanged={() => setGuestVersion((v) => v + 1)}
       />
     </section>
   )

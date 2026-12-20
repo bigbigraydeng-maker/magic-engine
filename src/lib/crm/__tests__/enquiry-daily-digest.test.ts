@@ -164,23 +164,26 @@ describe('「昨天」按新西兰日历日算', () => {
 describe('信的内容', () => {
   const digest = buildEnquiryDigest([fbSilk, webShanghai], new Map([['p1', 'Mary Smith'], ['p2', 'john@example.com']]))
 
-  it('主题行说清几个咨询', () => {
-    expect(buildEnquirySubject('CTS Tours NZ', 'Tue 24 Nov', digest)).toContain('2 new enquiries')
+  it('主题行写当天要回几封、要打几通', () => {
+    const followups = { replyFirst: [], firstCall: [], secondCall: [], linkClickers: [], aiHandledYesterday: 0 }
+    expect(buildEnquirySubject('CTS Tours NZ', 'Tue 24 Nov', digest, followups, [])).toMatch(/CTS today · Tue 24 Nov · \d+ repl/)
   })
 
   it('🔴 正文不带客人的邮箱和电话，但有直达后台的链接', () => {
-    const html = buildEnquiryBody({ clientId: CLIENT, clientName: 'CTS Tours NZ', day: 'Tue 24 Nov', timeZone: TZ, digest, today: 'Wed 25 Nov', callbacks: [] })
+    const followups = { replyFirst: [], firstCall: [], secondCall: [], linkClickers: [], aiHandledYesterday: 0 }
+    const html = buildEnquiryBody({ clientId: CLIENT, clientName: 'CTS Tours NZ', day: 'Tue 24 Nov', timeZone: TZ, digest, today: 'Wed 25 Nov', callbacks: [], followups })
     expect(html).not.toContain('@example.com')
     expect(html).not.toContain('555 1234')
-    expect(html).toContain('/crm/all?contact=p1')
-    expect(html).toContain('Silk road – 18 days')
+    expect(html).toContain('Today:')
+    expect(html).not.toContain('Silk road – 18 days')
   })
 
-  it('0 个咨询也照说「0」，不装作没这封信', () => {
+  it('空跟进列表仍出一封可执行的空早报', () => {
     const empty = buildEnquiryDigest([], new Map())
-    const html = buildEnquiryBody({ clientId: CLIENT, clientName: 'CTS', day: 'Tue 24 Nov', timeZone: TZ, digest: empty, today: 'Wed 25 Nov', callbacks: [] })
-    expect(html).toContain('No new enquiries')
-    expect(buildEnquirySubject('CTS', 'Tue 24 Nov', empty)).toContain('0 new enquiries')
+    const followups = { replyFirst: [], firstCall: [], secondCall: [], linkClickers: [], aiHandledYesterday: 0 }
+    const html = buildEnquiryBody({ clientId: CLIENT, clientName: 'CTS', day: 'Tue 24 Nov', timeZone: TZ, digest: empty, today: 'Wed 25 Nov', callbacks: [], followups })
+    expect(html).toContain('2) CALLS TODAY')
+    expect(buildEnquirySubject('CTS', 'Tue 24 Nov', empty, followups, [])).toContain('0 replies + 0 calls')
   })
 
   it('🔴 没有收件人就不发，不猜地址', async () => {

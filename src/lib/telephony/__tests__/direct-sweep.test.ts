@@ -5,7 +5,11 @@ import { directFallbackEnabled, runDirectTelephonySweep } from '../direct-sweep'
 import type { SweepCandidate, SweepDeps } from '@/lib/inngest/functions/telephony-analysis'
 
 const LATER = new Date('2026-10-12T03:00:00.000Z')
-const noAnalysis: SweepDeps = { listEnabledConnections: async () => [], listCalls: async () => [] }
+const noAnalysis: SweepDeps = {
+  listEnabledConnections: async () => [],
+  listCalls: async () => [],
+  listCallsPendingRecording: async () => [],
+}
 
 describe('电话进 CRM：Inngest 停了，直接补处理', () => {
   it('webhook 存了原始事件但没人处理 → 补处理一轮后写进 CRM，只写一条', async () => {
@@ -71,8 +75,9 @@ describe('电话进 CRM：Inngest 停了，直接补处理', () => {
       store: h.mem.store,
       processRaw: async () => undefined,
       analysisDeps: {
-        listEnabledConnections: async () => [{ id: 'conn', analysis_enabled_at: '2026-10-01T00:00:00Z' }],
+        listEnabledConnections: async () => [{ id: 'conn', analysis_enabled: true, analysis_enabled_at: '2026-10-01T00:00:00Z' }],
         listCalls: async () => cands,
+        listCallsPendingRecording: async () => [],
       },
       analyse: async (c) => {
         seen.push(c.provider_call_id)
@@ -92,7 +97,14 @@ describe('电话进 CRM：Inngest 停了，直接补处理', () => {
     const first = runDirectTelephonySweep({
       store: h.mem.store,
       processRaw: async () => undefined,
-      analysisDeps: { listEnabledConnections: async () => { await gate; return [] }, listCalls: async () => [] },
+      analysisDeps: {
+        listEnabledConnections: async () => {
+          await gate
+          return []
+        },
+        listCalls: async () => [],
+        listCallsPendingRecording: async () => [],
+      },
       analyse: async () => ({ status: 'done' }),
       now: LATER,
     })
