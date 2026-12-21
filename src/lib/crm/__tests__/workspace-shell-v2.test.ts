@@ -51,7 +51,7 @@ describe('buildCrmV2NavItems', () => {
 
 describe('buildCrmSectionTabs', () => {
   it.each([
-    ['letters', ['发目录', '第 7 天跟进', '聊过没下文', '自动发的信', '电话后要发的信'], ['crm/ai-pickup', 'crm/day7-followup', 'crm/followup-letters', 'crm/auto-letters', 'crm/post-call-letters']],
+    ['letters', ['发目录', '第 7 天跟进', '聊过没下文', '自动发的信', '电话后要发的信', '固定文案'], ['crm/ai-pickup', 'crm/day7-followup', 'crm/followup-letters', 'crm/auto-letters', 'crm/post-call-letters', 'crm/fixed-copy']],
     ['orders', ['付款要催 / 按团看', '到期日历'], ['crm/payments', 'crm/calendar']],
     ['stats', ['跟进进度', '销售进度', '发信效果'], ['crm/followup-progress', 'sales-progress', 'crm/send-stats']],
     ['messages', ['客户消息'], ['messenger']],
@@ -73,6 +73,7 @@ describe('activeCrmV2NavKey', () => {
     [`${BASE}/crm/followup-letters`, '', 'letters'],
     [`${BASE}/crm/auto-letters`, '', 'letters'],
     [`${BASE}/crm/post-call-letters`, '', 'letters'],
+    [`${BASE}/crm/fixed-copy`, '', 'letters'],
     [`${BASE}/crm/payments`, '', 'orders'],
     [`${BASE}/crm/calendar`, '', 'orders'],
     [`${BASE}/crm/followup-progress`, 'group=x', 'stats'],
@@ -110,6 +111,7 @@ describe('buildCrmManageCards', () => {
     const cards = buildCrmManageCards(CLIENT)
     expect(cards.map((c) => [c.title, c.href])).toEqual([
       ['邮件模板', `${BASE}/crm/templates`],
+      ['固定文案批量放行', `${BASE}/crm/fixed-copy`],
       ['欢迎信自动发送', `${BASE}/crm/welcome-letter`],
       ['员工交接', `${BASE}/crm/handover`],
       ['认领 Facebook 消息', `${BASE}/crm/unclaimed`],
