@@ -2,7 +2,7 @@
 id: 2026-12-09-tailor-made-cover-picker-filter
 title: 换封面面板加地区筛选和搜索，确认单也改成缩略图点选
 status: decided
-owner: claude-code
+owner: agent
 decided_on: 2026-12-09
 source: PM 12-09「图越来越多了…要让用户在用的时候便于他们筛选」
 verify_by: 2026-12-16
