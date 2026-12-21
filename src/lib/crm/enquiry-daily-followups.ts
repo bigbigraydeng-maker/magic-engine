@@ -155,7 +155,8 @@ export function followupsToday(
     const own = byContact.get(c.id) ?? []
     const model = buildContactModel(c, own, stageMeta)
     const clickAt = lastClicks.get(c.id)
-    if (clickAt !== undefined) model.siteReading = { lastClickAt: clickAt }
+    // Same shape attachLastClicks gives: no tours / brochure visits, just the click. A bare { lastClickAt } crashed isReadingSite.
+    if (clickAt !== undefined) model.siteReading = { tours: [], brochureVisits: 0, lastAt: clickAt, lastClickAt: clickAt }
     const seg = segmentContact(model, now)
     const formMs = lastMs(own, (t) => t.channel === AD_FORM_CHANNEL && t.direction === 'inbound')
     const untouched = seg.followUp === undefined && (seg.segment === 'new_untouched' || (seg.segment === 'replied' && Boolean(seg.returning)))
