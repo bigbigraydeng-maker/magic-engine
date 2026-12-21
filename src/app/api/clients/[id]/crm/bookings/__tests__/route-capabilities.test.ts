@@ -22,6 +22,11 @@ const EXPECTED: Record<string, BookingCapability> = {
   '[bookingId]/milestones/[kind]/unpaid/route.ts POST': 'edit',
   '[bookingId]/milestones/[kind]/override-due/route.ts POST': 'edit',
   '[bookingId]/milestones/[kind]/nudge/route.ts POST': 'edit',
+  '[bookingId]/passengers/route.ts GET': 'view',
+  '[bookingId]/passengers/route.ts POST': 'edit',
+  '[bookingId]/passengers/[passengerId]/route.ts PATCH': 'edit',
+  '[bookingId]/passengers/[passengerId]/route.ts DELETE': 'edit',
+  'guest-list/route.ts GET': 'view',
   'nudge-list/route.ts GET': 'view',
   'options/route.ts GET': 'view',
   'overview/route.ts GET': 'view',
@@ -144,6 +149,7 @@ describe('crm booking routes declare their capability', () => {
   it('every store write call passes access.actor', () => {
     const writes = [
       'setPaid(', 'unsetPaid(', 'overrideDue(', 'nudgeMilestone(', 'confirmDeparture(', 'cancelBooking(', 'updateBooking(', 'createBooking(',
+      'createPassenger(', 'updatePassenger(', 'deletePassenger(',
     ]
     const offenders: string[] = []
     for (const full of listRouteFiles(ROUTES_DIR)) {

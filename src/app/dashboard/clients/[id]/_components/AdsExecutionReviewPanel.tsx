@@ -87,7 +87,33 @@ function ReviewRow({ item }: { item: ExecutionReviewItem }) {
   )
 }
 
-export function AdsExecutionReviewPanel({ clientId }: { clientId: string }) {
+const COPY = {
+  default: {
+    heading: '改完后的成绩',
+    blurb: '调过日预算或暂停过的组，观察几天后会写清有用、没用还是看不出。只读，不会再去改广告。',
+    loading: '正在读取改完后的成绩…',
+    forbidden: '改完后的成绩只有有权限的人才能看。',
+    error: '改完后的成绩读取失败，请刷新；还不行就找开发。',
+    empty: '还没有已执行的调预算或暂停记录（点了确认并真的改完 Meta 之后才会出现在这里）。',
+  },
+  today: {
+    heading: '改后结论',
+    blurb: '调预算或暂停真正改完之后，看同一广告组在观察期里是变好、变差，还是判不了。只读，不会动广告。',
+    loading: '正在读取改后结论…',
+    forbidden: '改后结论只有有权限的人才能看。',
+    error: '改后结论读取失败，请刷新；还不行就找开发。',
+    empty: '还没有已执行完的预算卡或暂停卡，执行过后这里会出现结论文案。',
+  },
+} as const
+
+export function AdsExecutionReviewPanel({
+  clientId,
+  variant = 'default',
+}: {
+  clientId: string
+  variant?: keyof typeof COPY
+}) {
+  const text = COPY[variant]
   const [load, setLoad] = useState<LoadState>('loading')
   const [panel, setPanel] = useState<AdsExecutionReviewPanelData | null>(null)
 
@@ -117,7 +143,7 @@ export function AdsExecutionReviewPanel({ clientId }: { clientId: string }) {
   if (load === 'loading') {
     return (
       <section className="rounded-2xl border border-black/10 bg-white p-4" aria-busy="true">
-        <p className="text-sm text-me-charcoal/70">正在读取改完后的成绩…</p>
+        <p className="text-sm text-me-charcoal/70">{text.loading}</p>
         <div className="mt-3 h-20 animate-pulse rounded-xl bg-me-stone/70" />
       </section>
     )
@@ -126,7 +152,7 @@ export function AdsExecutionReviewPanel({ clientId }: { clientId: string }) {
   if (load === 'forbidden') {
     return (
       <section className="rounded-2xl border border-black/10 bg-white p-4">
-        <p className={ERROR_TEXT}>改完后的成绩只有有权限的人才能看。</p>
+        <p className={ERROR_TEXT}>{text.forbidden}</p>
       </section>
     )
   }
@@ -134,7 +160,7 @@ export function AdsExecutionReviewPanel({ clientId }: { clientId: string }) {
   if (load === 'error' || !panel) {
     return (
       <section className="rounded-2xl border border-black/10 bg-white p-4">
-        <p className={ERROR_TEXT}>改完后的成绩读取失败，请刷新；还不行就找开发。</p>
+        <p className={ERROR_TEXT}>{text.error}</p>
       </section>
     )
   }
@@ -147,18 +173,16 @@ export function AdsExecutionReviewPanel({ clientId }: { clientId: string }) {
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
           <h2 id="ads-execution-review-heading" className="text-base font-semibold text-me-charcoal">
-            改完后的成绩
+            {text.heading}
           </h2>
-          <p className="mt-1 text-xs text-me-charcoal/65 leading-relaxed">
-            调过日预算或暂停过的组，观察几天后会写清有用、没用还是看不出。只读，不会再去改广告。
-          </p>
+          <p className="mt-1 text-xs text-me-charcoal/65 leading-relaxed">{text.blurb}</p>
         </div>
         <p className="text-[11px] text-me-charcoal/50">最近 {panel.limit} 条 · 新西兰时间</p>
       </div>
 
       {panel.items.length === 0 ? (
         <p className="mt-4 rounded-xl border border-dashed border-black/15 px-3 py-4 text-sm text-me-charcoal/70">
-          还没有已执行的调预算或暂停记录（点了确认并真的改完 Meta 之后才会出现在这里）。
+          {text.empty}
         </p>
       ) : (
         <ul className="mt-4 space-y-3">

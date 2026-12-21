@@ -76,6 +76,9 @@ import { GET as optionsGET } from '../options/route'
 import { GET as overviewGET } from '../overview/route'
 import { GET as accessGET } from '../access/route'
 import { GET as membersGET, POST as membersPOST, DELETE as membersDELETE } from '../members/route'
+import { GET as passengersGET, POST as passengersPOST } from '../[bookingId]/passengers/route'
+import { PATCH as passengerPATCH, DELETE as passengerDELETE } from '../[bookingId]/passengers/[passengerId]/route'
+import { GET as guestListGET } from '../guest-list/route'
 
 type Capability = 'view' | 'edit' | 'manage_members'
 
@@ -92,8 +95,11 @@ interface HandlerCase {
   call: (clientId: string) => Promise<Response>
 }
 
+const PASSENGER_A1 = '50000000-0000-4000-8000-0000000000a1'
+const DEP_A1 = '20000000-0000-4000-8000-0000000000a1'
+
 const p = (clientId: string) => ({
-  params: Promise.resolve({ id: clientId, bookingId: BOOKING_A1, kind: 'balance' }),
+  params: Promise.resolve({ id: clientId, bookingId: BOOKING_A1, kind: 'balance', passengerId: PASSENGER_A1 }),
 })
 
 const HANDLERS: HandlerCase[] = [
@@ -142,6 +148,27 @@ const HANDLERS: HandlerCase[] = [
   { name: 'GET options', capability: 'view', call: (c) => optionsGET(request('GET'), p(c)) },
   { name: 'GET overview', capability: 'view', call: (c) => overviewGET(request('GET'), p(c)) },
   { name: 'GET access', capability: 'view', call: (c) => accessGET(request('GET'), p(c)) },
+  { name: 'GET passengers', capability: 'view', call: (c) => passengersGET(request('GET'), p(c)) },
+  {
+    name: 'POST passengers',
+    capability: 'edit',
+    call: (c) => passengersPOST(request('POST', { passportName: 'Test Traveller' }), p(c)),
+  },
+  {
+    name: 'PATCH passenger',
+    capability: 'edit',
+    call: (c) => passengerPATCH(request('PATCH', { expectedUpdatedAt: UPDATED_AT, patch: { note: 'x' } }), p(c)),
+  },
+  {
+    name: 'DELETE passenger',
+    capability: 'edit',
+    call: (c) => passengerDELETE(request('DELETE', { expectedUpdatedAt: UPDATED_AT }), p(c)),
+  },
+  {
+    name: 'GET guest-list',
+    capability: 'view',
+    call: (c) => guestListGET(request('GET', undefined, `?departureId=${DEP_A1}`), p(c)),
+  },
   { name: 'GET members', capability: 'manage_members', call: (c) => membersGET(request('GET'), p(c)) },
   { name: 'POST members', capability: 'manage_members', call: (c) => membersPOST(request('POST', { email: 'new@a.test' }), p(c)) },
   {
@@ -218,7 +245,7 @@ beforeEach(() => {
 
 describe('the matrix covers every handler', () => {
   it('has one case per registered handler', () => {
-    expect(HANDLERS).toHaveLength(16)
+    expect(HANDLERS).toHaveLength(21)
     expect(VIEW_EDIT.length + MANAGE_MEMBERS.length).toBe(HANDLERS.length)
   })
 })

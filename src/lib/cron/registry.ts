@@ -155,6 +155,7 @@ const CRON_REGISTRY_ENTRIES = [
   { service: 'factory-publish-sweeper', jobName: 'factory-publish-sweeper', schedule: '25 * * * *', logsRuns: true },
   { service: 'factory-publish-worker', jobName: 'factory-publish-worker', schedule: '5 * * * *', logsRuns: true },
   { service: 'factory-dead-letter-rerun', jobName: 'factory-dead-letter-rerun', schedule: '15 * * * *', logsRuns: true, addedAt: '2026-10-27' },
+  { service: 'factory-asset-dual-review-retry', jobName: 'factory-asset-dual-review-retry', schedule: '35 */6 * * *', logsRuns: true, addedAt: '2026-12-17' },
   // 心跳超时收回。2026-10-26 从 GitHub Actions 的 schedule 改挂已有 dispatcher。
   // addedAt 盖住部署后第一次排班前的「从没跑过」。
   { service: 'factory-worker-sweeper', jobName: 'factory-worker-sweeper', schedule: '*/5 * * * *', logsRuns: true, addedAt: '2026-10-26' },
@@ -630,6 +631,10 @@ export const UNSCHEDULED_CRON_ROUTES: Readonly<Record<string, string>> = {
   // 由接线函数在拒绝时写一行，没有排班。放进带 schedule 的登记表会让健康检查
   // 天天报「从没跑过」。对账扫描只认 startCronRunId，所以同文件有一个只给扫描器看的声明。
   'social-readback-outcome': '按需事件触发（读回链拒绝时写一行失败回执），非周期任务，不适用 CRON_REGISTRY 的排班对账',
+
+  // 社媒发布演练回执（src/lib/social/publish-gate/receipt.ts）。
+  // 批准后的发布在客户开关关上时写一行，没有自己的排班。放进带 schedule 的登记表会让健康检查天天报「从没跑过」。
+  'social-publish-dispatch': '按需写入（发布开关关上时的演练回执，或登记失败），非周期任务，不适用 CRON_REGISTRY 的排班对账',
 
   // Render 上这条从 2026-10-24 审计起已是暂停、30 天没有运行。不进 dispatcher。
   // 路由留着给人手补跑。恢复时要重新加登记、加进 DISPATCH_CATALOG，并在 Render 打开它。

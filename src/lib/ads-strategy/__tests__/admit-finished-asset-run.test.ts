@@ -55,7 +55,7 @@ describe('admitAssetBeforeAccept', () => {
     })
     const result = await admitAssetBeforeAccept(client, 'wo-1')
     expect(result.ok).toBe(false)
-    if (!result.ok) expect(result.error).toContain('没有确认卡')
+    if (!result.ok) expect(result.error).toContain('三关过了才会传')
     expect(mocks.upload).not.toHaveBeenCalled()
     expect(updates).toHaveLength(0)
   })

@@ -9,6 +9,8 @@ import { ConfirmationCardError } from './errors'
 import { settleExpired } from './settle'
 import { isExpired, presentCard, readStoredCard, type ConfirmationCardView } from './view'
 import { CONFIRMATION_ACTION_KEY } from '@/lib/kernel/registry-confirmation'
+import { recordAgentShadowComparison } from './agent-shadow/record'
+import type { HumanVerdict } from './agent-shadow/types'
 
 export type CardResolution = 'confirm' | 'decline'
 
@@ -79,6 +81,8 @@ export async function decideConfirmationCard(
     expectedDecisionId: string
     fingerprint: string
     now?: Date
+    /** When the human choice is not a plain confirm/decline (e.g. week card partial reels). */
+    shadowHumanVerdict?: HumanVerdict
   },
 ): Promise<ConfirmationCardView> {
   const now = args.now ?? deps.now()
@@ -106,6 +110,18 @@ export async function decideConfirmationCard(
   } catch (error) {
     if (error instanceof KernelError) throw new ConfirmationCardError('stale', error.humanReason)
     throw error
+  }
+  try {
+    await recordAgentShadowComparison(deps.supabase, {
+      run,
+      stored,
+      grant,
+      resolution: args.resolution,
+      humanVerdictOverride: args.shadowHumanVerdict,
+      decidedAt: now,
+    })
+  } catch (err) {
+    console.warn('[confirmation-card/agent-shadow] record failed', err instanceof Error ? err.message : err)
   }
   return presentSettled(deps, run.id, args.clicker, now)
 }

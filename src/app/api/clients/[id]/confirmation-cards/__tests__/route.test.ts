@@ -22,6 +22,13 @@ vi.mock('@/lib/confirmation-card', async (importOriginal) => {
     listConfirmationCards: mocks.listConfirmationCards,
   }
 })
+vi.mock('@/lib/confirmation-card/agent-shadow/stats', () => ({
+  loadShadowMatchRates: vi.fn(async () => ({
+    ads: { decided: 0, matched: 0, rate: null },
+    social: { decided: 0, matched: 0, rate: null },
+    total: { decided: 0, matched: 0, rate: null },
+  })),
+}))
 
 import { GO_LIVE_GENERIC_REFUSAL } from '@/lib/ads-go-live/generic-block'
 import { GO_LIVE_WHAT, PAUSE_AD_SET_WHAT } from '@/lib/ads-strategy/paused-draft-copy'

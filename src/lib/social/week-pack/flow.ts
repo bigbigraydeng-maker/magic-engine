@@ -9,6 +9,8 @@ import type { CardFacts } from '@/lib/confirmation-card/facts'
 import type { ConfirmationCardView } from '@/lib/confirmation-card/view'
 
 import type { WeeklyPackCadence } from './cadence'
+import { weekPackHumanVerdictOverride } from '@/lib/confirmation-card/agent-shadow/classify'
+import type { HumanVerdict } from '@/lib/confirmation-card/agent-shadow/types'
 import { buildWeekPackFacts, scopeHasDigest, weekPackSubject } from './facts'
 import { postLine, runReelLines, runStoryLine, type ReelPromoteResult, type StoryAuthResult } from './lines'
 import { unpublishedFailures } from './persist-held'
@@ -35,6 +37,7 @@ export interface WeekPackPorts {
     resolution: 'confirm' | 'decline'
     expectedDecisionId: string
     fingerprint: string
+    shadowHumanVerdict?: HumanVerdict
   }): Promise<ConfirmationCardView>
   authorizeStory(packId: string, contentHash: string): Promise<StoryAuthResult>
   revokeStory(packId: string, reason: string): Promise<RevokeStoryResult>
@@ -95,6 +98,12 @@ export async function confirmWeekPack(args: {
       resolution: 'confirm',
       expectedDecisionId: args.expectedDecisionId,
       fingerprint: args.fingerprint,
+      shadowHumanVerdict: weekPackHumanVerdictOverride(
+        manifest,
+        'confirm',
+        args.reelApprovals ?? [],
+        args.ports.reelScheduled === true,
+      ),
     })
   } catch (error) {
     return refused(error)
@@ -120,11 +129,12 @@ export async function declineWeekPack(args: {
   const built = await factsFor(args.clientId, manifest, args.ports)
   if (!sameList(built, args.fingerprint)) return changed(args.clientId, manifest)
   try {
-    const card = await args.ports.decideCard({
+    const     card = await args.ports.decideCard({
       runId: args.runId,
       resolution: 'decline',
       expectedDecisionId: args.expectedDecisionId,
       fingerprint: args.fingerprint,
+      shadowHumanVerdict: 'reject',
     })
     const line: WeekPackLine = {
       kind: 'story', stable_id: null, code: 'declined_no_publish', ok: true,

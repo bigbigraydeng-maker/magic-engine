@@ -3,7 +3,8 @@
  *
  * 每一步有自己的状态和重试次数；失败状态可见（recording_status / transcript_status / summary_status = failed），
  * 绝不降级成假摘要。分析结果只写「待复核」，不改联系人、不进学习样本（learning_eligible 永远 false）。
- * 整条流水线受连接上的 analysis_enabled 开关控制，默认关（客人对话要 CTS 书面同意后才开）。
+ * 录音下载：只要连接仍启用、录音状态为 pending_download，就会尝试（进私有桶，供 CRM 回放）。
+ * 转写与分析仍受 analysis_enabled 开关控制，默认关（客人对话要 CTS 书面同意后才开）。
  */
 
 import { downloadTwilioRecording, recordingSidFromUrl, RecordingFetchError } from './recording'
@@ -94,7 +95,9 @@ export interface PipelineDeps {
 }
 
 export interface PipelineResult {
-  status: 'skipped' | 'done' | 'recording_failed' | 'transcript_failed' | 'analysis_failed' | 'waiting'
+  /** recording_saved = analysis is off: the recording is in our bucket and nothing more happens. Never 'done', so the
+   *  post-call draft (which listens for 'done') is not triggered without the guest-consent switch. */
+  status: 'skipped' | 'done' | 'recording_saved' | 'recording_failed' | 'transcript_failed' | 'analysis_failed' | 'waiting'
   detail?: string
 }
 
@@ -115,13 +118,16 @@ export async function runCallAnalysis(
   if (!(SUPPORTED_PROVIDERS as readonly string[]).includes(call.provider)) return { status: 'skipped', detail: 'unsupported_provider' }
   const conn = await store.getConnection(call.connectionId)
   if (!conn || conn.clientId !== call.clientId) return { status: 'skipped', detail: 'connection_mismatch' }
-  // 隐私闸：默认关；停用的连接不处理；开关打开之前开始的通话永远不处理（不回捞历史录音）。
-  if (!conn.active || !conn.analysisEnabled || !conn.analysisEnabledAt) return { status: 'skipped', detail: 'analysis_not_enabled' }
-  if (Date.parse(call.startedAt) < Date.parse(conn.analysisEnabledAt)) return { status: 'skipped', detail: 'before_enabled_at' }
+  if (!conn.active) return { status: 'skipped', detail: 'connection_inactive' }
+  const analysisEnabled =
+    conn.analysisEnabled === true && conn.analysisEnabledAt !== null && conn.analysisEnabledAt.length > 0
+  if (analysisEnabled && Date.parse(call.startedAt) < Date.parse(conn.analysisEnabledAt!)) {
+    return { status: 'skipped', detail: 'before_enabled_at' }
+  }
   if (call.summaryStatus === 'done') return { status: 'done' }
   if (call.recordingStatus === 'none') return { status: 'waiting', detail: 'no_recording_yet' }
 
-  // ① 录音下载
+  // ① 录音下载（不绑 analysis 开关 —— 否则 pending_download 永远 0 次尝试）
   if (call.recordingStatus !== 'downloaded') {
     if (call.recordingAttempts >= MAX_STEP_ATTEMPTS) return { status: 'recording_failed', detail: 'attempts_exhausted' }
     try {
@@ -142,6 +148,8 @@ export async function runCallAnalysis(
       return { status: 'recording_failed', detail: c }
     }
   }
+
+  if (!analysisEnabled) return { status: 'recording_saved', detail: 'recording_only' }
 
   // 服务商密钥没配：直接等待，不耗次数、不记失败（补上密钥后下一轮自动继续）。
   const serviceSid = deps.env('TWILIO_INTELLIGENCE_SERVICE_SID')

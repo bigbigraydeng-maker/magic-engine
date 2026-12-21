@@ -13,14 +13,14 @@ import { parseIssueBody, publicError } from '@/lib/confirmation-card/http'
 import { addCreativeListExtrasByRunId } from '@/lib/ads-creative-card/hold-display'
 import { pausedDraftResultLines } from '@/lib/ads-strategy/paused-draft-submit'
 import { budgetOutcomes, type BudgetCardOutcome } from '@/lib/ads-budget-card/outcome'
-import { videoUploadDetailsByRunId, type VideoUploadCardDetail } from '@/lib/ads-strategy/video-upload-card'
+import { VIDEO_UPLOAD_WHAT } from '@/lib/ads-strategy/paused-draft-copy'
 import type { AddCreativeCardDetail } from '@/lib/ads-creative-card/display'
 import type { ConfirmationCardView } from '@/lib/confirmation-card'
+import { loadShadowMatchRates } from '@/lib/confirmation-card/agent-shadow/stats'
 
 type ShownCard = ConfirmationCardView & {
   addCreativeDetail?: AddCreativeCardDetail
   addCreativeStatusChip?: string
-  videoUploadDetail?: VideoUploadCardDetail
   budgetOutcome?: BudgetCardOutcome
 }
 
@@ -47,19 +47,17 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   const clicker = clickerOf(req, access.user.email ?? '', access.role, access.allowedClientId, params.id)
   try {
     const kernel = createKernel(supabaseAdmin)
-    const cards = await listConfirmationCards(kernel, params.id, clicker)
-    const [draftLines, creativeExtras, videoDetails, outcomes] = await Promise.all([
+    // Upload cards were retired on 2026-12-21; the old ones can no longer be confirmed.
+    const cards = (await listConfirmationCards(kernel, params.id, clicker)).filter((card) => card.what !== VIDEO_UPLOAD_WHAT)
+    const [draftLines, creativeExtras, outcomes] = await Promise.all([
       pausedDraftResultLines(kernel.supabase, params.id),
       addCreativeListExtrasByRunId(kernel.supabase, params.id),
-      videoUploadDetailsByRunId(kernel.supabase, params.id),
       budgetOutcomes(kernel.supabase, params.id, cards),
     ])
     const shown = cards.map((card) => {
       const extra = creativeExtras.get(card.runId)
       const draftLine = draftLines.get(card.runId)
       let merged: ShownCard = draftLine ? { ...card, statusLine: draftLine } : card
-      const video = videoDetails.get(card.runId)
-      if (video) merged = { ...merged, videoUploadDetail: video }
       if (extra) {
         merged = { ...merged, addCreativeDetail: extra.detail }
         if (extra.statusChip) {
@@ -74,7 +72,8 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
       if (outcome) merged = { ...merged, budgetOutcome: outcome, statusLine: outcome.line }
       return merged
     })
-    return NextResponse.json({ cards: shown })
+    const agentShadowStats = await loadShadowMatchRates(kernel.supabase, params.id)
+    return NextResponse.json({ cards: shown, agentShadowStats })
   } catch (error) {
     const mapped = publicError(error)
     if (mapped.status === 500) console.error('[confirmation-card] list failed')

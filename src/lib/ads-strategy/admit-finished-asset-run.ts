@@ -1,5 +1,5 @@
 /**
- * 三关通过后的接线：读工单。验收规则拒绝新上传，所以这里不会把成片传到广告账户。
+ * 三关通过后的接线：读工单。验收规则本身不传文件；三关通过后由 uploadPassedVideo 传。
  * 纯规则在 admit-finished-asset.ts。不写素材池；入池由三关验收同一条流程完成。
  */
 
@@ -7,12 +7,11 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { isAssetOnly } from '@/lib/factory/deliverable'
 import { validateRenderPath } from '@/lib/factory/worker-guard'
 import { isExternalUpload } from '@/lib/factory/talent-consent'
-import { createKernel } from '@/lib/kernel'
 import { getRegisteredAccountIds } from '@/lib/meta/campaign-ownership'
-import { canonicalAccountDigits } from '@/lib/meta/ad-account-binding'
 import { getClientAdAccounts } from '@/lib/meta/client-ad-accounts'
 import { getMetaTokenForClient } from '@/lib/meta/token-manager'
-import { requestVideoUploadCard } from './video-upload-card'
+import { uploadFinishedVideo, type UploadOutcome } from './video-upload'
+import { makeVideoUploadExec } from './video-upload-exec'
 import {
   ACCOUNT_UPLOAD_SOURCE,
   ASSET_UPLOAD_REFUSED,
@@ -123,38 +122,17 @@ export async function admitAssetBeforeAccept(
   return admitFinishedAsset(loaded.order, depsFor(supabase, loaded.order))
 }
 
-/** Issue the upload card. Does not copy the file. */
-export async function requestFinishedVideoUpload(
-  supabase: SupabaseClient,
-  workOrderId: string,
-): Promise<{ ok: true; runId: string } | { ok: false; status: number; error: string }> {
+/** Upload a film that passed the three checks. No ad, no budget, no confirmation. */
+export async function uploadPassedVideo(supabase: SupabaseClient, workOrderId: string): Promise<UploadOutcome> {
   const loaded = await loadOrder(supabase, workOrderId)
-  if (!loaded.ok) return loaded
-  const plan = await readyToUpload(loaded.order, depsFor(supabase, loaded.order))
-  if (!plan.ok) return plan
-  if (plan.kind !== 'needs_card') return { ok: false, status: 409, error: '这条成片不用再出上传确认卡。' }
-  const card = await requestVideoUploadCard({
-    kernel: createKernel(supabase),
-    clientId: loaded.order.clientId,
-    clicker: { kind: 'agent', email: null },
-    workOrderId: loaded.order.id,
-    accountId: plan.accountId,
-    fileUrl: plan.fileUrl,
-    title: await orderAngle(supabase, loaded.order.id),
-    accountLabel: await accountLabelFor(loaded.order.clientId, plan.accountId),
-  })
-  return { ok: true, runId: card.runId }
-}
-
-/** Card wording only; a read failure leaves the card without a title rather than blocking it. */
-async function orderAngle(supabase: SupabaseClient, workOrderId: string): Promise<string | undefined> {
-  const { data } = await supabase.from('content_work_orders').select('angle').eq('id', workOrderId).maybeSingle()
-  const angle = (data as { angle?: unknown } | null)?.angle
-  return typeof angle === 'string' && angle.trim() ? angle.trim() : undefined
-}
-
-async function accountLabelFor(clientId: string, accountId: string): Promise<string | undefined> {
-  const accounts = await getClientAdAccounts(clientId)
-  const match = accounts.find((account) => canonicalAccountDigits(account.adAccountId) === canonicalAccountDigits(accountId))
-  return match?.label?.trim() || undefined
+  if (!loaded.ok) return { ok: false, error: loaded.error }
+  const { order } = loaded
+  const plan = await readyToUpload(order, depsFor(supabase, order))
+  if (!plan.ok) return { ok: false, error: plan.error }
+  if (plan.kind !== 'needs_upload') return { ok: false, error: '这条成片不需要上传。' }
+  return uploadFinishedVideo(
+    supabase,
+    { clientId: order.clientId, workOrderId: order.id, accountId: plan.accountId, fileUrl: plan.fileUrl },
+    makeVideoUploadExec(supabase, order.clientId),
+  )
 }

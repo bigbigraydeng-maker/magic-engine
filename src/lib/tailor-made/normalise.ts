@@ -39,16 +39,38 @@ function travellersLabel(raw: string): string {
   return /^\d+$/.test(value) ? `${value} passenger${value === '1' ? '' : 's'}` : value;
 }
 
+/**
+ * 可选费用统一成 { label, value }。
+ *
+ * 抽取端有时返回整句字符串（"Tips: NZD 15 per person"）。编辑器往字符串上写
+ * `.label` 会直接抛错、整页白屏，打印出来则是空行。按「冒号 + 空格」拆开；
+ * 拆不开就整句当名目，金额留空给 audit 报。
+ */
+export function normaliseFeeLines(lines: unknown[]): TailorMadeItinerary['pricing']['optional'] {
+  return lines.map((line) => {
+    if (typeof line === 'string') {
+      const split = line.trim().match(/^(.*?)(?::\s+|：\s*)(.+)$/);
+      return split ? { label: split[1], value: split[2] } : { label: line.trim(), value: '' };
+    }
+    const entry = (line ?? {}) as Record<string, unknown>;
+    const existing = typeof entry.value === 'string' ? entry.value.trim() : '';
+    return { label: String(entry.label ?? ''), value: existing || moneyLine(entry) };
+  });
+}
+
+/** 读出和 AI 回写时用：只修可选费用的形状，别的字段原样不动 */
+export function withCleanFeeLines(it: TailorMadeItinerary): TailorMadeItinerary {
+  const optional = it?.pricing?.optional;
+  if (!Array.isArray(optional)) return it;
+  return { ...it, pricing: { ...it.pricing, optional: normaliseFeeLines(optional) } };
+}
+
 export function normaliseItinerary(input: TailorMadeItinerary): TailorMadeItinerary {
   const it = structuredClone(input);
 
-  // 1) 可选费用：两种字段形状都认
+  // 1) 可选费用：字符串、旧对象、新对象三种形状都认
   if (Array.isArray(it.pricing?.optional)) {
-    it.pricing.optional = it.pricing.optional.map((line) => {
-      const entry = line as unknown as Record<string, unknown>;
-      const existing = typeof entry.value === 'string' ? entry.value.trim() : '';
-      return { label: String(entry.label ?? ''), value: existing || moneyLine(entry) };
-    });
+    it.pricing.optional = normaliseFeeLines(it.pricing.optional);
   }
 
   // 2) Travelling 那一格：facts 里没填就用 client.travellers 补

@@ -123,7 +123,7 @@ describe('admitFinishedAsset', () => {
     expect(result).toEqual({
       ok: false,
       status: 409,
-      error: '成片验收不能直接传到广告账户。这里没有确认卡，没有上传。',
+      error: '验收这一步不传文件。三关过了才会传。',
     })
     expect(upload).not.toHaveBeenCalled()
     expect(remember).not.toHaveBeenCalled()

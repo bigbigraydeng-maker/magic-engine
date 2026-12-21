@@ -1,8 +1,8 @@
 // Supabase adapter for the material dual review. Pool writes go through the existing config lock.
 
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { admitAssetBeforeAccept, requestFinishedVideoUpload } from '@/lib/ads-strategy/admit-finished-asset-run'
-import { uploadOrAsk } from '@/lib/ads-strategy/video-upload-card'
+import { admitAssetBeforeAccept, uploadPassedVideo } from '@/lib/ads-strategy/admit-finished-asset-run'
+import { admitThenUpload } from '@/lib/ads-strategy/video-upload'
 import { loadAdStrategyConfigWithSource, loadConfigVersion, writeConfigCas } from '@/lib/ads-strategy/config'
 import type { AssetOrder, DualReviewIo } from './asset-dual-review-run'
 import { readOfficialPage } from './asset-dual-review-page'
@@ -88,9 +88,9 @@ export function supabaseDualReviewIo(supabase: SupabaseClient): DualReviewIo {
     },
     writeOrder: (id, patch, expectStatus) => writeOrder(supabase, id, patch, expectStatus),
     now: () => new Date().toISOString(),
-    attachVideo: (order) => uploadOrAsk({
+    attachVideo: (order) => admitThenUpload({
       admit: () => admitAssetBeforeAccept(supabase, order.id),
-      ask: () => requestFinishedVideoUpload(supabase, order.id),
+      upload: () => uploadPassedVideo(supabase, order.id),
     }),
   }
 }
