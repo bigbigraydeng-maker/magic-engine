@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { ACCOUNT_UPLOAD_SOURCE, accountIsRegistered, externalUploadPath, factoryPublicVideoUrl } from '@/lib/ads-strategy/admit-finished-asset'
 import { isExternalUpload } from '@/lib/factory/talent-consent'
-import type { VideoUploadExec } from '@/lib/ads-strategy/video-upload-card'
+import type { VideoUploadExec } from '@/lib/ads-strategy/video-upload'
 import { validateRenderPath } from '@/lib/factory/worker-guard'
 import { readVideoInAdAccount, uploadVideoToMeta } from '@/lib/meta/asset-upload'
 import { getRegisteredAccountIds } from '@/lib/meta/campaign-ownership'
@@ -38,7 +38,7 @@ async function accountRegistered(clientId: string, accountId: string): Promise<b
 
 async function sendVideo(accountId: string, fileUrl: string, token: string) {
   const uploaded = await uploadVideoToMeta(accountId, fileUrl, token, '成片')
-  if (!uploaded.ok) return { ok: false as const, error: uploaded.error }
+  if (!uploaded.ok) return { ok: false as const, error: uploaded.error, rejected: uploaded.rejected === true }
   if (uploaded.asset.kind !== 'video') return { ok: false as const, error: '上传回执不是视频。' }
   return { ok: true as const, videoId: uploaded.asset.videoId }
 }

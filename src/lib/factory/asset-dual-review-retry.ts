@@ -4,8 +4,9 @@
 // (for example a music clearance record) left the order stuck until a person clicked.
 // This retries the cheap deterministic part only: the picture verdict (the paid model call)
 // is read from the order, never re-run. It approves nothing itself: a pass goes through the
-// same path as a first-run pass (archive, upload card, pool entry).
+// same path as a first-run pass (archive, upload to the ad account, pool entry).
 
+import type { UploadState } from '@/lib/ads-strategy/video-upload'
 import { isAssetOnly } from './deliverable'
 import { runAssetDualReview, type DualReviewIo, type DualReviewReceipt } from './asset-dual-review-run'
 
@@ -29,10 +30,10 @@ export type RetryDecision = 'retry' | 'wait' | 'exhausted' | 'skip'
 export interface RetryStore {
   list(): Promise<{ ok: true; rows: StuckRow[] } | { ok: false; reason: string }>
   /**
-   * True when the order already passed the checks and an upload-confirmation card is waiting for a person.
-   * Running it again would issue one more card each time, so it is skipped. A read failure counts as waiting.
+   * `waiting` = an upload card from before 2026-12-21 was left open; `busy` = an upload is in progress
+   * or the ledger could not be read.
    */
-  hasOpenUploadCard(id: string): Promise<boolean>
+  uploadState(id: string): Promise<UploadState>
   /** Count the attempt before it runs, so a crash in the run can never loop forever. */
   bump(id: string, count: number, at: string): Promise<'ok' | 'conflict' | 'error'>
 }
@@ -46,7 +47,7 @@ export interface RetrySummary {
   passed: number
   stillFailing: number
   waiting: number
-  awaitingCard: number
+  uploading: number
   exhausted: string[]
   failed: number
   reason?: string
@@ -84,7 +85,7 @@ export function decideRetry(row: StuckRow, nowMs: number): RetryDecision {
 }
 
 function passedReceipt(receipt: DualReviewReceipt): boolean {
-  return receipt.passed && (receipt.status === 'pooled' || receipt.status === 'awaiting_card')
+  return receipt.passed && receipt.status === 'pooled'
 }
 
 export async function runAssetDualReviewRetry(
@@ -95,7 +96,7 @@ export async function runAssetDualReviewRetry(
   const listed = await store.list()
   const summary: RetrySummary = {
     ok: true, dryRun: options.dryRun, scanned: 0, planned: 0, retried: 0, passed: 0,
-    stillFailing: 0, waiting: 0, awaitingCard: 0, exhausted: [], failed: 0,
+    stillFailing: 0, waiting: 0, uploading: 0, exhausted: [], failed: 0,
   }
   if (!listed.ok) return { ...summary, ok: false, reason: listed.reason || UNREADABLE }
   summary.scanned = listed.rows.length
@@ -106,8 +107,11 @@ export async function runAssetDualReviewRetry(
     if (decision === 'wait') {
       summary.waiting += 1
     } else if (decision === 'retry' || decision === 'exhausted') {
-      if (await store.hasOpenUploadCard(row.id)) summary.awaitingCard += 1
-      else if (decision === 'exhausted') summary.exhausted.push(row.id.slice(0, 8))
+      const state = await store.uploadState(row.id)
+      // An order parked behind an old card used its tries while it could not move; it gets one more round.
+      const parked = state === 'waiting' && retryCount(row.review_ref) < RETRY_LIMIT * 2
+      if (state === 'busy') summary.uploading += 1
+      else if (decision === 'exhausted' && !parked) summary.exhausted.push(row.id.slice(0, 8))
       else if (todo.length < limit) todo.push(row)
     }
   }

@@ -1,6 +1,6 @@
 /**
  * 仅素材工单三关通过后的上传口。
- * 没有确认卡时这里不上传。上传只发生在视频上传确认卡点过之后。
+ * 验收这一步本身不上传；上传只在三关全过之后由 video-upload.ts 做。
  * 工单上已经记下的同账户回执可以复用，那一次不再上传。
  * 不写素材池。关掉上传的开关仍然直接跳过。
  */
@@ -8,7 +8,7 @@
 import { canonicalAccountDigits, toActAccountId } from '@/lib/meta/ad-account-binding'
 
 export const ASSET_UPLOAD_REFUSED =
-  '成片验收不能直接传到广告账户。这里没有确认卡，没有上传。'
+  '验收这一步不传文件。三关过了才会传。'
 
 export const CREATIVE_POOL_UPLOAD_ENV = 'ME_CREATIVE_POOL_META_UPLOAD'
 export const ACCOUNT_UPLOAD_SOURCE = 'account_upload'
@@ -54,7 +54,7 @@ export type AdmitOutcome =
 export type UploadPlan =
   | { ok: true; kind: 'skip'; action: 'not_material' | 'upload_disabled' }
   | { ok: true; kind: 'reuse'; videoId: string; accountId: string }
-  | { ok: true; kind: 'needs_card'; accountId: string; fileUrl: string }
+  | { ok: true; kind: 'needs_upload'; accountId: string; fileUrl: string }
   | { ok: false; status: number; error: string }
 
 export function pickPrimaryAdAccount(
@@ -138,7 +138,7 @@ async function resolveTarget(deps: AdmitDeps): Promise<
   return { ok: true, accountId: picked.adAccountId, registeredIds: loaded.registeredIds }
 }
 
-const BAD_FILE = '成片地址不对，没有出上传确认卡，也没有上传。'
+const BAD_FILE = '成片地址不对，没有上传。'
 
 export async function readyToUpload(order: AdmitWorkOrder, deps: AdmitDeps): Promise<UploadPlan> {
   if (!order.assetOnly || order.status !== 'in_review') return { ok: true, kind: 'skip', action: 'not_material' }
@@ -149,7 +149,7 @@ export async function readyToUpload(order: AdmitWorkOrder, deps: AdmitDeps): Pro
   if (reused) return { ok: true, kind: 'reuse', videoId: reused, accountId: target.accountId }
   const fileUrl = factoryPublicVideoUrl(order.videoPath, deps.publicBase)
   if (!fileUrl) return { ok: false, status: 422, error: BAD_FILE }
-  return { ok: true, kind: 'needs_card', accountId: target.accountId, fileUrl }
+  return { ok: true, kind: 'needs_upload', accountId: target.accountId, fileUrl }
 }
 
 export async function admitFinishedAsset(order: AdmitWorkOrder, deps: AdmitDeps): Promise<AdmitOutcome> {

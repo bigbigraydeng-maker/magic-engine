@@ -2,7 +2,6 @@
 
 import type { BudgetCardOutcome } from '@/lib/ads-budget-card/outcome'
 import type { AddCreativeCardDetail } from '@/lib/ads-creative-card/display'
-import type { VideoUploadCardDetail } from '@/lib/ads-strategy/video-upload-card'
 import type { CardStatus } from '@/lib/confirmation-card/view'
 
 export interface CardPayload {
@@ -22,19 +21,11 @@ export interface CardPayload {
   readonly blockedReason: string | null
   readonly addCreativeDetail?: AddCreativeCardDetail | null
   readonly addCreativeStatusChip?: string | null
-  readonly videoUploadDetail?: VideoUploadCardDetail | null
   readonly budgetOutcome?: BudgetCardOutcome | null
 }
 
 function text(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value : null
-}
-
-function readVideoUploadDetail(value: unknown): VideoUploadCardDetail | null {
-  if (!value || typeof value !== 'object') return null
-  const row = value as Record<string, unknown>
-  if (typeof row.videoUrl !== 'string' || !row.videoUrl.startsWith('https://')) return null
-  return { videoUrl: row.videoUrl, title: text(row.title) }
 }
 
 function readAddCreativeDetail(value: unknown): AddCreativeCardDetail | null {
@@ -115,7 +106,6 @@ export function toCardPayload(value: unknown): CardPayload | null {
     blockedReason: row.blockedReason,
     addCreativeDetail: readAddCreativeDetail(row.addCreativeDetail),
     addCreativeStatusChip: text(row.addCreativeStatusChip),
-    videoUploadDetail: readVideoUploadDetail(row.videoUploadDetail),
     budgetOutcome: readBudgetOutcome(row.budgetOutcome),
   }
 }

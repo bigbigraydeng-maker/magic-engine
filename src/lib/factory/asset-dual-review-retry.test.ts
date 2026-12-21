@@ -76,7 +76,7 @@ describe('decideRetry', () => {
   })
 })
 
-function harness(rows: StuckRow[], opts: { pass: boolean }, openCards: Set<string> = new Set()) {
+function harness(rows: StuckRow[], opts: { pass: boolean }, uploads: Record<string, 'waiting' | 'busy'> = {}) {
   const bumps: Array<{ id: string; count: number }> = []
   const writes: Array<{ id: string; patch: Record<string, unknown> }> = []
   const pools: CreativePoolEntry[][] = []
@@ -86,7 +86,7 @@ function harness(rows: StuckRow[], opts: { pass: boolean }, openCards: Set<strin
   const version: ConfigVersion = { exists: true, updatedAt: '2026-12-17T00:00:00.000Z' }
   const store: RetryStore = {
     list: async () => ({ ok: true, rows }),
-    hasOpenUploadCard: async (id) => openCards.has(id),
+    uploadState: async (id) => uploads[id] ?? 'none',
     bump: async (id, count) => {
       bumps.push({ id, count })
       return 'ok'
@@ -154,12 +154,18 @@ describe('runAssetDualReviewRetry', () => {
     expect(summary.exhausted).toEqual(['dead0000'])
   })
 
-  it('skips an order that already has an open upload card, so no second card is issued', async () => {
-    const rows = [row('a', failed()), row('b', failed()), row('dead0000-x', failed(RETRY_LIMIT))]
-    const h = harness(rows, { pass: true }, new Set(['a', 'dead0000-x']))
+  it('leaves an order alone while its upload is in progress', async () => {
+    const h = harness([row('a', failed()), row('b', failed())], { pass: true }, { a: 'busy' })
     const summary = await runAssetDualReviewRetry(h.store, h.io, { dryRun: false, nowMs: NOW })
     expect(h.bumps.map((b) => b.id)).toEqual(['b'])
-    expect(summary).toMatchObject({ retried: 1, awaitingCard: 2, exhausted: [] })
+    expect(summary).toMatchObject({ retried: 1, uploading: 1 })
+  })
+
+  it('gives an order parked behind an old upload card one more round, then stops', async () => {
+    const rows = [row('parked', failed(RETRY_LIMIT)), row('spent', failed(RETRY_LIMIT * 2))]
+    const h = harness(rows, { pass: true }, { parked: 'waiting', spent: 'waiting' })
+    const summary = await runAssetDualReviewRetry(h.store, h.io, { dryRun: true, nowMs: NOW })
+    expect(summary).toMatchObject({ planned: 1, exhausted: ['spent'] })
   })
 
   it('reports an unreadable list as not ok', async () => {

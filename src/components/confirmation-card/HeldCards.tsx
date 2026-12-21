@@ -84,7 +84,6 @@ function CardRow({
         goLiveLabel={goLive ? GO_LIVE_CONFIRM_LABEL : undefined}
         addCreativeDetail={view.addCreativeDetail}
         addCreativeStatusChip={view.addCreativeStatusChip}
-        videoUploadDetail={view.videoUploadDetail}
         onConfirm={() => { if (!goLive) onSend(view, 'confirm') }}
         onDecline={() => { if (!goLive) onSend(view, 'decline') }}
       />

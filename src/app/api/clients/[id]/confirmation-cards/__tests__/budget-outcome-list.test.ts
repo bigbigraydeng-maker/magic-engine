@@ -16,7 +16,6 @@ vi.mock('@/lib/confirmation-card', async (original) => ({
 vi.mock('@/lib/ads-budget-card/outcome', () => ({ budgetOutcomes: mocks.outcomes }))
 vi.mock('@/lib/ads-strategy/paused-draft-submit', () => ({ pausedDraftResultLines: vi.fn(async () => new Map()) }))
 vi.mock('@/lib/ads-creative-card/hold-display', () => ({ addCreativeListExtrasByRunId: vi.fn(async () => new Map()) }))
-vi.mock('@/lib/ads-strategy/video-upload-card', () => ({ videoUploadDetailsByRunId: vi.fn(async () => new Map()) }))
 
 import { GET } from '../route'
 
