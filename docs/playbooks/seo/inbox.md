@@ -188,3 +188,17 @@
 - 证据：`cron_run_logs` `job_name like 'seo-meta-cycle-step%'` 2026-12-07 与 12-14 两轮；`seo_meta_log` 总数 66、最新一行 2026-12-14（2026-12-15 取数）；https://github.com/bigbigraydeng-maker/magic-engine/pull/4128 ；https://github.com/bigbigraydeng-maker/magic-engine/pull/4162
 - 建议的规则或检查：①周回执按「卡在哪一层」分开计数（改不进文件 / 硬规则 / 判官 / 前置闸门），修完一层立刻能看到下一层；②重写时只改被点名的部分，反馈里分开说标题和描述；标题里的限定词（China's、Station 这类）丢了要算丢事实。
 - 与现有手册关系：印证本候选区 11-03 第 2 条、12-01 第 2 条、12-08 第 1、2 条（建议里的前两项已见效）。
+
+## 2026-12-22 · 9 个候选页全部在写新标题之前就失败，一条提案都没有：按「有提案却没上线」做的体检会漏掉这种周
+- 层级：客户·CTS（单客户候选；周循环和回执代码是所有客户共用的）
+- 发生了什么：W52（12-21）步骤回执都是 `completed`，第 3 步 9 个候选过闸 0 个，第 4 步 `proposals=[]`、`applied=[]`。上一轮 W51 刚上线 1 页，这一轮又回到零。9 个失败原因：受保护页 3（`china-visa-guide-for-new-zealanders`、`china-tours-from-new-zealand`、`china-tours`）、数据文件里找不到 2（`visa-requirements`、`xian-city-wall-travel-guide`）、没有关键词数据 2、没有本页专属关键词 2。本候选区 10-29 第 1 条建议的体检条件是 `proposals>0 且 applied=0`，这一周 `proposals=0`，照那个条件不会报。
+- 证据：生产库 `cron_run_logs`，`job_name in ('seo-meta-cycle-step3-prescribed','seo-meta-cycle-step4-applied')`，`started_at` 2026-12-21，`summary.passed` / `failures[]` / `proposals[]`（2026-12-22 取数）。
+- 建议的规则或检查：体检条件改成「有候选且 applied=0」，并把「过闸 0 页」单独标出来、附失败原因分布。受保护页和数据文件里找不到的页（本轮 5/9）在选候选时就排除，名额给别的页。
+- 与现有手册关系：修正本候选区 10-29 第 1 条的检查条件；印证 11-03 第 1 条建议②（新数字：9/9 生成前失败）。
+
+## 2026-12-22 · 故宫页因为选中了 11 次曝光的词「查不到数据」被整页放弃，同页 321 次曝光的词没有被试
+- 层级：客户·CTS（单客户候选；选词和过闸代码是所有客户共用的）
+- 发生了什么：`forbidden-city-travel-guide` 11-22 至 12-19 的谷歌搜索里，`forbidden city` 321 次曝光、平均第 8.1 名，`forbidden city guide` 11 次曝光、第 24.9 名。W52 选中后者，关键词接口查不到搜索量和难度，整页跳过；W49（11-30）同样。W50（12-07）这页选中的是 `forbidden city`（月搜 1900）并过了闸。选词先比「命中几个网址词」再比曝光，所以命中 3 个词的小词排在命中 2 个词的大词前面，选中的词查不到数据也不换下一个。W50 那一轮为什么选到了大词，本次没有查实。
+- 证据：`src/lib/seo-meta/cycle/gate.ts` 的 `deriveTopicMatchedKeyword`（先按命中词数、再按曝光排序，只取第一个）；生产库 `gsc_query_page_daily`，该页、`day` 2026-11-22～12-19 按词汇总；`cron_run_logs` `job_name='seo-meta-cycle-step3-prescribed'` 11-30、12-07、12-21 的 `failures[]` / `passed[].evidence`（2026-12-22 取数）。
+- 建议的规则或检查：选中的词查不到数据时，按顺序试同页下一个主题词（最多 2 到 3 个，控制付费查询次数），或在排序里加曝光下限；回归测试用这组真实数字（321 对 11）。
+- 与现有手册关系：印证本候选区 12-15 第 2 条（长尾词压过大词；新后果：不只是盯错词，而是整页放弃）；补充 playbook-seo-general.md 第九节。
