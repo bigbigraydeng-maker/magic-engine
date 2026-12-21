@@ -51,7 +51,6 @@ function withWriteResult(card: CardPayload, before: CardPayload, body: unknown, 
     ...card,
     addCreativeDetail: card.addCreativeDetail ?? before.addCreativeDetail,
     addCreativeStatusChip: card.addCreativeStatusChip ?? before.addCreativeStatusChip,
-    videoUploadDetail: card.videoUploadDetail ?? before.videoUploadDetail,
   }
   const wrote = (body as { wroteMeta?: unknown } | null)?.wroteMeta
   if (resolution !== 'confirm' || card.status !== 'confirmed' || !card.what.startsWith(BUDGET_CARD_WHAT_PREFIX) || typeof wrote !== 'boolean') return merged

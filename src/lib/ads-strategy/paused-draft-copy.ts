@@ -29,9 +29,6 @@ export function pausedDraftClickUrl(clientId: string, runId: string, what: strin
   if (what === CAMPAIGN_PAUSE_WHAT || what === CAMPAIGN_RESUME_WHAT) {
     return `/api/clients/${client}/meta-ads/campaign-status-card/${run}`
   }
-  if (what === VIDEO_UPLOAD_WHAT) {
-    return `/api/clients/${client}/meta-ads/video-upload-card/${run}`
-  }
   if (what.startsWith(BUDGET_CARD_WHAT_PREFIX)) {
     return `/api/clients/${client}/meta-ads/budget-cards/${run}`
   }

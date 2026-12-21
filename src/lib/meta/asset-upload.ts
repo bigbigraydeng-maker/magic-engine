@@ -28,7 +28,7 @@ export type UploadedAsset =
 
 export type UploadResult =
   | { ok: true; asset: UploadedAsset }
-  | { ok: false; error: string }
+  | { ok: false; error: string; rejected?: boolean }
 
 /**
  * 把一张图传进广告账户，换回 image hash。
@@ -110,7 +110,8 @@ export async function uploadVideoToMeta(
       body: body.toString(),
     })
     const text = await res.text()
-    if (!res.ok) return { ok: false, error: `Meta 拒收视频 HTTP ${res.status}: ${text.slice(0, 300)}` }
+    // Only a 4xx is a definite refusal; a 5xx or a dropped call may still have been accepted.
+    if (!res.ok) return { ok: false, rejected: res.status < 500, error: `Meta 拒收视频 HTTP ${res.status}: ${text.slice(0, 300)}` }
     const id = (JSON.parse(text) as { id?: unknown }).id
     if (typeof id !== 'string' || !id) {
       return { ok: false, error: `Meta 回执里没有 video id：${text.slice(0, 200)}` }
