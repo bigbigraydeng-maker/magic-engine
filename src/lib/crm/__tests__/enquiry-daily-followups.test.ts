@@ -57,6 +57,13 @@ describe('followupsToday', () => {
   })
 })
 
+describe('followupsToday with a tracked-link click', () => {
+  it('does not crash for a guest whose only site reading is a click (this took the morning email list down 12-20)', () => {
+    const r = followupsToday([person('a'), person('b')], [form('a'), missed('a'), form('b', '2026-11-28T02:00:00Z'), spoke('b')], new Map(), new Map([['a', '2026-12-09T20:00:00Z']]), NOW)
+    expect(Array.isArray(r.firstCall)).toBe(true)
+  })
+})
+
 describe('aiHandledGuestCount', () => {
   it('counts distinct guests with a system send or a sent AI letter yesterday', () => {
     const letters = new Set(['req-ai'])
