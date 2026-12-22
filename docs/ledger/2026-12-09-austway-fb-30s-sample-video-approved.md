@@ -2,14 +2,14 @@
 id: 2026-12-09-austway-fb-30s-sample-video-approved
 title: 潜在客户 Austway Express 的 30 秒 FB 样片（动感版 v2）PM 回「可以」，未发布
 status: done
-owner: agent
+owner: pm
 decided_on: 2026-12-09
 source: session:e0839fb7
 verify_how: 样片已交 PM 过目即算成；发布前另需客户确认两句文案并由 PM 授权发到哪个主页，不在本卡核对
 done_on: 2026-12-09
 done_ref: doc:docs/ledger/2026-12-09-austway-fb-30s-sample-video-approved.md
-last_checked: 2026-12-16
-check_note: 只有卡内记录 PM 回「可以」，本晚没有独立证据；发布前文案确认和授权不在本卡
+last_checked: 2026-12-22
+check_note: 12-22：判据是「样片已交 PM 过目」，只有卡内 PM 回「可以」的记录，无独立证据；交 PM 一句话确认可收卡
 ---
 潜在客户 Austway Express（墨尔本物流仓）12-08 通过 Dropbox 上传仓库视频和照片。做了两版 30 秒竖版样片（澳洲市场、英文 Fish Audio 澳洲口音配音），PM 12-09 看过 v2 动感版回「可以」。
 文件：Dropbox「Magic Engine/客户上传素材/成片-Austway-FB30秒/」（成片、分镜自检、配音稿、说明.txt；制作脚本只在本机临时目录，没进仓库）。
