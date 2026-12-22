@@ -2,15 +2,15 @@
 id: 2026-12-08-tailor-made-allow-shared-quote-ref
 title: CTS 行程单允许同一个报价编号用在多张单上（同一位客人的改版单），去掉数据库里的唯一规则
 status: done
-owner: agent
+owner: pm
 decided_on: 2026-12-08
 source: session:ec706eb1
 verify_by: 2026-12-15
 verify_how: Ray 合并并应用后，在 CTS 新建一张单填一个已有编号，自动保存成功、列表里两张单都在；保存成功算成
 done_on: 2026-12-08
 done_ref: pr:4139
-last_checked: 2026-12-15
-check_note: 卡正文已记录 12-08 已应用且 Bigio 新旧单并存；本夜未重新查库，判不了，由下一晚复核
+last_checked: 2026-12-22
+check_note: 12-22：PR 4139 已合并；卡正文记录 12-08 已应用且新旧单并存，夜巡不能查库，判不了；连续判不了，交 PM
 ---
 起因：顾问用自家订单号当报价编号，同一位客人改一版就新开一张单，原规则让第二张永远存不上（12-08 Bigio 实测）。
 PM 回「改」。改了数据库规则，按规矩留给 Ray 亲手合、亲手应用；不改任何已有行。
