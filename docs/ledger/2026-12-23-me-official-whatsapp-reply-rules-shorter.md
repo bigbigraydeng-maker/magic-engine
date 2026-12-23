@@ -1,10 +1,12 @@
 ---
 id: 2026-12-23-me-official-whatsapp-reply-rules-shorter
 title: ME 官方 WhatsApp 的 AI 回复改短、每次只问一件事，新规则已上线
-status: decided
+status: done
 owner: agent
 decided_on: 2026-12-23
 source: session:89d4957e
+done_on: 2026-12-23
+done_ref: pr:4367
 verify_by: 2026-12-30
 verify_how: 只读抽查 2026-12-23 20:30（新西兰时间）之后的 AI 自动回复，满 20 条才判；中文中位数不超过 80 字，且没有同一位客人被索要同样资料 3 次以上算成；不足 20 条写「样本不够」
 ---
