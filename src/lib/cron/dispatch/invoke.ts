@@ -62,6 +62,7 @@ const LOADERS: Record<string, () => Promise<RouteModule>> = {
   'mailchimp-suppression-sync': () => import('@/app/api/cron/mailchimp-suppression-sync/route'),
   'market-intel-daily': () => import('@/app/api/cron/market-intel-daily/route'),
   'cron-run-logs-cleanup': () => import('@/app/api/cron/cron-run-logs-cleanup/route'),
+  'monthly-deck-drafts': () => import('@/app/api/cron/monthly-deck-drafts/route'),
   'baseline-domains-monthly': () => import('@/app/api/cron/baseline-domains-monthly/route'),
   'telephony-direct-sweep': () => import('@/app/api/cron/telephony-direct-sweep/route'),
   'lead-sheet-direct-sync': () => import('@/app/api/cron/lead-sheet-direct-sync/route'),

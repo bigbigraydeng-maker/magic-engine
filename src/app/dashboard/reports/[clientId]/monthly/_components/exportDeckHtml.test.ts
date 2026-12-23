@@ -197,4 +197,20 @@ describe('buildDeckExportHtml', () => {
     expect(html).toContain('only item')
     expect(html).toContain('30′')
   })
+
+  it('treats a blank FDE conclusion as unset and falls back to the default', () => {
+    const html = buildDeckExportHtml(makeReport(), { coreConclusion: '   ' })
+    expect(html).toContain('<p class="prose">AI ')
+    expect(html).not.toContain('<p class="prose"></p>')
+  })
+
+  it('does not double-turn pages on space over a focused button, supports swipe from tap zones, and prints long slides fully', () => {
+    const html = buildDeckExportHtml(makeReport())
+    expect(html).toContain("e.target.tagName==='BUTTON'")
+    expect(html).toContain("document.addEventListener('touchstart'")
+    expect(html).toContain("document.addEventListener('touchend'")
+    expect(html).toContain('.slide-inner{max-height:none!important;overflow:visible!important}')
+    expect(html).toContain('id="btn-pdf"')
+    expect(html).toContain('window.print()')
+  })
 })

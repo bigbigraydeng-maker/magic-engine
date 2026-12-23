@@ -180,7 +180,7 @@ function buildSlideBodies(report: MonthlyReportData, overrides?: DeckExportOverr
     ),
   )
 
-  const conclusion = overrides?.coreConclusion ?? defaultCoreConclusion(report)
+  const conclusion = overrides?.coreConclusion?.trim() || defaultCoreConclusion(report)
   const { overview } = report
   slides.push(
     slideShell(
@@ -420,6 +420,7 @@ h3{font-size:15px;margin:18px 0 8px;color:var(--muted)}
   #deck{height:auto;overflow:visible}
   .slide{position:relative;opacity:1!important;pointer-events:auto!important;page-break-after:always;min-height:9in;aspect-ratio:16/9;display:flex;padding:0.75in}
   .nav,.hint,.tap-prev,.tap-next{display:none!important}
+  .slide-inner{max-height:none!important;overflow:visible!important}
 }
 `
 
@@ -439,15 +440,18 @@ const DECK_SCRIPT = `
   function prev(){show(Math.max(idx-1,0))}
   document.getElementById('btn-prev').addEventListener('click',prev);
   document.getElementById('btn-next').addEventListener('click',next);
+  var pdf=document.getElementById('btn-pdf');
+  if(pdf)pdf.addEventListener('click',function(){window.print()});
   document.querySelector('.tap-prev').addEventListener('click',prev);
   document.querySelector('.tap-next').addEventListener('click',next);
   document.addEventListener('keydown',function(e){
+    if(e.key===' '&&e.target&&e.target.tagName==='BUTTON')return;
     if(e.key==='ArrowRight'||e.key===' '){e.preventDefault();next()}
     if(e.key==='ArrowLeft'){e.preventDefault();prev()}
   });
   var touchX=null;
-  document.getElementById('deck').addEventListener('touchstart',function(e){touchX=e.changedTouches[0].clientX},{passive:true});
-  document.getElementById('deck').addEventListener('touchend',function(e){
+  document.addEventListener('touchstart',function(e){touchX=e.changedTouches[0].clientX},{passive:true});
+  document.addEventListener('touchend',function(e){
     if(touchX==null)return;
     var dx=e.changedTouches[0].clientX-touchX;
     if(dx>50)prev();else if(dx<-50)next();
@@ -489,6 +493,7 @@ export function buildDeckExportHtml(
   <button type="button" id="btn-prev">上一页</button>
   <span id="counter">1 / ${bodies.length}</span>
   <button type="button" id="btn-next">下一页</button>
+  <button type="button" id="btn-pdf">导出 PDF</button>
 </nav>
 <script>${DECK_SCRIPT}</script>
 </body>
