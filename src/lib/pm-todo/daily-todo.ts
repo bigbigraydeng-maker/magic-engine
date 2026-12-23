@@ -26,10 +26,9 @@ import type { RawWorkItem } from '@/lib/todo-reconciliation/types'
 import { blindSpotNotes, isPmKind, laneOf, PM_KIND_ORDER, PM_KIND_TITLE, type PmKind } from './five-kinds'
 import { sharedLinkVerdictCache } from './action-link'
 
-/** FDE focus clients: CTS + Oztop. */
+/** FDE focus clients: CTS. (Oztop left 2026-12-10 — docs/ledger/2026-12-10-oztop-offboarding-stop-all.md.) */
 export const FOCUS_CLIENT_IDS = [
   'c0000000-0000-0000-0000-000000000000',
-  'd5c98811-1c1d-4ded-bdf0-4cefec6afb84',
 ] as const
 
 /** Pending kanban cards older than this many days are backlog, not to-do. */
