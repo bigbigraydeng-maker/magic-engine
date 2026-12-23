@@ -6,7 +6,7 @@ owner: agent
 decided_on: 2026-12-24
 source: session:ce39c85e
 verify_by: 2027-01-21
-verify_how: 看线上 sitemap 是否不少于 40 页，再看谷歌搜索后台这 9 页近 28 天有没有展示，基线是 2026-12-24 为 0。至少 3 页有展示算成；读不到写没核到。不看排名
+verify_how: 看线上 sitemap 是否不少于 40 页，再看谷歌搜索后台这 9 页收录了几页、近 28 天有没有展示，基线是 2026-12-24 为 0。至少 5 页被收录且有展示算成；读不到写没核到。不看排名
 done_on: 2026-12-24
 done_ref: doc:docs/clients/chinaoutsourcepro/2026-12-24-seo-second-batch.md
 ---
