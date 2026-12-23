@@ -12,6 +12,7 @@ import { MarketBenchmarkPanel } from './_components/MarketBenchmarkPanel';
 import { DataSourceUsagePanel } from './_components/DataSourceUsagePanel';
 import { AdsMonthlyPanel } from './_components/AdsMonthlyPanel';
 import { buildExportHtml } from './_components/exportHtml';
+import { buildDeckExportHtml } from './_components/exportDeckHtml';
 import type { MonthlyReportData } from '@/lib/reports/monthly-aggregator';
 
 /**
@@ -42,6 +43,7 @@ export default function MonthlyReportPage() {
 
   // Export state
   const [exporting, setExporting] = useState(false);
+  const [deckExporting, setDeckExporting] = useState(false);
 
   const fetchReport = useCallback(async () => {
     setLoading(true);
@@ -94,6 +96,23 @@ export default function MonthlyReportPage() {
       URL.revokeObjectURL(url);
     } finally {
       setExporting(false);
+    }
+  };
+
+  const handleDeckExport = () => {
+    if (!report) return;
+    setDeckExporting(true);
+    try {
+      const html = buildDeckExportHtml(report);
+      const blob = new Blob([html], { type: 'text/html' });
+      const url  = URL.createObjectURL(blob);
+      const a    = document.createElement('a');
+      a.href     = url;
+      a.download = `${report.client_name.replace(/\s+/g, '-')}-Monthly-Deck-${report.period_label.replace(/\s+/g, '-')}.html`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } finally {
+      setDeckExporting(false);
     }
   };
 
@@ -155,13 +174,22 @@ export default function MonthlyReportPage() {
             Period: {report.period_from} → {report.period_to} · Generated {new Date(report.generated_at).toLocaleString('en-AU')}
           </p>
         </div>
-        <button
-          onClick={handleExport}
-          disabled={exporting}
-          className="flex items-center gap-2 px-4 py-2 bg-me-charcoal/90 hover:bg-me-charcoal/60 disabled:bg-me-charcoal/25 text-white text-sm font-medium rounded-lg transition-colors"
-        >
-          {exporting ? '…' : '⬇ Export HTML'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={handleExport}
+            disabled={exporting}
+            className="flex items-center gap-2 px-4 py-2 bg-me-charcoal/90 hover:bg-me-charcoal/60 disabled:bg-me-charcoal/25 text-white text-sm font-medium rounded-lg transition-colors"
+          >
+            {exporting ? '…' : '⬇ Export HTML'}
+          </button>
+          <button
+            onClick={handleDeckExport}
+            disabled={deckExporting}
+            className="flex items-center gap-2 px-4 py-2 bg-[#F9BE00] hover:bg-[#E6AF00] disabled:opacity-50 text-black text-sm font-medium rounded-lg transition-colors"
+          >
+            {deckExporting ? '…' : '⬇ 互动 Deck 导出'}
+          </button>
+        </div>
       </div>
 
       {/* ── §1 AI Visibility Overview ────────────────────────────────── */}
