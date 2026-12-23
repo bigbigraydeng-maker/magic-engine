@@ -9,6 +9,8 @@ verify_by: 2026-12-23
 verify_how: 大瑞回「止血」或「先别动」；止血做完后看下一条真实客人来信的自动回复发信记录是否为 sent
 done_on: 2026-12-20
 done_ref: doc:scripts/register-whatsapp-number.ts
+last_checked: 2026-12-23
+check_note: 12-23 读库：CTS 那行钥匙记录仍在；发信记录表 12-20 12:00 后只有邮件 175 条（全 sent），查不到 WhatsApp 自动回复发信记录，无法确认 sent，仍待 PM 或窗口看下一条真实来信
 ---
 只读核实：Meta 官方开发者工具查 Magic Engine 主应用，已配置和可添加的功能都是空，加不了 WhatsApp；同法查 Magic Engine Messaging、TradePlus Messaging 都能看到 WhatsApp。
 没写库、没改 Render、没改 Meta 后台；收信不受影响，发信仍 401。
