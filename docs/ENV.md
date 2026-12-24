@@ -164,6 +164,7 @@
 | `FACTORY_REVIEWER_EMAILS` | Factory 审核通知收件人 | Render-web | ❌ |
 | `OUTREACH_FROM_EMAIL` / `_REPLY_EMAIL` | 线索外联邮件收发地址（P35） | Render-web | ❌ |
 | `OUTREACH_SENDER_NAME` / `_SENDER_FIRST_NAME` / `_SENDER_COMPANY` / `_WEBSITE` | 外联邮件署名 | Render-web | ❌ |
+| `FACTORY_OUTREACH_CONFIRMER_EMAILS` | 工厂公开邮箱批量询盘：谁能点「确认放行」（逗号分隔的邮箱）。不填 = 谁都不能放行 | Render-web | ❌ |
 
 ## 10. Voice Agent（Phase 36）
 
