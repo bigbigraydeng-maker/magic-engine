@@ -63,6 +63,9 @@ describe('decideHandback: who stays with staff', () => {
     expect(run([...answered(), call(8, { outcome: 'missed_inbound' }, 'inbound')])).toBe('waiting_staff')
     expect(run([guestMail(12, Q, 'Group size'), staffMail(10, 'Lovely photos from China.', 'Newsletter')])).toBe('waiting_staff')
   })
+  it('words typed into a form are read too', () => {
+    expect(run([touch(12, { channel: 'web_form', source: 'web_form', raw: 'Please call me' }), guestMail(11, Q), staffMail(10)])).toBe('guest_unsure')
+  })
   it('same moment on both sides, a CRM letter, a note, a mail to somebody else: not an answer', () => {
     expect(run([guestMail(10, Q), staffMail(10)])).toBe('waiting_staff')
     expect(run(answered(), { crmSendTimes: [ago(10)] })).toBe('waiting_staff')
@@ -115,12 +118,14 @@ describe('decideHandback: who stays with staff', () => {
     for (const s of ['客人询问价格，表示会看邮件。', '客人说已经在别家订了', '客人要求员工周五打过去', 'Guest wants a call on Friday', '客人表示已选择不去中国', '那可能是她孙女的想法']) expect(withCall(s)).toBe('call_unsure')
     expect(withCall(PLAIN, [], { talk_seconds: 300 })).toBe('call_unsure')
     expect(withCall(PLAIN, [note(12, 'she will check our email')], { talk_seconds: 300 })).toBe('staff_replied_quiet')
-    expect(withCall(PLAIN, [], { call_stance: 'not_now' })).toMatch(/declined|staff_replied_quiet/)
+    expect(withCall(PLAIN, [], { call_stance: 'not_now' })).toBe('declined')
   })
   it('notes: anything but "will read the mail" or "send her X"', () => {
     for (const t of ['she hung up, very angry', 'will get back to us next year', 'plan to travel 2028 will check email', 'follow up next wed after she talked to her friends', '']) expect(run([...answered(), note(9, t)])).toBe('note_unsure')
     expect(run([...answered(), touch(9, { channel: 'phone', source: 'sheet_followup', direction: 'outbound', raw: 'she hung up, very angry' })])).toBe('note_unsure')
     expect(run([...answered(), touch(9, { channel: 'phone', source: 'me_manual', direction: 'inbound', raw: 'she rang asking for a price' })])).toBe('note_unsure')
+    // Harmless words, but the guest rang us: a person must look.
+    expect(run([...answered(), touch(9, { channel: 'phone', source: 'me_manual', direction: 'inbound', raw: 'she will check our email' })])).toBe('note_unsure')
     expect(run([...answered(), touch(9, { channel: 'phone', source: 'me_manual', direction: 'outbound', raw: 'she will check our email', metadata: { callback_at: ago(-3) } })])).toBe('callback')
     expect(run([...answered(), touch(9, { channel: 'phone', source: 'me_manual', direction: 'outbound', raw: 'she will check our email', metadata: { outcome: 'not_interested' } })])).toBe('declined')
   })
