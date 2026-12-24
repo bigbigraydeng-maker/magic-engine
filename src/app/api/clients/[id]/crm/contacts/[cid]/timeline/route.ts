@@ -355,7 +355,7 @@ export async function GET(_req: NextRequest, { params }: RouteParams): Promise<N
       // 机器发的出站（Mailchimp 欢迎信 / 群发）：抽屉里要说清「系统自动发出」，不能当成同事写的话，
       // 也不能当「最后一句」盖掉客人真说的话。
       automated: t.channel === 'email' && t.direction === 'outbound' && isAutomatedTouch(t.source, m),
-      ...(t.channel === 'email' && typeof m.staff_sender === 'string' ? { staffInternal: true } : {}),
+      ...(t.channel === 'email' && typeof m.staff_sender === 'string' && m.staff_to_guest !== true ? { staffInternal: true } : {}),
       raw: cleanStr(t.raw),
       ...(sheetNote ? { sheetNote } : {}),
       ...(m.time_is_approximate === true ? { timeApproximate: true } : {}),

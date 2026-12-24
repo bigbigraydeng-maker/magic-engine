@@ -12,7 +12,7 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { isAutoReply, ownDomainsOf, planMailIngest, threadKey } from '../mail-ingest'
+import { isAutoReply, messageTargets, ownDomainsOf, planMailIngest, threadKey } from '../mail-ingest'
 import type { MailMessage } from '../mail-graph'
 
 const OWN = { ownDomains: ['ctstours.co.nz'] }
@@ -435,5 +435,72 @@ describe('⑤c 同事的信不动线程的「最后一句是谁说的 / 几点�
     expect(plan.threads[0].messages).toHaveLength(2) // 信照存
     expect(plan.threads[0].lastFrom).toBe('customer')
     expect(plan.threads[0].lastAt).toBe('2026-08-01T01:00:00.000Z')
+  })
+})
+
+// 2026-12-25：Baker 从自己的邮箱回客人、抄送公司邮箱，CRM 里却显示没人回。
+describe('⑥ 同事从自己邮箱回客人，不能漏', () => {
+  const O = { ownDomains: ['ctstours.co.nz', 'chinatravel.co.nz'] }
+  const BAKER = { address: 'baker@chinatravel.co.nz', name: 'Baker' }
+  const at = (h: number) => `2026-12-20T0${h}:00:00.000Z`
+  const staffTo = (to: string[], h: number, over: Partial<MailMessage> = {}) =>
+    mail({ direction: 'inbound', counterparty: BAKER, to, receivedAt: at(h), subject: 'Re: quote', ...over })
+
+  it('这一批的第一封就是同事的回信 → 线程留下，对方是收件人里的客人', () => {
+    const plan = planMailIngest([staffTo(['info@ctstours.co.nz', 'susan@gmail.com'], 1)], O)
+    expect(plan.threads).toHaveLength(1)
+    expect(plan.threads[0]).toMatchObject({ counterparty: { address: 'susan@gmail.com' }, hasInbound: false, lastFrom: 'page' })
+    expect(plan.threads[0].messages[0]).toMatchObject({ direction: 'outbound', staffSender: BAKER.address, peers: ['susan@gmail.com'] })
+  })
+
+  it('纯内部的一封只丢它自己，同一批里客人后面的来信照收', () => {
+    const plan = planMailIngest([staffTo(['info@ctstours.co.nz'], 1), mail({ direction: 'inbound', receivedAt: at(2) })], O)
+    expect(plan.threads).toHaveLength(1)
+    expect(plan.threads[0]).toMatchObject({ counterparty: { address: 'susan@gmail.com' }, hasInbound: true, lastFrom: 'customer' })
+    expect(plan.threads[0].messages).toHaveLength(1)
+    expect(plan.skipped[0].why).toBe('公司内部邮箱')
+  })
+
+  it('同事先写给地接、客人随后来信 → 这条线程是客人的', () => {
+    const plan = planMailIngest([staffTo(['lucy@partner.com'], 1), mail({ direction: 'inbound', receivedAt: at(2) })], O)
+    expect(plan.threads[0].counterparty.address).toBe('susan@gmail.com')
+  })
+
+  it('同事回了这位客人 → 最后一句是我们；写给别人、或只是自动回执 → 仍在等我们回', () => {
+    const guest = mail({ direction: 'inbound', receivedAt: at(1) })
+    expect(planMailIngest([guest, staffTo(['susan@gmail.com'], 2)], O).threads[0]).toMatchObject({ lastFrom: 'page', lastAt: at(2) })
+    expect(planMailIngest([guest, staffTo(['lucy@partner.com'], 2)], O).threads[0]).toMatchObject({ lastFrom: 'customer', lastAt: at(1) })
+    expect(planMailIngest([guest, staffTo(['susan@gmail.com'], 2, { subject: 'Automatic reply: quote' })], O).threads[0]).toMatchObject({ lastFrom: 'customer' })
+  })
+
+  it('这一批只有同事的自动回执 → 也不能记成「最后是客人说的」', () => {
+    expect(planMailIngest([staffTo(['susan@gmail.com'], 1, { subject: 'Automatic reply: quote' })], O).threads[0].lastFrom).toBe('page')
+  })
+
+  it('我们发出、第一个收件人是同事第二个才是客人 → 不丢，对方是客人', () => {
+    const plan = planMailIngest([mail({ direction: 'outbound', counterparty: BAKER, to: [BAKER.address, 'susan@gmail.com'] })], O)
+    expect(plan.threads[0].counterparty.address).toBe('susan@gmail.com')
+  })
+
+  it('机器人线程仍然整条丢', () => {
+    const plan = planMailIngest([staffTo(['noreply@x.com'], 1), mail({ direction: 'inbound', receivedAt: at(2) })], O)
+    expect(plan.threads).toHaveLength(0)
+  })
+})
+
+describe('⑦ 每封信记到真正的对方名下', () => {
+  const msg = (id: string, peers: string[]) => ({
+    id, peers, direction: 'outbound' as const, subject: null, preview: '', receivedAt: '2026-12-20T01:00:00.000Z', automated: false,
+  })
+  const known = new Map([['guest@x.com', 'guest'], ['lucy@partner.com', 'lucy']])
+
+  it('线程挂在地接名下，信是发给客人的 → 记给客人', () => {
+    expect(messageTargets([msg('a', ['guest@x.com'])], 'lucy', known).get('a')).toEqual({ contactId: 'guest', matched: 'guest@x.com' })
+  })
+  it('线程本来的人也在收件人里 → 仍归他，不管排第几', () => {
+    expect(messageTargets([msg('a', ['lucy@partner.com', 'guest@x.com'])], 'guest', known).get('a')?.contactId).toBe('guest')
+  })
+  it('认不到地址（客人换了邮箱）→ 照旧归线程的人，matched 为空', () => {
+    expect(messageTargets([msg('a', ['new@x.com'])], 'guest', known).get('a')).toEqual({ contactId: 'guest', matched: null })
   })
 })

@@ -109,7 +109,7 @@ function mockDb() {
       }
     }
     if (table === 'contact_identities') {
-      const chain = { eq: () => chain, maybeSingle: async () => ({ data: null }) }
+      const chain = { eq: () => chain, in: async () => ({ data: [] }), maybeSingle: async () => ({ data: null }) }
       return { select: () => chain }
     }
     if (table === 'contact_touchpoints') {
@@ -245,7 +245,7 @@ describe('按邮箱隔离', () => {
       if (table === 'contact_touchpoints') {
         return { upsert: () => ({ select: async () => ({ data: [] }) }) }
       }
-      const c = { eq: () => c, maybeSingle: async () => ({ data: null }) }
+      const c = { eq: () => c, in: async () => ({ data: [] }), maybeSingle: async () => ({ data: null }) }
       return { select: () => c }
     })
 
@@ -303,7 +303,7 @@ describe('换 id 格式的兜底去重——只在切换那一刻之前收到的
         }
       }
       if (table === 'contact_identities') {
-        const chain = { eq: () => chain, maybeSingle: async () => ({ data: null }) }
+        const chain = { eq: () => chain, in: async () => ({ data: [] }), maybeSingle: async () => ({ data: null }) }
         return { select: () => chain }
       }
       if (table === 'contact_touchpoints') {
@@ -488,5 +488,133 @@ describe('⑤ 网站表单通知（发件人是本邮箱自己）', () => {
     inbox([formNotice()])
     const res = await syncMailbox(TARGET)
     expect(res.stoppedEarly).toContain('mail-form:msg-form-1')
+  })
+})
+
+// 2026-12-25：同事从自己邮箱回客人、抄送公司邮箱（见 mail-ingest 的 messageTargets）。
+describe('⑥ 同事的回信落到真正的客人名下', () => {
+  const T = { ...TARGET, ownDomains: ['chinatravel.co.nz'] }
+  const PEOPLE: Record<string, string> = { 'guest@x.com': 'guest', 'lucy@partner.com': 'lucy' }
+  let owner: string | null
+  let touches: { contact_id: string; direction: string; metadata: Record<string, unknown> }[]
+  let identityError: { message: string } | null
+
+  const staff = (to: string[], over: Partial<MailMessage> = {}): MailMessage => ({
+    ...inboundFrom('baker@chinatravel.co.nz', '2026-12-20T02:00:00.000Z', 'cv-s'), id: 'staff-1', subject: 'Re: quote', to, ...over,
+  })
+  const guestMail = (address = 'guest@x.com') => inboundFrom(address, '2026-12-20T01:00:00.000Z', 'cv-s')
+
+  beforeEach(() => {
+    owner = null
+    touches = []
+    identityError = null
+    mockDb()
+    const base = (supabaseAdmin.from as ReturnType<typeof vi.fn>).getMockImplementation()!
+    ;(supabaseAdmin.from as ReturnType<typeof vi.fn>).mockImplementation((table: string) => {
+      const t = base(table)
+      if (table === 'contact_identities') {
+        let one = ''
+        const chain = {
+          eq: (col: string, v: string) => { if (col === 'value') one = v; return chain },
+          in: async (_c: string, vals: string[]) => ({
+            data: vals.filter((v) => PEOPLE[v]).map((v) => ({ value: v, contact_id: PEOPLE[v] })), error: identityError,
+          }),
+          maybeSingle: async () => ({ data: PEOPLE[one] ? { contact_id: PEOPLE[one] } : null }),
+        }
+        return { select: () => chain }
+      }
+      if (table === 'conversations') {
+        return {
+          ...t,
+          upsert: (row: { conversation_id: string }) => {
+            storedThreads.push(row.conversation_id)
+            return { select: () => ({ single: async () => ({ data: { id: 'cv', contact_id: owner } }) }) }
+          },
+          select: (cols: string) => {
+            if (cols !== 'contact_id') return t.select()
+            const c = { eq: () => c, maybeSingle: async () => ({ data: owner ? { contact_id: owner } : null, error: null }) }
+            return c
+          },
+        }
+      }
+      if (table === 'contact_touchpoints') {
+        return { ...t, upsert: (rows: typeof touches) => { touches.push(...rows); return { select: async () => ({ data: rows.map(() => ({ id: 't' })) }) } } }
+      }
+      return t
+    })
+  })
+
+  it('只有同事的回信 → 记到客人名下，算有人回过', async () => {
+    owner = 'guest'
+    inbox([staff(['guest@x.com'])])
+    await syncMailbox(T)
+    expect(touches).toHaveLength(1)
+    expect(touches[0]).toMatchObject({
+      contact_id: 'guest', direction: 'outbound',
+      metadata: { automated: false, staff_sender: 'baker@chinatravel.co.nz', staff_to_guest: true, counterparty: 'guest@x.com' },
+    })
+    expect(storedThreads).toEqual(['mail:cv-s'])
+  })
+
+  it('对话挂在地接名下，同事回的是客人 → 记给客人，不动那条对话', async () => {
+    owner = 'lucy'
+    inbox([staff(['guest@x.com'])])
+    await syncMailbox(T)
+    expect(touches.map((x) => x.contact_id)).toEqual(['guest'])
+    expect(storedThreads).toEqual([])
+  })
+
+  it('同事写给地接、对话是客人的 → 不算回过客人，也不动「客人在等我们回」', async () => {
+    owner = 'guest'
+    inbox([staff(['lucy@partner.com'])])
+    await syncMailbox(T)
+    expect(touches.map((x) => x.contact_id)).toEqual(['lucy'])
+    expect(storedThreads).toEqual([])
+  })
+
+  it('同一批里客人来信、同事写给地接 → 各归各的，触点上写的是各自的地址', async () => {
+    owner = 'guest'
+    inbox([guestMail(), staff(['lucy@partner.com'])])
+    await syncMailbox(T)
+    expect(touches.map((x) => [x.contact_id, x.metadata.counterparty])).toEqual([['guest', 'guest@x.com'], ['lucy', 'lucy@partner.com']])
+  })
+
+  it('收件人不在系统里（供应商）→ 什么都不留', async () => {
+    inbox([staff(['hotel@supplier.com'])])
+    const res = await syncMailbox(T)
+    expect(touches).toEqual([])
+    expect(storedThreads).toEqual([])
+    expect(res.stoppedEarly).toBeUndefined()
+  })
+
+  it('同事的自动回执、内部信 → 不算有人回过', async () => {
+    owner = 'guest'
+    inbox([guestMail(), staff(['guest@x.com'], { subject: 'Automatic reply: quote' }), staff(['info@ctstours.co.nz'], { id: 'staff-2' })])
+    await syncMailbox(T)
+    const ours = touches.filter((x) => x.direction === 'outbound')
+    expect(ours).toHaveLength(2)
+    expect(ours.every((x) => x.metadata.automated === true && x.metadata.staff_to_guest === undefined)).toBe(true)
+  })
+
+  it('这一轮才新建的客人，同一批里同事的回信也认得出', async () => {
+    inbox([guestMail('brandnew@x.com'), staff(['brandnew@x.com'])])
+    await syncMailbox(T)
+    expect(touches[1]).toMatchObject({ contact_id: 'contact-1', metadata: { automated: false, staff_to_guest: true } })
+  })
+
+  it('对话挂在地接名下，客人来信 → 触点和事件都给客人', async () => {
+    owner = 'lucy'
+    inbox([guestMail()])
+    await syncMailbox(T)
+    expect(touches.map((x) => x.contact_id)).toEqual(['guest'])
+    expect(sendInngestEvent).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ contact_id: 'guest' }) }))
+  })
+
+  it('认人查库出错 → 停在这里等下一轮，不猜', async () => {
+    identityError = { message: 'boom' }
+    inbox([guestMail()])
+    const res = await syncMailbox(T)
+    expect(res.stoppedEarly).toContain('boom')
+    expect(touches).toEqual([])
   })
 })

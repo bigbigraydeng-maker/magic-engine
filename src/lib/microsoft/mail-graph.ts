@@ -54,6 +54,8 @@ export interface MailMessage {
   /** 对方是谁 —— 收件箱取发件人，已发送取第一个收件人。 */
   counterparty: { address: string; name: string | null } | null
   direction: 'inbound' | 'outbound'
+  /** 收件人（To，不含抄送）的地址，小写。同事从自己邮箱发、抄送到公司邮箱的信，靠它判断是不是发给了客人。 */
+  to?: string[]
   /** 带附件吗 —— 付款截图/回单常常整封信只有一句「见附件」，正文判不出来。 */
   hasAttachment: boolean
   /**
@@ -101,6 +103,7 @@ function toMessage(raw: RawMessage, direction: 'inbound' | 'outbound'): MailMess
         ? pickAddress(raw.from ?? raw.sender)
         : pickAddress(raw.toRecipients?.[0]),
     direction,
+    to: (raw.toRecipients ?? []).flatMap((r) => pickAddress(r)?.address ?? []),
     hasAttachment: raw.hasAttachments === true,
   }
 }

@@ -89,6 +89,7 @@ describe('方向由文件夹决定，不靠猜发件人', () => {
     ])
     const r = await fetchMailSince('tok', 'sentitems', SINCE)
     expect(r.ok && r.messages[0].counterparty?.address).toBe('a@x.com')
+    expect(r.ok && r.messages[0].to).toEqual(['a@x.com', 'b@x.com'])
   })
 
   it('地址一律小写 —— 否则同一个人会因为大小写变成两个联系人', async () => {
