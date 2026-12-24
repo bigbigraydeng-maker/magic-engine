@@ -371,7 +371,7 @@ describe('generateFollowUpDraft', () => {
 
     it('reads the whole record; no link, no price list, only the name at the end', async () => {
       tables.clients = { leads_config: voiced, country: 'NZ' }
-      const askLetter = answer('Hi Nerita,\n\nYou asked about an easy pace.\n\nWhat time of year suits you?')
+      const askLetter = answer('Hi Nerita,\n\nYou asked about an easy pace.\n\nWhat time of year suits you?\n\nAlex')
       const r = await generateFollowUpDraft('c1', 'p1', { now, askLetter, loadRecord: async () => 'GUEST mail: an easy pace please' })
       if (!r.ok) throw new Error(r.message)
       expect(r.draft.body).toBe('Kia ora Nerita,\n\nYou asked about an easy pace.\n\nWhat time of year suits you?\n\nAlex')
@@ -395,6 +395,7 @@ describe('generateFollowUpDraft', () => {
       for (const bad of ['There are limited seats, so book now.', 'I noticed you opened our email.', 'Best of China is $4,080 per person twin share.']) expect(await check(bad, 'personal_voice')).toBe('fail')
       expect(await check('Best of China leaves in October.', 'personal_months')).toBe('warn')
       expect(await check('All our tours: https://www.example.com/tours/china', 'links')).toBe('fail')
+      expect(await check('Best of China: https://www.example.com/tours/china/discovery/essentials', 'links')).toBe('fail')
       expect(await check('There are limited seats.', 'personal_voice', true)).toBeUndefined()
     })
     it('a price in the draft fails, half a record or no answer writes no letter', async () => {
@@ -423,6 +424,10 @@ describe('generateFollowUpDraft', () => {
       if (!r.ok) throw new Error(r.message)
       expect(askLetter.mock.calls[0][0]).toContain('OUR LAST EMAIL'); expect(r.draft.staffMailAt).toBe('2026-11-02T00:00:00Z')
       expect(r.draft.body.endsWith('\n\nAlex')).toBe(true); expect(r.draft.checks.some((c) => c.id.startsWith('staff_mail_'))).toBe(true); expect(askJson).not.toHaveBeenCalled()
+      // Released, it is held to that mode's own checks.
+      const again = await checkFollowUpLetter('c1', 'p1', { subject: r.draft.subject, body: r.draft.body }, { now, loadStaffMailEvidence: async () => ({ sendTimes: [], messages: [] }) })
+      if (!again.ok) throw new Error(again.message)
+      expect(again.checks.some((c) => c.id.startsWith('staff_mail_'))).toBe(true); expect(statusOf(again.checks, 'personal_voice')).toBeUndefined()
     })
   })
 
