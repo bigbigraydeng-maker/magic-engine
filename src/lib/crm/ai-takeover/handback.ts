@@ -11,6 +11,7 @@
 import { buildTouchpointLike } from '@/lib/crm/contact-model'
 import { isAutomatedTouch } from '@/lib/crm/automated-touch'
 import { isStaffPersonalMail } from '@/lib/crm/staff-personal-mail'
+import { isAutoReply } from '@/lib/microsoft/auto-reply'
 import type { CameBackRow } from './came-back'
 import { callReach, isSystemCall } from './call-reach'
 
@@ -47,6 +48,19 @@ export type HandbackGate =
   | { hold: HandbackHold }
 
 const HOUR_MS = 3_600_000
+const BOUNCE = /^\s*(?:mail delivery|delivery (?:has )?failed|delivery failure|returned mail|failure notice)/i
+
+/** An out-of-office answer or a bounce: nobody wrote it. */
+export function isMachineMail(t: Pick<HandbackTouch, 'metadata'>): boolean {
+  const subject = typeof t.metadata?.subject === 'string' ? t.metadata.subject : ''
+  return isAutoReply(subject) || BOUNCE.test(subject)
+}
+
+/** A person of ours wrote the guest from another address; the sync files it as `automated` with that sender. */
+export function isColleagueMail(t: Pick<HandbackTouch, 'channel' | 'direction' | 'metadata'>): boolean {
+  return t.channel === 'email' && t.direction === 'outbound' && typeof t.metadata?.staff_sender === 'string' && !isMachineMail(t)
+}
+
 const FORMS: ReadonlySet<string> = new Set(['meta_lead_form', 'web_form'])
 
 interface Times { activity: number; guest: number; guestWord: number; ours: number; callback: number; declined: boolean; talked: boolean }
@@ -57,19 +71,29 @@ function readTimes(input: HandbackInput): Times | null {
     const at = Date.parse(row.occurred_at)
     if (Number.isNaN(at) || at > input.now.getTime() + 5 * 60_000) return null
     const like = buildTouchpointLike({ contact_id: '', channel: row.channel, direction: row.direction, occurred_at: row.occurred_at, source: row.source, raw: row.raw, metadata: row.metadata })
-    if (row.source === 'mailchimp' || like.engagement || like.action || isAutomatedTouch(row.source, row.metadata)) continue
+    if (row.source === 'mailchimp' || like.engagement || like.action || (row.channel === 'email' && isMachineMail(row))) continue
+    const colleague = isColleagueMail(row)
+    if (isAutomatedTouch(row.source, row.metadata) && !colleague) continue
     if (like.outcome === 'not_interested' || like.callStance === 'not_interested') t.declined = true
     if (like.callbackAt) t.callback = Math.max(t.callback, Date.parse(like.callbackAt))
     t.activity = Math.max(t.activity, at)
     const systemCall = row.channel === 'phone' && isSystemCall(row.source)
-    const spoke = systemCall && callReach(row.metadata) !== 'not_reached'
-    if (FORMS.has(row.channel)) { t.guest = Math.max(t.guest, at); continue }
+    const reach = systemCall ? callReach(row.metadata) : 'not_reached'
+    // `spoke` = known to have talked; an unknown call may have been a voicemail, so it answers nobody.
+    const spoke = reach === 'reached'
+    if (FORMS.has(row.channel)) {
+      t.guest = Math.max(t.guest, at)
+      // The web form has a message field; the advert form only ticks boxes.
+      if (row.channel === 'web_form' && row.raw?.trim()) t.guestWord = Math.max(t.guestWord, at)
+      continue
+    }
+    if (reach === 'unknown') t.talked = true
     if (spoke) t.talked = true
     if (row.direction === 'inbound') {
       t.guest = Math.max(t.guest, at)
       if (!spoke) { t.guestWord = Math.max(t.guestWord, at); t.talked = t.talked || row.channel !== 'phone' }
     } else if (spoke) t.guest = Math.max(t.guest, at)
-    if (spoke || (row.direction === 'outbound' && (isStaffPersonalMail(row) || row.channel === 'whatsapp' || row.channel === 'messenger'))) t.ours = Math.max(t.ours, at)
+    if (spoke || (row.direction === 'outbound' && (colleague || isStaffPersonalMail(row) || row.channel === 'whatsapp' || row.channel === 'messenger'))) t.ours = Math.max(t.ours, at)
   }
   return t
 }
@@ -129,18 +153,35 @@ export interface Verdict { outcome: Outcome; reason: string; until: string | nul
 
 const flat = (s: string) => s.toLowerCase().replace(/[’‘]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim()
 
+/** The guest's own words in a rendered record (handback-record.ts): never our mails, never our labels. */
+function guestWords(record: string, notes: boolean): string[] {
+  return record.split('\n').flatMap((l) => {
+    const line = l.replace(/^\[[^\]]*\] /, '')
+    if (line.startsWith('CALL ')) return [...line.matchAll(/guest said "([^"]*)"/g)].map((m) => flat(m[1]))
+    const own = /^GUEST mail, subject "(.*?)": (.*)$/.exec(line) ?? /^GUEST [^:]*(): (.*)$/.exec(line) ?? (notes ? /^STAFF NOTE[^:]*(): (.*)$/.exec(line) : null)
+    return own ? [flat(own[1]), flat(own[2])] : []
+  })
+}
+
 /** Two readings of the same record → one verdict. Only agreement moves a guest away from staff. */
 export function combineReadings(ask: 'handback' | 'waiting', a: Reading, b: Reading, record: string, today: string): Verdict {
   const both = (f: (r: Reading) => boolean) => f(a) && f(b)
   const either = (f: (r: Reading) => boolean) => f(a) || f(b)
   const says = (outcome: Outcome, from: Reading = a): Verdict => ({ outcome, reason: from.reason, until: null })
-  const quotes = (r: Reading) => flat(r.quote).length >= 2 && flat(record).includes(flat(r.quote))
+  const quotes = (r: Reading, notes = false) => {
+    const q = flat(r.quote)
+    return (q.length >= 6 || /[\u4e00-\u9fff]{3}/.test(q)) && guestWords(record, notes).some((w) => w.includes(q))
+  }
   const unsure = (why: string): Verdict => ({ outcome: 'unsure', reason: why, until: null })
   if (both((r) => r.not_a_guest)) return says('not_a_guest')
   if (either((r) => r.not_a_guest)) return unsure('两次判断不一致：一次认为对方不是客人。')
-  if (both((r) => r.guest_waiting)) return either(quotes) ? says('waiting', quotes(a) ? a : b) : unsure('认为客人在等回复，但找不到原话。')
-  if (ask === 'waiting') return either((r) => r.guest_waiting) ? unsure('两次判断不一致：一次认为客人在等回复。') : says('not_waiting')
+  if (both((r) => r.guest_waiting)) return either((r) => quotes(r)) ? says('waiting', quotes(a) ? a : b) : unsure('认为客人在等回复，但找不到原话。')
   if (either((r) => r.guest_waiting)) return unsure('两次判断不一致：一次认为客人在等回复。')
+  if (ask === 'waiting') {
+    if (either((r) => r.we_owe)) return says('we_owe', a.we_owe ? a : b)
+    if (either((r) => r.said_no)) return says('declined', a.said_no ? a : b)
+    return both((r) => r.who === 'staff' && !r.quoted) ? says('staff') : says('not_waiting')
+  }
   if (either((r) => r.quoted)) return says('quoted', a.quoted ? a : b)
   if (either((r) => r.said_no)) return says('declined', a.said_no ? a : b)
   if (either((r) => r.we_owe)) return says('we_owe', a.we_owe ? a : b)
@@ -148,8 +189,8 @@ export function combineReadings(ask: 'handback' | 'waiting', a: Reading, b: Read
   if (both((r) => r.who === 'later')) {
     const dates = [a.later_until, b.later_until].filter((d): d is string => d !== null).sort()
     if (dates.length > 0 && dates[0] <= today) return { outcome: 'staff', reason: `和客人说好的时间（${dates[0]}）已经到了，该联系了。`, until: dates[0] }
-    return either(quotes) ? { ...says('later'), until: dates[0] ?? null } : unsure('认为客人想以后再说，但找不到原话。')
+    return either((r) => quotes(r, true)) ? { ...says('later'), until: dates[0] ?? null } : unsure('认为客人想以后再说，但找不到原话。')
   }
-  if (both((r) => r.who === 'ai')) return says('ai')
+  if (both((r) => r.who === 'ai' && r.later_until === null)) return says('ai')
   return unsure('两次判断不一致，留给员工。')
 }

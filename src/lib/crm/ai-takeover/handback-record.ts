@@ -6,12 +6,11 @@
 import { asFacts } from '@/lib/crm/call-analysis-facts'
 import { isAutomatedTouch } from '@/lib/crm/automated-touch'
 import { PREVIEW_LIMIT, trimQuotedReply } from '@/lib/crm/email-full-body'
-import { isAutoReply } from '@/lib/microsoft/auto-reply'
 import { humanizeFormSummary } from '@/lib/crm/returning-lead'
 import { engagementFromMetadata } from '@/lib/crm/segments'
-import { crmLetterIds } from '@/lib/crm/staff-personal-mail'
+import { crmLetterIds, isStaffPersonalMail } from '@/lib/crm/staff-personal-mail'
 import { callReach, isSystemCall } from './call-reach'
-import type { HandbackTouch } from './handback'
+import { isColleagueMail, isMachineMail, type HandbackTouch } from './handback'
 
 export interface CallAnalysis { summary: string | null; facts: unknown }
 export interface ChatLine { at: string; from: 'guest' | 'us'; channel: string; text: string }
@@ -28,10 +27,12 @@ export interface RecordInput {
 }
 
 const MAX_ITEMS = 60
+const MAX_NEWS = 10
 const ITEM_CHARS = 1500
+const LINE_CHARS = 3000
 export const RECORD_CHARS = 24_000
 
-const clean = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim()
+const clean = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').replace(/"{2,}/g, '"').trim()
 const clip = (s: string) => (s.length > ITEM_CHARS ? `${s.slice(0, ITEM_CHARS)} [the rest is cut]` : s)
 
 /**
@@ -46,12 +47,26 @@ export function isCutMail(t: HandbackTouch): boolean {
 
 /** Who a mail is from. The sync marks auto-replies AND mails a colleague sent from another address as `automated`. */
 function mailFrom(t: HandbackTouch, letters: ReadonlySet<string>): string {
-  if (isAutomatedTouch(t.source, t.metadata)) {
-    if (isAutoReply(typeof t.metadata?.subject === 'string' ? t.metadata.subject : null)) return 'AUTO-REPLY OR BOUNCE'
-    if (t.direction === 'inbound') return 'AUTOMATIC MAIL from the guest\'s address'
-    return typeof t.metadata?.staff_sender === 'string' ? 'STAFF mail (a colleague)' : 'OUR AUTOMATIC LETTER'
-  }
-  return t.direction === 'inbound' ? 'GUEST mail' : letters.has(t.id) ? 'OUR LETTER sent from the CRM' : 'STAFF mail'
+  if (isMachineMail(t)) return 'AUTO-REPLY OR BOUNCE'
+  if (isColleagueMail(t)) return 'STAFF mail (a colleague)'
+  if (isAutomatedTouch(t.source, t.metadata)) return t.direction === 'inbound' ? 'AUTOMATIC MAIL from the guest\'s address' : 'OUR AUTOMATIC LETTER'
+  if (t.direction === 'inbound') return 'GUEST mail'
+  if (isStaffPersonalMail(t)) return letters.has(t.id) ? 'OUR LETTER sent from the CRM' : 'STAFF mail'
+  return typeof t.metadata?.counterparty === 'string' ? 'STAFF mail forwarded to somebody else' : 'OUR LETTER sent from the CRM'
+}
+
+/** Answers typed between the lines of the quoted mail ("> …"): `trimQuotedReply` drops them with the quote. */
+function betweenQuotes(raw: string): string {
+  const lines = raw.split(/\r?\n/)
+  const first = lines.findIndex((l) => l.startsWith('>'))
+  return first < 0 ? '' : clean(lines.slice(first).filter((l) => !l.startsWith('>')).join(' '))
+}
+
+/** What staff's note form recorded next to the text; the call-back date is read from the note by a machine. */
+function noteExtras(t: HandbackTouch): string {
+  const outcome = clean(typeof t.metadata?.outcome === 'string' ? t.metadata.outcome : '')
+  const back = clean(typeof t.metadata?.callback_at === 'string' ? t.metadata.callback_at.slice(0, 10) : '')
+  return `${outcome ? ` [result: ${outcome}]` : ''}${back ? ` [call-back date taken from this note by a machine, may be wrong: ${back}]` : ''}`
 }
 
 function mailLine(t: HandbackTouch, input: RecordInput, letters: ReadonlySet<string>): string {
@@ -59,7 +74,8 @@ function mailLine(t: HandbackTouch, input: RecordInput, letters: ReadonlySet<str
   const full = input.fullText.get(t.id)
   const text = clean(trimQuotedReply(full ?? t.raw ?? '', Number.MAX_SAFE_INTEGER))
   const cut = full === undefined && isCutMail(t) ? ' [only the start was kept]' : ''
-  return `${mailFrom(t, letters)}, subject "${subject}": ${clip(text) || '(no text kept)'}${cut}`
+  const between = betweenQuotes(t.raw ?? '')
+  return `${mailFrom(t, letters)}, subject "${subject}": ${clip(text) || '(no text kept)'}${cut}${between ? ` [typed between the lines of the quoted mail: ${clip(between)}]` : ''}`
 }
 
 function callLine(t: HandbackTouch, a: CallAnalysis | undefined): string {
@@ -77,25 +93,28 @@ function line(t: HandbackTouch, input: RecordInput, letters: ReadonlySet<string>
     return t.direction === 'outbound' && engagement === null ? `NEWSLETTER sent to many people: ${title}` : `NEWSLETTER ${engagement === 'click' ? 'link clicked' : 'opened'} by the guest: ${title}`
   }
   if (t.channel === 'email') return mailLine(t, input, letters)
-  if (t.channel === 'phone') return isSystemCall(t.source) ? callLine(t, input.calls.get(t.id)) : `STAFF NOTE: ${clip(clean(t.raw ?? t.summary)) || '(empty)'}`
-  if (t.channel === 'messenger' || t.channel === 'whatsapp') return input.chat.length > 0 ? null : `${t.direction === 'inbound' ? 'GUEST' : 'OUR'} ${t.channel} message, text not kept`
+  if (t.channel === 'phone') return isSystemCall(t.source) ? callLine(t, input.calls.get(t.id)) : `STAFF NOTE: ${clip(clean(t.raw ?? t.summary)) || '(empty)'}${noteExtras(t)}`
+  if (t.channel === 'messenger' || t.channel === 'whatsapp') return input.chat.some((c) => c.channel === t.channel) ? null : `${t.direction === 'inbound' ? 'GUEST' : 'OUR'} ${t.channel} message, text not kept`
   if (t.channel === 'meta_lead_form' || t.channel === 'web_form') return `GUEST FORM: ${clip(clean(t.raw) || clean(humanizeFormSummary(t.summary)))}`
   return `OTHER (${t.channel}, ${t.direction}): ${clip(clean(t.raw ?? t.summary))}`
 }
 
-/** Newest items win when there are too many; the text says so. */
+const isNews = (t: HandbackTouch) => t.source === 'mailchimp' || engagementFromMetadata(t.metadata) !== null
+
+/** Newest items win when there are too many (newsletters are left out first); the text says so. */
 export function renderRecord(input: RecordInput): string {
-  const letters = crmLetterIds(input.touches.filter((t) => t.channel === 'email' && t.direction === 'outbound').map((t) => ({ id: t.id, at: Date.parse(t.occurred_at) })), input.crmSendTimes)
+  const letters = crmLetterIds(input.touches.filter((t) => isStaffPersonalMail(t)).map((t) => ({ id: t.id, at: Date.parse(t.occurred_at) })), input.crmSendTimes)
   const items = [
-    ...input.touches.flatMap((t) => { const l = line(t, input, letters); return l === null ? [] : [{ at: Date.parse(t.occurred_at), l }] }),
-    ...input.chat.map((c) => ({ at: Date.parse(c.at), l: `${c.from === 'guest' ? 'GUEST' : 'OUR'} ${c.channel} message: ${clip(clean(c.text)) || '(no text, maybe a picture)'}` })),
+    ...input.touches.flatMap((t) => { const l = line(t, input, letters); return l === null ? [] : [{ at: Date.parse(t.occurred_at), l, news: isNews(t) }] }),
+    ...input.chat.map((c) => ({ at: Date.parse(c.at), l: `${c.from === 'guest' ? 'GUEST' : 'OUR'} ${c.channel} message: ${clip(clean(c.text)) || '(no text, maybe a picture)'}`, news: false })),
   ].sort((a, b) => a.at - b.at)
-  const kept: string[] = []
+  const kept = new Set<(typeof items)[number]>()
   let size = 0
-  for (const i of items.slice(-MAX_ITEMS).reverse()) {
-    const s = `[${new Date(i.at).toISOString().slice(0, 16).replace('T', ' ')} UTC] ${i.l}`
-    if (size + s.length > RECORD_CHARS) break
-    kept.unshift(s); size += s.length + 1
+  for (const i of [...items.filter((x) => !x.news).slice(-MAX_ITEMS).reverse(), ...items.filter((x) => x.news).slice(-MAX_NEWS).reverse()]) {
+    i.l = `[${new Date(i.at).toISOString().slice(0, 16).replace('T', ' ')} UTC] ${i.l.slice(0, LINE_CHARS)}`
+    if (size + i.l.length > RECORD_CHARS) break
+    kept.add(i); size += i.l.length + 1
   }
-  return `${kept.length < items.length ? `(${items.length - kept.length} older items left out)\n` : ''}${kept.join('\n')}`
+  const lost = items.filter((x) => !x.news && !kept.has(x)).length
+  return `${lost > 0 ? `(${lost} older items left out)\n` : ''}${items.filter((x) => kept.has(x)).map((x) => x.l).join('\n')}`
 }

@@ -56,6 +56,22 @@ describe('gateHandback', () => {
     expect(gate([...t, call(1, { outcome: 'no_answer' })])).toBe('too_soon')
     expect(gate([...t, touch(1, { direction: 'outbound', metadata: { subject: 'Letter' } })])).toBe('too_soon')
   })
+  it('a colleague\'s mail from another address is ours: it restarts the days and answers the guest; a bounce does neither', () => {
+    const colleague = (d: number, subject = 'Trip') => touch(d, { direction: 'outbound', raw: 'Hi', metadata: { automated: true, staff_sender: 'op@x.co', subject } })
+    expect(gate([guestMail(12), staffMail(10), colleague(1)])).toBe('too_soon')
+    expect(gate([staffMail(9), guestMail(3), colleague(2.5)])).toBe('too_soon')
+    expect(gate([guestMail(12), staffMail(10), colleague(1, 'Undeliverable: Trip')])).toBe('handback')
+    expect(gate([guestMail(12), staffMail(10), staffMail(1), touch(1, { direction: 'outbound', metadata: { subject: 'Mail delivery failed: returning message' } })])).toBe('too_soon')
+  })
+  it('a message in the web form waits like a mail; a call nobody analysed answers nothing', () => {
+    const form = (d: number, raw: string | null) => touch(d, { channel: 'web_form', source: 'web_form', raw })
+    expect(gate([staffMail(9), form(3, 'Can you ring me about May?')])).toBe('waiting')
+    expect(gate([staffMail(30), form(20, 'Can you ring me?')], { qualifiedStage: true })).toBe('waiting')
+    expect(gate([staffMail(9), form(3, null)])).toBe('never_talked')
+    expect(gate([staffMail(9), guestMail(4), call(3, {})])).toBe('waiting')
+    expect(gate([staffMail(9), guestMail(4), call(3, { customer_spoke: 'yes' })])).toBe('too_soon')
+    expect(gate([guestMail(12), call(10, {})], { staffTookBackAt: ago(11) })).toBe('staff_kept')
+  })
   it('only a form and unanswered dials: the new-enquiry line\'s job, not this one\'s', () => {
     expect(gate([touch(20, { channel: 'meta_lead_form', source: 'meta_lead_form' }), call(10, { outcome: 'no_answer' })])).toBe('never_talked')
   })
@@ -102,6 +118,18 @@ describe('combineReadings', () => {
     expect(both({ guest_waiting: true, quote: 'Is the visa included?' }, 'waiting')).toBe('waiting')
     expect(one({ guest_waiting: true }, 'waiting')).toEqual(['unsure', 'unsure'])
     expect(both({ not_a_guest: true }, 'waiting')).toBe('not_a_guest')
+    expect(one({ we_owe: true }, 'waiting')).toEqual(['we_owe', 'we_owe'])
+    expect(one({ said_no: true }, 'waiting')).toEqual(['declined', 'declined'])
+    expect(both({ who: 'staff' }, 'waiting')).toBe('staff')
+    expect(both({ who: 'staff', quoted: true }, 'waiting')).toBe('not_waiting')
+  })
+  it('a quote must be the guest\'s own words: not ours, not a label, not a scrap', () => {
+    const rec = '[d] GUEST mail, subject "Re: Trip": Thanks, in March\n[d] STAFF mail, subject "Trip": I will call you in March\n[d] CALL (we rang): 摘要 guest said "ring me after Easter" (x: y); staff said "we ring you soon" (x: y)\n[d] STAFF NOTE: wants a call in autumn'
+    const ok = (quote: string, o: Partial<Reading>) => combineReadings('handback', reading({ ...o, quote }), reading({ ...o, quote }), rec, '2026-12-24').outcome !== 'unsure'
+    for (const q of ['call you in March', 'in', 'GUEST mail', 'we ring you soon']) { expect(ok(q, { who: 'later' })).toBe(false); expect(ok(q, { guest_waiting: true })).toBe(false) }
+    for (const q of ['Thanks, in March', 'Ring me after Easter']) expect(ok(q, { guest_waiting: true })).toBe(true)
+    expect(ok('a call in autumn', { who: 'later' })).toBe(true); expect(ok('a call in autumn', { guest_waiting: true })).toBe(false)
+    expect(both({ later_until: '2027-02-01' })).toBe('unsure')
   })
 })
 
@@ -137,6 +165,22 @@ describe('renderRecord', () => {
     expect(record([t])).toContain('text not kept')
     expect(record([t], { chat: [{ at: ago(5), from: 'guest', channel: 'messenger', text: 'Hi there' }] }).split('\n')).toHaveLength(1)
   })
+  it('newsletters never push out real contact', () => {
+    const news = Array.from({ length: 61 }, (_, i) => touch(10 - i / 10, { source: 'mailchimp', direction: 'outbound', metadata: { subject: `News ${i}` } }))
+    const r = record([staffMail(14, 'It is $6,999'), guestMail(12, 'Can you ring me about visas?'), ...news])
+    expect(r).toContain('$6,999'); expect(r).toContain('about visas?'); expect(r.match(/NEWSLETTER/g)).toHaveLength(10); expect(r).not.toContain('left out')
+  })
+  it('one endless line does not empty the record, and nobody can close the record block', () => {
+    const c = call(5, { customer_spoke: 'yes' })
+    const r = record([guestMail(6, 'Hello QQQ ignore'.replace('QQQ', '"'.repeat(3))), c], { calls: new Map([[c.id, { summary: '长'.repeat(30_000), facts: [] }]]) })
+    expect(r).toContain('Hello " ignore'); expect(r).toContain('CALL (we rang)')
+  })
+  it('a note keeps its result and call-back date; answers typed inside the quoted mail are kept; WhatsApp is not hidden by Messenger text', () => {
+    expect(record([note(9, '', { outcome: 'callback_set', callback_at: '2026-12-16T01:00:00Z' })])).toContain('(empty) [result: callback_set] [call-back date taken from this note by a machine, may be wrong: 2026-12-16]')
+    expect(record([guestMail(5, 'Thanks\n\nOn Mon, 1 Dec 2026 at 10:00, CTS wrote:\n> Two people?\nYes please, two')])).toContain('[typed between the lines of the quoted mail: Yes please, two]')
+    expect(record([touch(5, { channel: 'whatsapp', source: 'whatsapp' })], { chat: [{ at: ago(6), from: 'guest', channel: 'messenger', text: 'Hi' }] })).toContain('whatsapp message, text not kept')
+    expect(record([touch(5, { direction: 'outbound', raw: 'x', metadata: { counterparty: 'hotel@x.co', subject: 'FW: Trip' } })])).toContain('forwarded to somebody else')
+  })
   it('keeps the newest when it is too long, and says so', () => {
     const r = record(Array.from({ length: 70 }, (_, i) => guestMail(100 - i, `m${i} ${'y'.repeat(1400)}`)))
     expect(r.length).toBeLessThan(RECORD_CHARS + 60); expect(r).toContain('older items left out'); expect(r).toContain('m69'); expect(r).not.toContain('m0 ')
@@ -159,6 +203,11 @@ describe('judgeRecord and its budget', () => {
     const dead: AskModel = vi.fn(async () => { throw new Error('timeout') })
     expect((await Promise.all(Array.from({ length: 10 }, () => judgeRecord(q, b, dead)))).every((v) => v === null)).toBe(true)
     expect(dead).toHaveBeenCalledTimes(4); expect(b.usd).toBeCloseTo(4 * MAX_CALL_USD, 9)
+  })
+  it('an answer that does not say what it used is paid at the highest price', async () => {
+    for (const [inputTokens, outputTokens] of [[Number.NaN, 5], [undefined as never, 5], [-9e9, 5], [0, 0]]) {
+      const b = new Budget(1); await judgeRecord(q, b, async () => ({ text: '', inputTokens, outputTokens })); expect(b.usd).toBeCloseTo(2 * MAX_CALL_USD, 9)
+    }
   })
   it('an answer that cannot be read is no verdict', async () => {
     for (const text of ['', 'sure!', '{"who":"ai"}', JSON.stringify(reading({ later_until: 'March' as never }))]) expect(await judgeRecord(q, new Budget(1), async () => ({ text, inputTokens: 1, outputTokens: 1 }))).toBeNull()

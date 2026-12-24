@@ -37,7 +37,7 @@ const model: AskModel = async (_s, user) => {
   return { text: JSON.stringify({ who: waiting ? 'staff' : 'ai', reason: '理由', not_a_guest: false, guest_waiting: waiting, quoted: user.includes('$6,999'), said_no: false, we_owe: false, later_until: null, quote: waiting ? 'What is the group size?' : '' }), inputTokens: 100, outputTokens: 10 }
 }
 const go = (tables: Record<string, Row[]>, o: { store?: ReturnType<typeof fakeStore>; forceDryRun?: boolean; readMail?: (c: string, m: string) => Promise<string | null>; askModel?: AskModel; runId?: string } = {}, writes: string[] = []) =>
-  runAiHandback(db(tables, writes), { now: NOW, store: (o.store ?? fakeStore()).deps, readMail: o.readMail ?? noMail, forceDryRun: o.forceDryRun, askModel: o.askModel ?? model, runId: o.runId })
+  runAiHandback(db({ ...tables, cron_run_logs: [...tables.cron_run_logs, ...(o.runId === undefined ? [{ id: 'me', job_name: 'crm-ai-handback', started_at: ago(0), summary: null }] : [])] }, writes), { now: NOW, store: (o.store ?? fakeStore()).deps, readMail: o.readMail ?? noMail, forceDryRun: o.forceDryRun, askModel: o.askModel ?? model, runId: o.runId ?? 'me' })
 const ids = (r: Awaited<ReturnType<typeof go>>) => r.clients[0].handed.map((h) => [h.contact_id, h.write])
 
 /** One run of the hourly job, as its log keeps it. */
@@ -45,8 +45,8 @@ const syncRun = (over: Record<string, unknown>) => ({ id: 's', job_name: 'messen
 
 describe('readHandbackSettings', () => {
   it('off unless written correctly in full, the money included', () => {
-    expect(readHandbackSettings({ ai_handback: LIVE })).toEqual({ mode: 'live', aiDailyUsd: 1, quietDays: 7, waitingHours: 48, dailyMax: 10 })
-    const wrong = [{}, { mode: 'live' }, { ...LIVE, mode: 'on' }, ...[0, -1, 6, '1', Number.NaN].map((v) => ({ ...LIVE, ai_daily_usd: v })), { ...LIVE, quiet_days: 1 }, { ...LIVE, quiet_days: '7' }, { ...LIVE, waiting_hours: 1 }, { ...LIVE, daily_max: -1 }]
+    expect(readHandbackSettings({ ai_handback: LIVE })).toEqual({ mode: 'live', aiDailyUsd: 1, quietDays: 7, waitingHours: 48, dailyMax: 10, timeZone: 'Pacific/Auckland' })
+    const wrong = [{}, { mode: 'live' }, { ...LIVE, mode: 'on' }, ...[0, -1, 6, '1', Number.NaN].map((v) => ({ ...LIVE, ai_daily_usd: v })), { ...LIVE, quiet_days: 1 }, { ...LIVE, quiet_days: '7' }, { ...LIVE, waiting_hours: 1 }, { ...LIVE, daily_max: -1 }, { ...LIVE, time_zone: 'Mars' }, { ...LIVE, time_zone: 1 }]
     for (const bad of [null, {}, ...wrong.map((ai_handback) => ({ ai_handback }))]) expect(readHandbackSettings(bad)).toBeNull()
   })
 })
@@ -127,8 +127,45 @@ describe('runAiHandback', () => {
     expect(await calls([spent(6 * MAX_CALL_USD)])).toMatchObject({ calls: 0, not_judged: 3 })
     expect(await calls([spent(6 * MAX_CALL_USD, { started_at: ago(1) })])).toMatchObject({ calls: 6 })
     expect(await calls([receipt(null, { started_at: ago(0.1) })])).toMatchObject({ calls: 0 })
-    expect(await calls([receipt(null, { id: 'me', started_at: ago(0) })], 'me')).toMatchObject({ calls: 6 })
+    expect(await calls([receipt(null, { id: 'mine', started_at: ago(0) })], 'mine')).toMatchObject({ calls: 6 })
+    expect(await calls([], 'lost')).toMatchObject({ calls: 0 })
+    for (const usd of [null, -8, 'x']) expect(await calls([spent(usd as never)])).toMatchObject({ calls: 0 })
+    expect(await calls([spent(6 * MAX_CALL_USD, { started_at: ago(0.9) })])).toMatchObject({ calls: 0 })
     expect(await calls([receipt({ status: 'off' }, { started_at: ago(0.1) })])).toMatchObject({ calls: 6 })
+  })
+  it('a remembered verdict dies with the record it was made on: a late mail, an edited note, a new call analysis; not with a newsletter', async () => {
+    const start = () => { const t = world(); t.contact_touchpoints.push({ id: 'n1', client_id: CLIENT, contact_id: 'a', channel: 'phone', direction: 'outbound', source: 'me_manual', source_ref: null, occurred_at: ago(11), summary: null, raw: 'will read it', metadata: {} }, { id: 'c1', client_id: CLIENT, contact_id: 'a', channel: 'phone', direction: 'outbound', source: 'twilio', source_ref: null, occurred_at: ago(11.5), summary: null, raw: null, metadata: { customer_spoke: 'yes', call_analysis_id: 'an' } }); return t }
+    const after = async (change: (t: Record<string, Row[]>) => void) => { const t = start(); t.cron_run_logs.push(receipt(await go(t, { forceDryRun: true }))); change(t); const ask = vi.fn(model); await go(t, { askModel: ask }); return ask.mock.calls.length }
+    expect(await after(() => undefined)).toBe(0)
+    expect(await after((t) => t.contact_touchpoints.push(mail('a0', 'a', 11, 'inbound', 'Please ring me about May')))).toBe(2)
+    expect(await after((t) => { t.contact_touchpoints.find((x) => x.id === 'n1')!.raw = 'she complained, wants refund' })).toBe(2)
+    expect(await after((t) => t.telephony_call_analyses.push({ id: 'an', client_id: CLIENT, summary: '客人要退款', facts: [], review_status: 'pending_review' }))).toBe(2)
+    expect(await after((t) => t.contact_touchpoints.push({ ...mail('nl', 'a', 1, 'outbound', 'News'), source: 'mailchimp' }))).toBe(0)
+  })
+  it('a mail with an old date that lands while the model reads is seen before the write', async () => {
+    const t = world(); const store = fakeStore(); const load = store.deps.loadEvents
+    store.deps.loadEvents = async (c, id) => { if (id === 'b') t.contact_touchpoints.push(mail('a9', 'a', 11, 'inbound', 'Please ring me about May')); return load(c, id) }
+    expect(ids(await go(t, { store }))).toEqual([['b', 'written'], ['a', 'skipped']])
+  })
+  it('"later" comes due, on the client\'s own calendar day, also from memory; without a date after a month', async () => {
+    const later = (until: string | null): AskModel => async (_s, u) => ({ text: JSON.stringify({ who: 'later', reason: '以后再说', not_a_guest: false, guest_waiting: false, quoted: false, said_no: false, we_owe: false, later_until: until, quote: 'What is the group size?' }), inputTokens: u.length, outputTokens: 10 })
+    const of = (r: Awaited<ReturnType<typeof go>>, id = 'a') => r.clients[0].judged.find((j) => j.contact_id === id)?.outcome
+    const t = world(); const first = await go(t, { askModel: later('2026-12-27') }); expect(of(first)).toBe('later')
+    expect(of(await go(world(), { askModel: later('2026-12-25') }))).toBe('staff') // NOW is already the 25th in Auckland
+    const old = structuredClone(first); for (const j of old.clients[0].judged) j.until = '2026-12-25'
+    t.cron_run_logs.push(receipt(old)); const ask = vi.fn(model); const second = await go(t, { askModel: ask })
+    expect(of(second)).toBe('staff'); expect(ask).not.toHaveBeenCalled()
+    const q = world(); q.contact_touchpoints = [...pair('a', 29), ...pair('b', 31)]
+    const undated = await go(q, { askModel: later(null) }); expect(of(undated)).toBe('later'); expect(of(undated, 'b')).toBe('staff')
+  })
+  it('the receipt keeps no name, address or number, but keeps dates', async () => {
+    const t = world(); t.contacts[0].display_name = 'Ann Mary'
+    const r = await go(t, { askModel: async (s, u) => { const x = await model(s, u); return { ...x, text: x.text.replace('理由', 'Mary 在 2026-12-01 留了 mary@x.co 和 +64 21 555 0100') } } })
+    expect(r.clients[0].judged.find((j) => j.contact_id === 'a')?.reason).toBe('客人 在 2026-12-01 留了 [邮箱] 和 [电话]')
+  })
+  it('after the time limit nobody new is started, and the receipt says how many are left', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValueOnce(0).mockReturnValue(181_000)
+    try { expect((await go(world())).clients[0].ai).toMatchObject({ calls: 0, not_judged: 3 }) } finally { clock.mockRestore() }
   })
   it('a model that does not answer hands nobody over', async () => {
     const store = fakeStore(); const r = await go(world(), { store, askModel: async () => { throw new Error('down') } })
