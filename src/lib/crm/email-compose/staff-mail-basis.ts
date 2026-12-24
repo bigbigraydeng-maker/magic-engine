@@ -211,7 +211,7 @@ const OUR_MOVE = /(?:\b(?:will|shall|going to)|['’]ll)\s+(?:\w+\s+){0,2}?(?:fo
 /** The talk is (also) happening where the CRM cannot see it. */
 const OTHER_CHANNEL = /\b(whats\s?app|wechat|weixin|viber|telegram|imessage|text message)\b|微信/i
 const CURRENCY = '(?:NZD|AUD|USD|SGD|EUR|GBP|RMB|CNY)'
-export const QUOTE = new RegExp(`(?:\\$|€|£|¥)\\s?\\d|\\b${CURRENCY}\\s?\\$?\\d|\\b\\d[\\d,.]*\\s?${CURRENCY}\\b|\\b\\d[\\d,]{2,}\\s*(?:per person|twin share|dollars?)`, 'i')
+const QUOTE = new RegExp(`(?:\\$|€|£|¥)\\s?\\d|\\b${CURRENCY}\\s?\\$?\\d|\\b\\d[\\d,.]*\\s?${CURRENCY}\\b|\\b\\d[\\d,]{2,}\\s*(?:per person|twin share|dollars?)`, 'i')
 /** A price cut or a campaign in the mail: it may have ended by the time we follow up. */
 const PROMO = /\b(black friday|cyber monday|boxing day|early[- ]bird|special offer|sale ends|promotions?|promo code|discount(?:s|ed)?|deals?(?!\s+with)|deduction|save \$?\d+|\$\s?\d+ off)\b/i
 /** The same, in the letter being written. */

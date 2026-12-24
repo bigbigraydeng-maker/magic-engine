@@ -1,5 +1,5 @@
 /**
- * Daily staff → AI hand-back (lib/crm/ai-takeover/handback-run.ts). Knocked by cron-dispatch-frequent at 18:40 UTC
+ * Daily staff → AI hand-back (lib/crm/ai-takeover/handback-run.ts). Knocked by the cron dispatcher at 18:40 UTC
  * (07:40 NZDT), after the stop line's 18:30 run. Switch per client: leads_config.ai_handback (no entry = untouched);
  * env CRM_AI_HANDBACK=off stops all. Receipt → cron_run_logs 'crm-ai-handback'. Manual dry run: add ?dry_run=1.
  */

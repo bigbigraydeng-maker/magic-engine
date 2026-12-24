@@ -1,93 +1,165 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { decideHandback, isMereCourtesy, type HandbackInput, type HandbackTouch } from '../handback'
+import { classifyGuestText, classifyNote, isPlainCall, mayPromise, mayQuote } from '../handback-words'
+import { decideHandback, type HandbackInput, type HandbackTouch } from '../handback'
 
 const NOW = new Date('2026-12-24T00:00:00.000Z')
 const ago = (days: number): string => new Date(NOW.getTime() - days * 86_400_000).toISOString()
 let n = 0
 const touch = (days: number, t: Partial<HandbackTouch>): HandbackTouch =>
   ({ id: `t${n++}`, channel: 'email', direction: 'inbound', source: 'microsoft_mail', occurred_at: ago(days), raw: null, summary: null, metadata: {}, ...t })
-const guestMail = (days: number, raw: string) => touch(days, { raw })
-const staffMail = (days: number, raw = 'Lovely to hear from you. Any questions, just reply.') =>
-  touch(days, { direction: 'outbound', raw, metadata: { counterparty: 'g@x.co', subject: 'Your trip' } })
+const guestMail = (days: number, raw: string, subject = 'Your trip') => touch(days, { raw, metadata: { subject: `Re: ${subject}` } })
+const staffMail = (days: number, raw = 'It is a small group, lovely to hear from you.', subject = 'Your trip') =>
+  touch(days, { direction: 'outbound', raw, metadata: { counterparty: 'g@x.co', subject } })
 const call = (days: number, metadata: Record<string, unknown>, direction: 'inbound' | 'outbound' = 'outbound') => touch(days, { channel: 'phone', source: 'twilio', direction, metadata })
+const talk = (days: number, over: Record<string, unknown> = {}) => call(days, { customer_spoke: 'yes', talk_seconds: 60, ...over })
 const note = (days: number, raw: string) => touch(days, { channel: 'phone', source: 'me_manual', direction: 'outbound', raw, metadata: { outcome: 'spoke' } })
 const run = (touches: HandbackTouch[], over: Partial<HandbackInput> = {}) => {
   const d = decideHandback({
-    now: NOW, eligible: true, booked: false, qualifiedStage: false, retail: true, hasEmail: true, staffTookBackAt: null, crmSendTimes: [],
+    now: NOW, eligible: true, booked: false, qualifiedStage: false, retail: true, emails: ['g@x.co'], names: ['Jane Smith', 'Baker', 'Lisa'], staffTookBackAt: null, crmSendTimes: [],
     touches: [...touches].sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at)), ...over,
   })
   return d.to === 'ai' ? d.rule : d.hold
 }
-const answered = () => [guestMail(12, 'What is the group size?'), staffMail(10)]
+const PLAIN = '客人表示会查看邮件。'
+const Q = 'What is the group size?'
+const answered = () => [guestMail(12, Q), staffMail(10)]
+/** Guest wrote `text`, staff answered neutrally, then silence. */
+const afterReply = (text: string) => run([guestMail(12, text), staffMail(10)])
+const afterStaff = (text: string, subject?: string) => run([guestMail(12, Q, subject), staffMail(10, text, subject)])
+const withCall = (summary: string | null, rest: HandbackTouch[] = [], meta: Record<string, unknown> = {}) => {
+  const c = talk(12, meta)
+  return run([c, ...rest], summary === null ? {} : { callSummaries: new Map([[c.id, summary]]) })
+}
 
-describe('decideHandback', () => {
+describe('decideHandback: who goes back', () => {
   it('staff answered, both sides quiet for 7 days → AI; not a moment earlier', () => {
     expect(run(answered())).toBe('staff_replied_quiet')
-    expect(run([guestMail(9, 'Hi?'), staffMail(7)])).toBe('staff_replied_quiet')
-    expect(run([guestMail(9, 'Hi?'), staffMail(6.99)])).toBe('too_soon')
+    expect(run([guestMail(9, Q), staffMail(7)])).toBe('staff_replied_quiet')
+    expect(run([guestMail(9, Q), staffMail(6.99)])).toBe('too_soon')
   })
-  it('staff never answered: a question stays with staff however old, mere courtesy goes back', () => {
-    expect(run([staffMail(30), guestMail(20, 'What is the group size?')])).toBe('waiting_staff')
-    expect(run([staffMail(30), guestMail(20, 'Please send the itinerary')])).toBe('waiting_staff')
-    expect(run([staffMail(30), guestMail(8, 'Thank you, Baker. Kind regards Jane')])).toBe('courtesy_unanswered')
+  it('staff never answered: only courtesy since our last word goes back', () => {
+    expect(run([staffMail(30), guestMail(20, Q)])).toBe('waiting_staff')
+    expect(run([staffMail(30), guestMail(8, 'Thank you, Baker. Kind regards, Jane')])).toBe('courtesy_unanswered')
     expect(run([staffMail(30), guestMail(6, 'Thank you, Baker.')])).toBe('too_soon')
   })
-  it('a new form or a missed call back after staff answered means the guest is waiting again', () => {
-    expect(run([...answered(), touch(8, { channel: 'meta_lead_form', source: 'meta_lead_form' })])).toBe('waiting_staff')
-    expect(run([...answered(), call(8, { outcome: 'missed_inbound' }, 'inbound')])).toBe('waiting_staff')
+  it('a later "Thanks" does not close an open question, in a mail or a form', () => {
+    expect(run([staffMail(30), guestMail(21, Q), guestMail(20, 'Thanks!')])).toBe('waiting_staff')
+    expect(run([touch(21, { channel: 'web_form', source: 'web_form', raw: Q }), guestMail(20, 'Thanks')])).toBe('waiting_staff')
   })
-  it('opens, bounces and auto-replies are not activity; an unanswered dial and a CRM letter restart the days', () => {
-    expect(run([...answered(), touch(2, { source: 'mailchimp', metadata: { engagement: 'click' } })])).toBe('staff_replied_quiet')
-    expect(run([...answered(), touch(2, { raw: 'Undeliverable', metadata: { automated: true } })])).toBe('staff_replied_quiet')
-    expect(run([...answered(), call(2, { outcome: 'no_answer' })])).toBe('too_soon')
-    expect(run([...answered(), staffMail(2)], { crmSendTimes: [ago(2)] })).toBe('too_soon')
+  it('"Great, thanks" to a question of ours is a yes, not courtesy', () => {
+    expect(run([staffMail(30, 'Shall we keep two seats?'), guestMail(20, 'Ok great, thanks')])).toBe('guest_unsure')
   })
-  it('a letter the CRM sent is not staff answering the guest', () => {
-    expect(run([guestMail(12, 'What is the group size?'), staffMail(10)], { crmSendTimes: [ago(10)] })).toBe('waiting_staff')
-  })
-  it('quoted stays with staff: by stage, by a price, by the word', () => {
-    expect(run(answered(), { qualifiedStage: true })).toBe('quoted')
-    expect(run([guestMail(12, 'Hi?'), staffMail(10, 'It is NZD 6,999 each.')])).toBe('quoted')
-    expect(run([guestMail(12, 'Hi?'), staffMail(10, 'Please find the quotation attached.')])).toBe('quoted')
-  })
-  it('booked, not eligible, trade, no email, never talked', () => {
-    expect(run(answered(), { booked: true })).toBe('booked')
-    expect(run(answered(), { eligible: false })).toBe('not_eligible')
-    expect(run(answered(), { retail: false })).toBe('not_retail')
-    expect(run(answered(), { hasEmail: false })).toBe('no_email')
-    expect(run([touch(20, { channel: 'meta_lead_form', source: 'meta_lead_form' }), call(10, { outcome: 'no_answer', customer_spoke: 'unclear' })])).toBe('never_talked')
-  })
-  it('a no, a "later" and a promised call stay with staff', () => {
-    expect(run([guestMail(12, 'Not interested, thanks'), staffMail(10)])).toBe('declined')
-    expect(run([guestMail(12, 'We will think about it'), staffMail(10)])).toBe('later')
-    expect(run([...answered(), note(9, 'follow up in Feb 2028')])).toBe('we_owe')
-    expect(run([...answered(), note(9, 'will get back to us next year')])).toBe('later')
-    expect(run([...answered(), touch(9, { channel: 'phone', source: 'me_manual', direction: 'outbound', raw: 'she will check our email', metadata: { outcome: 'callback_set', callback_at: ago(-3) } })])).toBe('callback')
-  })
-  it('a mail staff asked for and nobody sent is a debt; once sent it is not', () => {
-    expect(run([call(12, { customer_spoke: 'yes', talk_seconds: 60 }), note(12, 'please follow up Silk Road')])).toBe('we_owe')
-    expect(run([call(12, { customer_spoke: 'yes', talk_seconds: 60 }), note(12, 'please follow up Silk Road'), staffMail(10)])).toBe('staff_replied_quiet')
-    expect(run([guestMail(12, 'Hi?'), staffMail(10, 'I will get back to you with the details.')])).toBe('we_owe')
-  })
-  it('what we cannot read or class stays with staff', () => {
-    const cut = staffMail(10, 'x'.repeat(255))
-    expect(run([guestMail(12, 'Hi?'), cut])).toBe('mail_unread')
-    expect(run([guestMail(12, 'Hi?'), cut], { fullText: new Map([[cut.id, 'Any questions, just reply.']]) })).toBe('staff_replied_quiet')
-    expect(run([guestMail(12, 'Hi?'), cut], { fullText: new Map([[cut.id, 'The price is $6,999.']]) })).toBe('quoted')
-    expect(run([...answered(), touch(9, { channel: 'whatsapp', source: 'whatsapp', direction: 'outbound' })])).toBe('mail_unread')
-    expect(run([...answered(), note(9, 'she hung up')])).toBe('note_unsure')
-    expect(run([...answered(), call(9, { customer_spoke: 'yes', talk_seconds: 300 })])).toBe('note_unsure')
-    expect(run(answered(), { callSummaries: ['客人询问价格。'] })).toBe('note_unsure')
-    expect(run([...answered(), touch(9, { occurred_at: 'not a time' })])).toBe('unreadable_time')
-  })
-  it('a guest a person took back from the AI is not handed over again until something new happens', () => {
-    expect(run(answered(), { staffTookBackAt: ago(9) })).toBe('staff_kept')
-    expect(run(answered(), { staffTookBackAt: ago(11) })).toBe('staff_replied_quiet')
+  it('a call where the guest said they will read the mail', () => {
+    expect(withCall(PLAIN)).toBe('staff_replied_quiet')
+    expect(withCall(PLAIN, [note(12, 'please follow up 2027 brochure')])).toBe('we_owe')
+    expect(withCall(PLAIN, [note(12, 'please follow up 2027 brochure'), staffMail(10)])).toBe('staff_replied_quiet')
   })
 })
 
-describe('isMereCourtesy', () => {
-  it.each(['Thanks!', 'Thank you, Lisa', 'Received, many thanks. Kind regards Jane Smith', '谢谢，收到', 'Merry Christmas to you too'])('yes: %s', (t) => expect(isMereCourtesy(t)).toBe(true))
-  it.each(['', 'Thanks, what about May?', 'Thanks, please call me', 'Thank you. We want to go in 2027', 'Jane', '谢谢，请报价', 'Thanks but it did not arrive'])('no: %s', (t) => expect(isMereCourtesy(t)).toBe(false))
+describe('decideHandback: who stays with staff', () => {
+  it('a new form, a missed call back, or a mail answered only in another thread: the guest is waiting', () => {
+    expect(run([...answered(), touch(8, { channel: 'meta_lead_form', source: 'meta_lead_form' })])).toBe('waiting_staff')
+    expect(run([...answered(), call(8, { outcome: 'missed_inbound' }, 'inbound')])).toBe('waiting_staff')
+    expect(run([guestMail(12, Q, 'Group size'), staffMail(10, 'Lovely photos from China.', 'Newsletter')])).toBe('waiting_staff')
+  })
+  it('same moment on both sides, a CRM letter, a note, a mail to somebody else: not an answer', () => {
+    expect(run([guestMail(10, Q), staffMail(10)])).toBe('waiting_staff')
+    expect(run(answered(), { crmSendTimes: [ago(10)] })).toBe('waiting_staff')
+    expect(run([guestMail(12, Q), note(11, 'she will have a look')])).toBe('waiting_staff')
+    expect(run([guestMail(12, Q), touch(10, { direction: 'outbound', raw: 'Hello', metadata: { counterparty: 'hotel@y.co', subject: 'Your trip' } })])).toBe('waiting_staff')
+    expect(run([guestMail(12, Q), touch(10, { direction: 'outbound', raw: 'Hello', metadata: { counterparty: 'g@x.co', subject: 'FW: Your trip' } })])).toBe('waiting_staff')
+  })
+  it('opens and auto-replies are not activity; an unanswered dial and a CRM letter restart the days', () => {
+    expect(run([...answered(), touch(2, { source: 'mailchimp', metadata: { engagement: 'click' } })])).toBe('staff_replied_quiet')
+    expect(run([...answered(), touch(2, { raw: 'I am away', metadata: { automated: true, subject: 'Automatic reply: Your trip' } })])).toBe('staff_replied_quiet')
+    expect(run([...answered(), call(2, { outcome: 'no_answer' })])).toBe('too_soon')
+    expect(run([...answered(), staffMail(2)], { crmSendTimes: [ago(2)] })).toBe('too_soon')
+  })
+  it('booked, not eligible, trade, no email, qualified stage, never talked', () => {
+    expect(run(answered(), { booked: true })).toBe('booked')
+    expect(run(answered(), { eligible: false })).toBe('not_eligible')
+    expect(run(answered(), { retail: false })).toBe('not_retail')
+    expect(run(answered(), { emails: [] })).toBe('no_email')
+    expect(run(answered(), { qualifiedStage: true })).toBe('quoted')
+    expect(run([touch(20, { channel: 'meta_lead_form', source: 'meta_lead_form' }), call(10, { outcome: 'no_answer' })])).toBe('never_talked')
+  })
+  it.each([
+    'Could you please call me on Monday?', 'Could you give me a call on Friday', 'We would like to book two places', 'We would like to go ahead and book',
+    'We have already booked with another company', 'We have booked with Wendy Wu', 'We have decided to go to Japan instead', "We're not going ahead", "It's not for us",
+    "We'll decide after Christmas", 'We are away until March', 'Maybe next year', 'Not interested, thanks', '太贵了', '我们明年再去', '我们已经报了别的团',
+    'What is the price?', 'Can you quote two people for May?', 'How do I cancel?', 'Yes, thanks', 'No, thank you', 'Cancelled, thanks', 'Thanks. Call Me', 'Not Received, thanks', 'Email the brochure again, thanks', 'Thanks but it did not arrive',
+  ])('the guest wrote %j', (t) => {
+    expect(afterReply(t)).toBe('guest_unsure')
+    expect(run([guestMail(14, t), guestMail(12, 'Thanks!'), staffMail(10)])).toBe('guest_unsure')
+    expect(run([staffMail(30), guestMail(20, t)])).toBe('guest_unsure')
+  })
+  it.each(['It is 6999 per adult', 'The cost is 6,999 each for two people', 'Twin share 6999pp', 'Starting from 5,980', '每人6999纽币', '价格是5980元', 'It is NZD 6,999 each.', 'Please find the quotation attached.', `${'x '.repeat(1700)} $6,999`])(
+    'staff may have quoted: %#', (t) => { expect(run([guestMail(12, Q), touch(10, { direction: 'outbound', metadata: { counterparty: 'g@x.co', subject: 'Your trip' }, id: 'm', raw: 'short' })], { fullText: new Map([['m', t]]) })).toBe('quoted') })
+  it('a quote in the subject, in a machine-marked colleague mail, in a chat or in a note', () => {
+    expect(afterStaff('See attached.', 'Quotation: NZD 6,999')).toBe('quoted')
+    expect(run([...answered(), touch(11, { direction: 'outbound', raw: 'It is $6,999', metadata: { automated: true, counterparty: 'g@x.co' } })])).toBe('quoted')
+    expect(run([...answered(), touch(9, { channel: 'whatsapp', source: 'whatsapp', direction: 'outbound', raw: '$6,999 each' })])).toBe('quoted')
+    expect(run([...answered(), note(9, 'told her the price, 6999, will check email')])).toBe('note_unsure')
+  })
+  it.each(["I'll check with our supplier and come back", 'Let me check the flights', "I'll give you a call on Friday", 'We will send the itinerary tomorrow', '我查一下再回复您'])(
+    'we promised something: %j', (t) => expect(afterStaff(t)).toBe('we_owe'))
+  it('a mail that did not arrive', () => {
+    expect(run([...answered(), touch(9, { direction: 'outbound', raw: 'This message could not be delivered', metadata: { subject: 'Mail delivery failed: returning message', counterparty: 'g@x.co' } })])).toBe('bounced')
+    expect(run([...answered(), touch(9, { direction: 'outbound', raw: '', metadata: { subject: 'Undelivered Mail Returned to Sender', automated: true } })])).toBe('bounced')
+  })
+  it('a call we have no summary of, or one that says more', () => {
+    expect(withCall(null)).toBe('call_unsure')
+    expect(withCall(null, [], { customer_spoke: undefined, outcome: 'spoke', talk_seconds: 110 })).toBe('call_unsure')
+    expect(withCall(null, [staffMail(10)], { customer_spoke: 'unclear', talk_seconds: 300 })).toBe('call_unsure')
+    for (const s of ['客人询问价格，表示会看邮件。', '客人说已经在别家订了', '客人要求员工周五打过去', 'Guest wants a call on Friday', '客人表示已选择不去中国', '那可能是她孙女的想法']) expect(withCall(s)).toBe('call_unsure')
+    expect(withCall(PLAIN, [], { talk_seconds: 300 })).toBe('call_unsure')
+    expect(withCall(PLAIN, [note(12, 'she will check our email')], { talk_seconds: 300 })).toBe('staff_replied_quiet')
+    expect(withCall(PLAIN, [], { call_stance: 'not_now' })).toMatch(/declined|staff_replied_quiet/)
+  })
+  it('notes: anything but "will read the mail" or "send her X"', () => {
+    for (const t of ['she hung up, very angry', 'will get back to us next year', 'plan to travel 2028 will check email', 'follow up next wed after she talked to her friends', '']) expect(run([...answered(), note(9, t)])).toBe('note_unsure')
+    expect(run([...answered(), touch(9, { channel: 'phone', source: 'sheet_followup', direction: 'outbound', raw: 'she hung up, very angry' })])).toBe('note_unsure')
+    expect(run([...answered(), touch(9, { channel: 'phone', source: 'me_manual', direction: 'inbound', raw: 'she rang asking for a price' })])).toBe('note_unsure')
+    expect(run([...answered(), touch(9, { channel: 'phone', source: 'me_manual', direction: 'outbound', raw: 'she will check our email', metadata: { callback_at: ago(-3) } })])).toBe('callback')
+    expect(run([...answered(), touch(9, { channel: 'phone', source: 'me_manual', direction: 'outbound', raw: 'she will check our email', metadata: { outcome: 'not_interested' } })])).toBe('declined')
+  })
+  it('what we cannot read stays with staff', () => {
+    const cut = staffMail(10, 'x'.repeat(255))
+    expect(run([guestMail(12, Q), cut])).toBe('mail_unread')
+    expect(run([guestMail(12, Q), cut], { fullText: new Map([[cut.id, 'It is a small group.']]) })).toBe('staff_replied_quiet')
+    expect(run([guestMail(12, Q), cut], { fullText: new Map([[cut.id, `${'word '.repeat(600)}…`]]) })).toBe('mail_unread')
+    expect(run([touch(20, { channel: 'messenger', source: 'messenger' }), touch(15, { channel: 'meta_lead_form', source: 'meta_lead_form' }), staffMail(10)])).toBe('mail_unread')
+    expect(run([...answered(), touch(9, { channel: 'sms', source: 'x', raw: 'Can you call me?' })])).toBe('unreadable')
+    expect(run([...answered(), touch(9, { occurred_at: 'not a time' })])).toBe('unreadable')
+    expect(run([...answered(), guestMail(-2, 'Thanks')])).toBe('unreadable')
+  })
+  it('a guest a person took back returns only after something new from the guest', () => {
+    expect(run(answered(), { staffTookBackAt: ago(9) })).toBe('staff_kept')
+    expect(run([...answered(), call(8, { outcome: 'no_answer' })], { staffTookBackAt: ago(9) })).toBe('staff_kept')
+    expect(run(answered(), { staffTookBackAt: ago(13) })).toBe('staff_replied_quiet')
+  })
+})
+
+describe('handback words', () => {
+  const names = ['Jane Smith', 'Baker']
+  it.each(['Thanks!', 'Thank you so much, Baker', 'Received, many thanks. Kind regards, Jane Smith', 'Hi Baker\nThank you for the information\nJane\nSent from my iPhone', '谢谢，收到', 'Merry Christmas to you too'])('courtesy: %j', (t) => expect(classifyGuestText(t, names)).toBe('courtesy'))
+  it.each(['What is the group size?', 'Hi Baker, thanks. Is the tour in English?', 'Thanks. When does the tour leave, and where from?'])('question: %j', (t) => expect(classifyGuestText(t, names)).toBe('question'))
+  it.each(['', 'Jane', 'Great', 'Thanks Wendy Wu', 'Is our booking confirmed?', 'Are you able to call?'])('unsure or not a wish: %j', (t) => expect(classifyGuestText(t, names)).not.toBe('question'))
+  it('figures: years, phones and links are not a price', () => {
+    expect(mayQuote('The 2027 tour. Phone +64 9 375 1717, https://x.co/a/12345')).toBe(false)
+    expect(mayQuote('leaves 16 October 2027, 15 days')).toBe(false)
+    expect(mayQuote('from 5980')).toBe(true)
+  })
+  it('"we will be happy to help" is no promise', () => {
+    expect(mayPromise('We will be happy to help.')).toBe(false)
+    expect(mayPromise('I will send it')).toBe(true)
+  })
+  it('notes and calls', () => {
+    expect(classifyNote('please follow up Natural China 30 May 2027', 2026)).toBe('asks_mail')
+    expect(classifyNote('She answered, no questions so far, just looking', 2026)).toBe('plain')
+    expect(classifyNote('no need to follow up', 2026)).toBe('unsure')
+    expect(isPlainCall('客人表示会先看邮件。')).toBe(true)
+    expect(isPlainCall('客人提了几个问题。')).toBe(false)
+  })
 })

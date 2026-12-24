@@ -1,7 +1,8 @@
 // @vitest-environment node
 /** runAiHandback with the REAL Supabase client library over a stub network (pickup-db.ts); the store is in memory. */
 import { describe, expect, it, vi } from 'vitest'
-import { HANDBACK_ACTOR, readHandbackSettings, runAiHandback } from '../handback-run'
+import { readHandbackSettings } from '../handback-config'
+import { HANDBACK_ACTOR, runAiHandback } from '../handback-run'
 import { recordTakeover } from '../store'
 import { takeoverState } from '../state'
 import { CLIENT, OTHER, db, email, type Row } from './pickup-db'
@@ -11,8 +12,8 @@ const NOW = new Date('2026-12-24T18:40:00.000Z')
 const ago = (d: number) => new Date(NOW.getTime() - d * 86_400_000).toISOString()
 const person = (id: string, over: Row = {}): Row => ({ id, client_id: CLIENT, display_name: null, primary_email: `${id}@x.co`, primary_phone: null, do_not_contact: false, stage: 'contacted', snooze_until: null, ai_takeover_since: null, ...over })
 const mail = (id: string, who: string, d: number, direction: string, raw: string, client = CLIENT): Row =>
-  ({ id, client_id: client, contact_id: who, channel: 'email', direction, source: 'microsoft_mail', source_ref: `m-${id}`, occurred_at: ago(d), summary: null, raw, metadata: direction === 'outbound' ? { counterparty: 'g@x.co', subject: 'Trip' } : {} })
-const pair = (who: string, d: number): Row[] => [mail(`${who}1`, who, d + 2, 'inbound', 'How big is the group?'), mail(`${who}2`, who, d, 'outbound', 'Up to twenty. Any questions, just reply.')]
+  ({ id, client_id: client, contact_id: who, channel: 'email', direction, source: 'microsoft_mail', source_ref: `m-${id}`, occurred_at: ago(d), summary: null, raw, metadata: direction === 'outbound' ? { counterparty: `${who}@x.co`, subject: 'Trip' } : { subject: 'Re: Trip' } })
+const pair = (who: string, d: number): Row[] => [mail(`${who}1`, who, d + 2, 'inbound', 'What is the group size?'), mail(`${who}2`, who, d, 'outbound', 'It is a small group.')]
 
 function world(handback: unknown = { mode: 'live' }): Record<string, Row[]> {
   return {
@@ -20,8 +21,9 @@ function world(handback: unknown = { mode: 'live' }): Record<string, Row[]> {
     contacts: [person('a'), person('b'), person('q', { stage: 'quoted' }), person('t', { primary_email: 't@agency.co' }), person('w'), person('on', { ai_takeover_since: ago(3) })],
     client_pipeline_stages: ['contacted', 'quoted'].map((stage_key, i) => ({ client_id: CLIENT, stage_key, marketing_action: 'nurture', is_terminal: false, sort_order: i })),
     ad_strategy_configs: [{ client_id: CLIENT, qualified_stage_keys: ['quoted'] }],
-    contact_touchpoints: [...pair('a', 10), ...pair('b', 20), ...pair('q', 10), ...pair('t', 10), mail('w1', 'w', 9, 'inbound', 'How big is the group?'), ...pair('on', 10)],
-    contact_automation_events: [], contact_identities: [email('a')], crm_bookings: [], conversations: [], conversation_outbound_log: [], telephony_call_analyses: [],
+    contact_touchpoints: [...pair('a', 10), ...pair('b', 20), ...pair('q', 10), ...pair('t', 10), mail('w1', 'w', 9, 'inbound', 'What is the group size?'), ...pair('on', 10)],
+    contact_automation_events: [], contact_identities: [email('a')], crm_bookings: [], conversations: [], conversation_outbound_log: [],
+    platform_oauth_connections: [{ id: 'pc', client_id: CLIENT, provider: 'microsoft_mail', status: 'active', last_synced_at: ago(0.02) }], telephony_call_analyses: [],
   }
 }
 const noMail = async () => null
@@ -31,8 +33,8 @@ const ids = (r: Awaited<ReturnType<typeof go>>) => r.clients[0].handed.map((h) =
 
 describe('readHandbackSettings', () => {
   it('off unless written correctly in full', () => {
-    expect(readHandbackSettings({ ai_handback: { mode: 'live' } })).toEqual({ mode: 'live', quietDays: 7, dailyMax: 10 })
-    for (const bad of [null, {}, { ai_handback: {} }, { ai_handback: { mode: 'on' } }, { ai_handback: { mode: 'live', quiet_days: 1 } }, { ai_handback: { mode: 'live', quiet_days: '7' } }, { ai_handback: { mode: 'live', daily_max: -1 } }]) expect(readHandbackSettings(bad)).toBeNull()
+    expect(readHandbackSettings({ ai_handback: { mode: 'live' } })).toEqual({ mode: 'live', quietDays: 7, dailyMax: 10, staffNames: [] })
+    for (const bad of [null, {}, { ai_handback: {} }, { ai_handback: { mode: 'on' } }, { ai_handback: { mode: 'live', quiet_days: 1 } }, { ai_handback: { mode: 'live', quiet_days: '7' } }, { ai_handback: { mode: 'live', daily_max: -1 } }, { ai_handback: { mode: 'live', staff_names: [1] } }]) expect(readHandbackSettings(bad)).toBeNull()
   })
 })
 
@@ -81,8 +83,8 @@ describe('runAiHandback', () => {
     expect(ids(await go(t))).toEqual([])
   })
   it('a cut-off mail: the whole text decides; unreadable stays with staff', async () => {
-    const t = world(); t.contact_touchpoints = [mail('a1', 'a', 12, 'inbound', 'Hi?'), mail('a2', 'a', 10, 'outbound', 'x'.repeat(255))]
-    const read = vi.fn(async () => 'Any questions, just reply.')
+    const t = world(); t.contact_touchpoints = [mail('a1', 'a', 12, 'inbound', 'What is the group size?'), mail('a2', 'a', 10, 'outbound', 'x'.repeat(255))]
+    const read = vi.fn(async () => 'It is a small group.')
     expect(ids(await go(t, { readMail: read }))).toEqual([['a', 'written']])
     expect(read).toHaveBeenCalledWith(CLIENT, 'm-a2')
     expect((await go(t, { readMail: async () => 'It is $6,999 each.' })).clients[0].held).toEqual({ quoted: 1 })
@@ -93,6 +95,29 @@ describe('runAiHandback', () => {
     const t = world(); t.telephony_call_analyses = [{ id: 'an', client_id: CLIENT, summary: '客人询问价格。' }]
     t.contact_touchpoints.push({ id: 'c1', client_id: CLIENT, contact_id: 'a', channel: 'phone', direction: 'outbound', source: 'twilio', source_ref: null, occurred_at: ago(9), summary: null, raw: null, metadata: { customer_spoke: 'yes', talk_seconds: 40, call_analysis_id: 'an' } })
     expect(ids(await go(t))).toEqual([['b', 'written']])
+  })
+  it('a mailbox that has not synced, or is not connected: nobody is judged', async () => {
+    for (const rows of [[], [{ id: 'pc', client_id: CLIENT, provider: 'microsoft_mail', status: 'active', last_synced_at: ago(0.2) }], [{ id: 'pc', client_id: CLIENT, provider: 'microsoft_mail', status: 'active', last_synced_at: null }]]) {
+      const t = world(); t.platform_oauth_connections = rows
+      const r = await go(t); expect(r.status).toBe('partial'); expect(r.clients[0].error).toContain('同步'); expect(r.clients[0].handed).toEqual([])
+    }
+  })
+  it('do-not-contact, snoozed, a CRM letter as the only answer: held by the runner', async () => {
+    const t = world(); t.contacts[0].do_not_contact = true; t.contacts[1].snooze_until = ago(-5)
+    expect(ids(await go(t))).toEqual([])
+    const u = world(); u.conversations = [{ id: 'v', client_id: CLIENT, contact_id: 'a', channel: 'email' }]; u.conversation_outbound_log = [{ id: 'l', client_id: CLIENT, conversation_id: 'v', status: 'sent', messaging_type: 'email', created_at: ago(10) }]
+    expect(ids(await go(u))).toEqual([['b', 'written']])
+  })
+  it('a second run the same day gets no second allowance', async () => {
+    const t = world({ mode: 'live', daily_max: 1 }); t.contact_automation_events = [{ id: 'e', client_id: CLIENT, contact_id: 'zz', kind: 'ai_takeover_on', actor: HANDBACK_ACTOR, created_at: ago(0.1) }]
+    expect(ids(await go(t))).toEqual([['b', 'waiting'], ['a', 'waiting']])
+  })
+  it('the system took the guest off before (not a person): not held; more cut-off mails than the limit: not read', async () => {
+    const t = world(); t.contact_automation_events = [{ id: 'e', client_id: CLIENT, contact_id: 'a', kind: 'ai_takeover_off', actor: 'system:followup-stopline', created_at: ago(1) }]
+    expect(ids(await go(t))).toEqual([['b', 'written'], ['a', 'written']])
+    const u = world(); u.contact_touchpoints = [mail('a1', 'a', 12, 'inbound', 'What is the group size?'), ...Array.from({ length: 13 }, (_, i) => mail(`s${i}`, 'a', 10, 'outbound', 'x'.repeat(255)))]
+    const read = vi.fn(async () => 'It is a small group.')
+    expect((await go(u, { readMail: read })).clients[0].held).toEqual({ mail_unread: 1 }); expect(read).not.toHaveBeenCalled()
   })
   it('without the client\'s qualified stages nobody is judged', async () => {
     const t = world(); t.ad_strategy_configs = []

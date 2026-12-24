@@ -153,3 +153,29 @@ describe('runStopline', () => {
     expect(store.mirror.get(`${CLIENT}/${P}`)).toBeNull()
   })
 })
+
+describe('runStopline: around the staff → AI hand-back', () => {
+  const mail = (over: Record<string, unknown>) => ({ id: 'm1', client_id: CLIENT, contact_id: P, channel: 'email', direction: 'inbound', summary: null, raw: 'Can you call me today?', source: 'microsoft_mail', metadata: { subject: 'Re: Trip' }, ...over })
+  const stop = async (extra: (since: string) => Partial<Tables>) => {
+    const store = fakeStore(); const since = await onSince(store)
+    const r = await runStopline(db(tables(since, extra(since)), []), { dryRun: true, now: NOW, store: store.deps })
+    return r.clients[0].stopped.map((s) => s.rule)
+  }
+  const live = { clients: [{ id: CLIENT, leads_config: { ai_handback: { mode: 'live' } } }], ad_strategy_configs: [{ client_id: CLIENT, qualified_stage_keys: ['contacted'] }] }
+  it('a reply written before the mark that reached us after it brings the guest back', async () => {
+    expect(await stop((s) => ({ contact_touchpoints: [mail({ occurred_at: later(s, -20), created_at: later(s, 30) })] }))).toEqual(['came_back'])
+    expect(await stop((s) => ({ contact_touchpoints: [mail({ occurred_at: later(s, -20), created_at: later(s, -10) })] }))).toEqual([])
+    expect(await stop((s) => ({ contact_touchpoints: [mail({ occurred_at: later(s, -60 * 72), created_at: later(s, 30) })] }))).toEqual([])
+  })
+  it('a guest in a qualified stage goes back to staff, only where the hand-back is live', async () => {
+    expect(await stop(() => live)).toEqual(['quoted'])
+    expect(await stop(() => ({ ...live, clients: [{ id: CLIENT, leads_config: { ai_handback: { mode: 'dry_run' } } }] }))).toEqual([])
+  })
+  it('staff writing to the guest takes them back; a CRM letter or the mail at the mark itself does not', async () => {
+    const cfg = { ...live, ad_strategy_configs: [] }
+    const out = (s: string, min: number) => mail({ direction: 'outbound', raw: 'Hello', metadata: { counterparty: 'g@x.co', subject: 'Trip' }, occurred_at: later(s, min), created_at: later(s, min) })
+    expect(await stop((s) => ({ ...cfg, contact_touchpoints: [out(s, 300)] }))).toEqual(['staff_wrote'])
+    expect(await stop((s) => ({ ...cfg, contact_touchpoints: [out(s, 5)] }))).toEqual([])
+    expect(await stop((s) => ({ ...cfg, contact_touchpoints: [out(s, 300)], conversations: [{ id: 'v', client_id: CLIENT, contact_id: P, channel: 'email' }], conversation_outbound_log: [{ id: 'l', client_id: CLIENT, conversation_id: 'v', status: 'sent', created_at: later(s, 300) }] }))).toEqual([])
+  })
+})

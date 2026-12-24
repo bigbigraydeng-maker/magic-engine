@@ -3,31 +3,29 @@
  *
  * PM 2026-12-23: a guest who replies goes to staff (stop-line.ts); once staff has answered and nothing happened on
  * either side for N days, the guest goes back to the AI. A guest who was quoted always stays with staff.
- * PM 2026-12-24 ("转"): a guest staff never answered also goes back after N days, but only when the guest's last words
- * are mere courtesy ("thanks, received"). A question or a request stays with staff, who are chased.
+ * PM 2026-12-24 ("转"): a guest staff never answered also goes back after N days, but only when all the guest wrote
+ * since staff's last word is mere courtesy. A question or a request stays with staff, who are chased.
  *
- * Every doubt keeps the guest with staff: an unreadable time, a mail we only have the start of, words we cannot class.
- * A staff note asking for a mail that never went out ('we_owe') is a debt to the guest, not silence.
- * `touches` must be in time order.
- * Mail opens, bounces, auto-replies and machine sends are not activity of either side; a letter released from the CRM
- * is activity (it restarts the quiet days) but is not staff answering the guest.
+ * Positive evidence only: the WHOLE record is read, and every guest message, staff mail, note and call in it must be of
+ * a kind handback-words.ts knows to be harmless. One item we cannot read or class, and the guest stays with staff.
+ * Mail opens, auto-replies and machine sends are not activity of either side; a letter released from the CRM restarts
+ * the quiet days but is not staff answering the guest. A staff note is not an answer to something the guest wrote.
  */
 
 import { buildTouchpointLike } from '@/lib/crm/contact-model'
-import { REENGAGE_EXTRA_STOP } from '@/lib/crm/dnc-reengage'
+import { isAutomatedTouch } from '@/lib/crm/automated-touch'
 import { mayBeTruncatedPreview, trimQuotedReply } from '@/lib/crm/email-full-body'
-import { ourMovePromised, QUOTE } from '@/lib/crm/email-compose/staff-mail-basis'
-import { classifyRefusalScope } from '@/lib/crm/refusal-scope'
 import { isStaffPersonalMail, sentByCrm } from '@/lib/crm/staff-personal-mail'
-import { customerCameBack, toReengageTouchRow, type CameBackRow } from './came-back'
-import { customerSpokeOf } from '@/lib/crm/customer-spoke'
-import { callReach, isSystemCall, noteSaysReached } from './call-reach'
+import type { CameBackRow } from './came-back'
+import { callReach, isSystemCall } from './call-reach'
+import { classifyGuestText, classifyNote, isBounce, isPlainCall, mayPromise, mayQuote } from './handback-words'
 
 export type HandbackRule = 'staff_replied_quiet' | 'courtesy_unanswered'
 
 export type HandbackHold =
-  | 'not_eligible' | 'booked' | 'quoted' | 'not_retail' | 'no_email' | 'declined' | 'later' | 'callback'
-  | 'staff_kept' | 'we_owe' | 'waiting_staff' | 'too_soon' | 'never_talked' | 'mail_unread' | 'note_unsure' | 'unreadable_time'
+  | 'not_eligible' | 'booked' | 'quoted' | 'not_retail' | 'no_email' | 'declined' | 'callback' | 'bounced'
+  | 'staff_kept' | 'we_owe' | 'waiting_staff' | 'too_soon' | 'never_talked'
+  | 'mail_unread' | 'guest_unsure' | 'note_unsure' | 'call_unsure' | 'unreadable'
 
 export interface HandbackTouch extends CameBackRow { id: string }
 
@@ -41,14 +39,18 @@ export interface HandbackInput {
   qualifiedStage: boolean
   /** An end customer: not the client's own staff, not trade. */
   retail: boolean
-  hasEmail: boolean
+  /** Every address on record for this guest, lower case. */
+  emails: readonly string[]
+  /** The guest's own name and the names staff sign with: a name after "thanks" is still courtesy. */
+  names: readonly string[]
   /** When a person (not the system) last took the guest back from the AI. */
   staffTookBackAt: string | null
+  /** The guest's whole record. */
   touches: readonly HandbackTouch[]
   /** Mails the CRM itself sent (send log), to tell them from staff's own mails. */
   crmSendTimes: readonly string[]
-  /** Summaries of the calls with this guest (call analysis), when there are any. */
-  callSummaries?: readonly string[]
+  /** touch id → summary of that call. */
+  callSummaries?: ReadonlyMap<string, string>
   /** touch id → whole mail text, for mails the sync only kept the start of. */
   fullText?: ReadonlyMap<string, string>
 }
@@ -61,132 +63,142 @@ export type HandbackDecision =
   | { to: 'staff'; hold: HandbackHold }
 
 const DAY_MS = 86_400_000
+const FORMS: ReadonlySet<string> = new Set(['meta_lead_form', 'web_form'])
+const CHATS: ReadonlySet<string> = new Set(['whatsapp', 'messenger'])
+/** A talk this long that nobody wrote down needs a person, whatever its summary says. */
 const LONG_TALK_SECONDS = 120
-const EPOCH = '1970-01-01T00:00:00.000Z'
-
-/** Talk of a quote without a figure ("quotation attached"), in staff's mails and notes. */
-const QUOTE_WORDS = /\b(quot(?:e|es|ed|ation|ations|ing)|invoice|deposit)\b|报价|报了价|定金/i
-/** "Later": the guest named their own time. */
-const LATER = /\b(next year|later (?:in|this|on)|get back to you|come back to you|be in touch|contact you|let you know|not (?:right )?now|at (?:this|the) (?:stage|moment)|in the future|on hold|down the track|think about it|still (?:deciding|thinking)|not ready)\b|以后|过段时间|考虑一下|再说|再联系/i
-
-const COURTESY = [
-  /\bsent from my \w+(?: \w+)?\b/gi, /\bget outlook for \w+\b/gi,
-  /\b(?:kia ora|ngā mihi|nga mihi|hello|hi|hey|dear|good (?:morning|afternoon|evening))\b/gi,
-  /\b(?:thank you|thankyou|thanks|many thanks|thx|cheers|much appreciated|appreciate it|appreciated)\b/gi,
-  /\b(?:(?:kind|warm|best|kindest|warmest) )?(?:regards|wishes)\b/gi,
-  /\b(?:have a (?:great|good|lovely|nice) (?:day|week|weekend|evening|christmas)|(?:merry|happy) (?:christmas|new year|holidays))\b/gi,
-  /\b(?:received|got (?:it|this|that)|noted|ok|okay|great|perfect|lovely|wonderful|awesome|all good|no worries|you too|same to you)\b/gi,
-  /\b(?:for (?:the|your)|email|e-?mail|information|info|brochure|catalogue|catalog|itinerary|reply|help|prompt|quick|response|so much|very much|again|and|the|your|that|this|too|to|you|it|a lot|sending|all)\b/gi,
-  /谢谢|多谢|感谢|收到|好的|您好|你好|圣诞快乐|新年快乐|辛苦了/g,
-]
-
-/** A staff note that asks for something to be sent or done: still owed until a mail goes out after it. */
-const NOTE_ASKS = /\b(follow(?:ing)?[\s-]?u[po]p?|send|email (?:her|him|them)|will email)\b|跟进|发送|下一步/i
-/** The guest named their own time in a staff note, or a travel year that is not the coming one. */
-const NOTE_LATER = /\b(call(?:ing)? (?:us )?back|get back|next year|after (?:christmas|new year)|won'?t travel|20(?:2[89]|3\d)|1[28] months|months)\b|明年|年后|以后/i
-/** Notes that say plainly the talk ended with "I'll look at your mail" or "just looking". Any other note needs a person. */
-const NOTE_PLAIN = /\b(check (?:our|the|her|his) (?:e-?mail|details)|check (?:the details in )?(?:our|the) e-?mail|have a look|look first|just (?:looking|browsing)|no questions|will consider|sent (?:through )?an e-?mail|prefers e-?mail)\b/i
-/** …unless it also says something a letter must not walk into. */
-const NOTE_TROUBLE = /\b(hang|hung|wrong number|no need|not aware|complain\w*|consent|recorded|hospital|sick|passed away|already (?:booked|been)|only|airfare|visa|don'?t|doesn'?t)\b|投诉|挂断|不需要/i
-
-/** A call summary that says more than "will look at the mail": a price asked, a call promised, a no, someone else's plan. */
-const CALL_NEEDS_PERSON = /价格|报价|费用|多少钱|回电给|会回电|约定|点(?:左右)?可以|WhatsApp|Messenger|不需要|不去|不感兴趣|没兴趣|不考虑|投诉|客人不在|孙女|女儿|儿子|\b(?:price|cost|not interested|call back)\b/i
-
-/** Nothing but courtesy: no question, no figure, and at most a name left over. Anything else is not courtesy. */
-export function isMereCourtesy(text: string | null | undefined): boolean {
-  const t = trimQuotedReply(text ?? '').trim()
-  if (t === '' || t.length > 300 || /[?？\d$]/.test(t)) return false
-  const rest = COURTESY.reduce((s, re) => s.replace(re, ' '), t).replace(/[\s\p{P}\p{S}]+/gu, ' ').trim()
-  if (rest === '') return rest !== t
-  const words = rest.split(' ')
-  return rest !== t && words.length <= 3 && words.every((w) => /^\p{Lu}[\p{L}'’-]*$/u.test(w))
-}
-
-function ms(v: string | null): number {
-  return v === null ? Number.NaN : Date.parse(v)
-}
 
 const hold = (h: HandbackHold): HandbackDecision => ({ to: 'staff', hold: h })
+const subjectOf = (t: HandbackTouch): string | null => (typeof t.metadata?.subject === 'string' ? t.metadata.subject : null)
+/** One mail thread = one subject, reply marks aside. */
+const threadOf = (t: HandbackTouch): string => (subjectOf(t) ?? '').toLowerCase().replace(/^(?:\s*(?:re|fw|fwd|回复|答复)\s*[:：])+/i, '').replace(/\s+/g, ' ').trim()
+
+interface Reading {
+  /** Last thing either side did. */
+  activity: number
+  /** Last thing the guest did (wrote, filled a form, rang, talked). */
+  guestAt: number
+  /** Written guest items, in time order. */
+  written: Array<{ t: HandbackTouch; at: number; kind: 'courtesy' | 'question' | 'form' }>
+  answers: Array<{ t: HandbackTouch; at: number }>
+  notes: Array<{ at: number; kind: 'plain' | 'asks_mail' }>
+  longTalks: number[]
+  mailedAt: number
+  callbackAt: number
+  talked: boolean
+  promised: boolean
+}
+
+/** Read the whole record; the first item that is not known to be harmless decides. */
+function readRecord(input: HandbackInput): Reading | HandbackHold {
+  const r: Reading = { activity: -Infinity, guestAt: -Infinity, written: [], answers: [], notes: [], longTalks: [], mailedAt: -Infinity, callbackAt: -Infinity, talked: false, promised: false }
+  const known = new Set(input.emails.map((e) => e.trim().toLowerCase()))
+  const at = (t: HandbackTouch): number => Date.parse(t.occurred_at)
+  if (input.touches.some((t) => Number.isNaN(at(t)) || at(t) > input.now.getTime() + 5 * 60_000)) return 'unreadable'
+  const year = input.now.getUTCFullYear()
+  let lastPromise = -Infinity
+
+  for (const t of [...input.touches].sort((a, b) => at(a) - at(b))) {
+    if (t.source === 'mailchimp') continue
+    const when = at(t)
+    const like = buildTouchpointLike({ contact_id: '', channel: t.channel, direction: t.direction, occurred_at: t.occurred_at, source: t.source, raw: t.raw, metadata: t.metadata })
+    if (like.engagement || like.action) continue
+    const text = trimQuotedReply(input.fullText?.get(t.id) ?? t.raw ?? '', Number.MAX_SAFE_INTEGER)
+    const cut = t.channel === 'email' && (input.fullText?.has(t.id) ? text.endsWith('…') : mayBeTruncatedPreview(t.raw))
+    const automated = isAutomatedTouch(t.source, t.metadata)
+    if (like.outcome === 'not_interested' || like.outcome === 'not_interested_now' || like.callStance) return 'declined'
+    if (like.callbackAt) r.callbackAt = Math.max(r.callbackAt, Date.parse(like.callbackAt))
+
+    if (t.channel === 'email' && t.direction === 'outbound') {
+      if (isBounce(subjectOf(t), text)) return 'bounced'
+      if (mayQuote(`${subjectOf(t) ?? ''}\n${text}`)) return 'quoted'
+      const crm = sentByCrm(when, input.crmSendTimes)
+      if (cut && !crm) return 'mail_unread'
+      if (automated) continue
+      r.mailedAt = Math.max(r.mailedAt, when)
+      const to = typeof t.metadata?.counterparty === 'string' ? t.metadata.counterparty.trim().toLowerCase() : null
+      if (!crm && isStaffPersonalMail(t) && to !== null && known.has(to)) {
+        r.answers.push({ t, at: when })
+        if (mayPromise(text)) lastPromise = when
+      }
+      r.activity = Math.max(r.activity, when)
+      continue
+    }
+    if (automated) continue
+    r.activity = Math.max(r.activity, when)
+
+    if (FORMS.has(t.channel)) {
+      // A bare lead form is an enquiry; words typed into a form are something the guest wrote to us.
+      if (text !== '' && classifyGuestText(text, input.names) === 'unsure') return 'guest_unsure'
+      r.written.push({ t, at: when, kind: 'form' })
+      r.guestAt = Math.max(r.guestAt, when)
+    } else if (t.channel === 'phone' && isSystemCall(t.source)) {
+      const reach = callReach(t.metadata)
+      if (reach === 'not_reached') {
+        // The guest rang and nobody spoke with them: they are waiting for us.
+        if (t.direction === 'inbound') { r.written.push({ t, at: when, kind: 'form' }); r.guestAt = Math.max(r.guestAt, when) }
+        continue
+      }
+      const summary = input.callSummaries?.get(t.id)
+      if (summary === undefined || !isPlainCall(summary)) return 'call_unsure'
+      if (Number(t.metadata?.talk_seconds) >= LONG_TALK_SECONDS) r.longTalks.push(when)
+      r.answers.push({ t, at: when })
+      r.guestAt = Math.max(r.guestAt, when)
+      r.talked = true
+    } else if (t.channel === 'phone') {
+      if (t.direction === 'inbound') return 'note_unsure'
+      if (like.outcome === 'no_answer' && (text === '' || /^(?:left (?:a |the )?(?:voice ?)?(?:message|mail)|voice ?mail|no answer)[.\s]*$/i.test(text))) continue
+      const kind = classifyNote(text, year)
+      if (kind === 'unsure') return 'note_unsure'
+      r.notes.push({ at: when, kind })
+    } else if (t.channel === 'email' || CHATS.has(t.channel)) {
+      if (text === '' || cut) return 'mail_unread'
+      if (t.direction === 'inbound') {
+        const kind = classifyGuestText(text, input.names)
+        if (kind === 'unsure') return 'guest_unsure'
+        r.written.push({ t, at: when, kind })
+        r.guestAt = Math.max(r.guestAt, when)
+        r.talked = true
+      } else {
+        if (mayQuote(text)) return 'quoted'
+        if (mayPromise(text)) lastPromise = when
+        r.answers.push({ t, at: when })
+      }
+    } else {
+      return 'unreadable'
+    }
+  }
+  r.promised = r.answers.length > 0 && lastPromise === r.answers[r.answers.length - 1].at
+  return r
+}
 
 export function decideHandback(input: HandbackInput, cfg: HandbackConfig = DEFAULT_HANDBACK_CONFIG): HandbackDecision {
   if (input.booked) return hold('booked')
   if (!input.eligible) return hold('not_eligible')
   if (!input.retail) return hold('not_retail')
-  if (!input.hasEmail) return hold('no_email')
+  if (input.emails.length === 0) return hold('no_email')
   if (input.qualifiedStage) return hold('quoted')
-  if (input.touches.some((t) => Number.isNaN(ms(t.occurred_at)) || ms(t.occurred_at) > input.now.getTime() + 5 * 60_000)) return hold('unreadable_time')
 
-  const textOf = (t: HandbackTouch): string => trimQuotedReply(input.fullText?.get(t.id) ?? t.raw ?? t.summary ?? '')
-  const isCut = (t: HandbackTouch): boolean => t.channel === 'email' && !input.fullText?.has(t.id) && mayBeTruncatedPreview(t.raw)
-  const phone = input.touches.filter((t) => t.channel === 'phone').map((t) => ({ source: t.source, occurredAt: t.occurred_at, metadata: t.metadata }))
+  const r = readRecord(input)
+  if (typeof r === 'string') return hold(r)
+  if (!r.talked) return hold('never_talked')
+  const ask = r.notes.filter((n) => n.kind === 'asks_mail').pop()
+  if (r.promised || (ask !== undefined && r.mailedAt <= ask.at)) return hold('we_owe')
+  if (r.longTalks.some((at) => !r.notes.some((n) => Math.abs(n.at - at) < DAY_MS))) return hold('call_unsure')
+  const lastAnswer = r.answers.length > 0 ? r.answers[r.answers.length - 1] : null
+  if (r.callbackAt > (lastAnswer?.at ?? -Infinity)) return hold('callback')
+  // Taken back by a person: only something new from the guest puts the AI back in the picture.
+  if (input.staffTookBackAt !== null && !(Date.parse(input.staffTookBackAt) < r.guestAt)) return hold('staff_kept')
 
-  let activity = Number.NaN
-  let guest: HandbackTouch | null = null
-  let reply: HandbackTouch | null = null
-  let guestSpoke = false
-  let callback = Number.NaN
-  const ours: HandbackTouch[] = []
-  const notes: HandbackTouch[] = []
-  const longTalks: number[] = []
-  let mailedAt = Number.NEGATIVE_INFINITY
-  const later = (a: HandbackTouch | null, b: HandbackTouch): HandbackTouch => (a === null || ms(b.occurred_at) >= ms(a.occurred_at) ? b : a)
+  /** Something the guest wrote is answered by a later chat or call, or by a later mail in the same thread. */
+  const open = r.written.filter((w) => w.kind !== 'courtesy' && !r.answers.some((a) => a.at > w.at && (w.t.channel !== 'email' || a.t.channel !== 'email' || threadOf(a.t) === threadOf(w.t))))
+  if (open.length > 0) return hold('waiting_staff')
+  const answered = lastAnswer !== null && !r.written.some((w) => w.at >= lastAnswer.at)
+  // Courtesy after a question of ours ("Shall I hold two seats?" – "Great, thanks") is a yes, not courtesy.
+  if (!answered && lastAnswer !== null && /[?？]/.test(input.fullText?.get(lastAnswer.t.id) ?? lastAnswer.t.raw ?? '')) return hold('guest_unsure')
+  if (input.now.getTime() - r.activity < cfg.quietDays * DAY_MS) return hold('too_soon')
 
-  for (const t of input.touches) {
-    const like = buildTouchpointLike({ contact_id: '', channel: t.channel, direction: t.direction, occurred_at: t.occurred_at, source: t.source, raw: t.raw, metadata: t.metadata })
-    if (like.automated || like.engagement || like.action) continue
-    const at = ms(t.occurred_at)
-    if (like.callbackAt && !(ms(like.callbackAt) <= callback)) callback = ms(like.callbackAt)
-    // 'unclear' (a pick-up of a few seconds, a voicemail) is not a talk here: those guests are the pickup rule's.
-    const reachedCall = isSystemCall(t.source) && callReach(t.metadata) === 'reached' && customerSpokeOf(t.metadata ?? {}) !== 'unclear'
-    if (reachedCall && Number(t.metadata?.talk_seconds) >= LONG_TALK_SECONDS) longTalks.push(at)
-    if (t.direction === 'inbound') {
-      if (like.outcome === 'not_interested' || like.outcome === 'not_interested_now' || (!isSystemCall(t.source) && (REENGAGE_EXTRA_STOP.test(textOf(t)) || classifyRefusalScope(textOf(t)) !== 'none'))) return hold('declined')
-      if (reachedCall) { reply = later(reply, t); guestSpoke = true; activity = Math.max(at, activity || at); if (like.callStance) return hold('later'); continue }
-      const kind = customerCameBack([toReengageTouchRow(t)], EPOCH, input.now)?.kind
-      if (kind === undefined) continue
-      if (kind !== 'form' && kind !== 'web_form') guestSpoke = true
-      guest = later(guest, t)
-    } else {
-      if (like.outcome === 'not_interested' || like.outcome === 'not_interested_now' || like.callStance) return hold('declined')
-      if (!isSystemCall(t.source)) ours.push(t)
-      if (t.channel === 'phone' && !isSystemCall(t.source)) notes.push(t)
-      if (t.channel === 'email') mailedAt = Math.max(mailedAt, at)
-      const mail = isStaffPersonalMail(t) && !sentByCrm(at, input.crmSendTimes)
-      const chat = t.channel === 'whatsapp' || t.channel === 'messenger'
-      const note = t.source === 'me_manual' && t.channel === 'phone' && noteSaysReached({ source: t.source, occurredAt: t.occurred_at, metadata: t.metadata }, phone)
-      if (reachedCall || note) guestSpoke = true
-      if (mail || chat || reachedCall || note) reply = later(reply, t)
-    }
-    activity = Math.max(at, activity || at)
-  }
-
-  if (!guestSpoke) return hold('never_talked')
-  if (ours.some((t) => QUOTE.test(textOf(t)) || QUOTE_WORDS.test(textOf(t)))) return hold('quoted')
-  if (guest !== null && LATER.test(textOf(guest))) return hold('later')
-  const latestAsk = notes.filter((t) => NOTE_ASKS.test(textOf(t))).pop()
-  if (latestAsk !== undefined && mailedAt < ms(latestAsk.occurred_at)) return hold('we_owe')
-  if (notes.some((t) => NOTE_LATER.test(textOf(t)))) return hold('later')
-  const unsure = (t: HandbackTouch): boolean => NOTE_TROUBLE.test(textOf(t)) || !(NOTE_PLAIN.test(textOf(t)) || NOTE_ASKS.test(textOf(t)))
-  if (notes.some((t) => t.source === 'me_manual' && textOf(t) !== '' && unsure(t))) return hold('note_unsure')
-  // A chat we only know took place, since the latest enquiry: nobody can tell what was said.
-  const formAt = Math.max(Number.NEGATIVE_INFINITY, ...input.touches.filter((t) => t.direction === 'inbound' && (t.channel === 'meta_lead_form' || t.channel === 'web_form')).map((t) => ms(t.occurred_at)))
-  if (input.touches.some((t) => (t.channel === 'whatsapp' || t.channel === 'messenger') && (t.raw ?? '').trim() === '' && ms(t.occurred_at) > formAt)) return hold('mail_unread')
-  if ((input.callSummaries ?? []).some((x) => CALL_NEEDS_PERSON.test(x))) return hold('note_unsure')
-  // A real conversation nobody wrote down.
-  if (longTalks.some((at) => !notes.some((n) => Math.abs(ms(n.occurred_at) - at) < DAY_MS))) return hold('note_unsure')
-  if (!Number.isNaN(callback) && !(reply !== null && ms(reply.occurred_at) > callback)) return hold('callback')
-  if (input.staffTookBackAt !== null && !(ms(input.staffTookBackAt) < activity)) return hold('staff_kept')
-
-  const answered = reply !== null && (guest === null || ms(reply.occurred_at) >= ms(guest.occurred_at))
-  const courtesy = guest !== null && !isCut(guest) && isMereCourtesy(textOf(guest))
-  if (!answered && !courtesy) return hold('waiting_staff')
-  if (input.now.getTime() - activity < cfg.quietDays * DAY_MS) return hold('too_soon')
-  if (reply !== null && ourMovePromised(textOf(reply)) !== null) return hold('we_owe')
-  // Prices or "I'll decide later" may sit in the part of a mail we do not have.
-  const crmLetter = (t: HandbackTouch): boolean => t.channel === 'email' && sentByCrm(ms(t.occurred_at), input.crmSendTimes)
-  if (ours.some((t) => isCut(t) && !crmLetter(t)) || (guest !== null && isCut(guest))) return hold('mail_unread')
-
-  const lastActivityAt = new Date(activity).toISOString()
+  const lastActivityAt = new Date(r.activity).toISOString()
   return answered
     ? { to: 'ai', rule: 'staff_replied_quiet', lastActivityAt, why: `员工回过客人，之后双方 ${cfg.quietDays} 天没有动静，转回 AI 跟进；客人一回复会自动转回员工。` }
     : { to: 'ai', rule: 'courtesy_unanswered', lastActivityAt, why: `客人最后只是道谢或说收到，${cfg.quietDays} 天没有新动静，转回 AI 跟进；客人一回复会自动转回员工。` }

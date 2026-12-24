@@ -19,6 +19,9 @@ import { createTakeoverStore } from './prod'
 import { recordTakeover, type TakeoverStoreDeps } from './store'
 import { takeoverState } from './state'
 import { STOPLINE_ACTOR_ID } from './actions'
+import { isStaffPersonalMail, sentByCrm } from '@/lib/crm/staff-personal-mail'
+import { loadSendTimesFromLog } from '@/lib/crm/followup-progress/letter-list-prod'
+import { readHandbackSettings } from './handback-config'
 import { decideStopLine, type StaffTouch, type StopRule } from './stop-line'
 
 export const STOPLINE_JOB = 'crm-followup-stopline'
@@ -28,6 +31,10 @@ export const STOPLINE_EVENT = 'crm.followup_stopline.checked'
 export const STOPLINE_EVENT_DUE = 'crm.followup_stopline.due'
 
 const CHUNK = 100
+/** A mail can reach us after takeover-on though it was written before it: this far back, arrival time counts. */
+const LATE_ARRIVAL_MS = 48 * 3_600_000
+/** The mail that started the takeover is stamped around it. */
+const SAME_SEND_SLACK_MS = 30 * 60_000
 
 export interface GuestRow {
   id: string
@@ -39,6 +46,7 @@ export interface GuestRow {
 export interface TouchRow extends CameBackRow {
   id: string
   contact_id: string
+  created_at?: string | null
 }
 
 export interface StoplineGuestResult {
@@ -96,12 +104,12 @@ export async function loadClientInputs(sb: SupabaseClient, clientId: string) {
     sb.from('client_pipeline_stages').select('stage_key, label, marketing_action, is_terminal')
       .eq('client_id', clientId).order('sort_order', { ascending: true }).range(from, to),
   )
-  if (guests.length === 0) return { guests, stages, touches: [], bookings: [] }
+  if (guests.length === 0) return { guests, stages, touches: [], bookings: [], handback: null }
   const ids = guests.map((g) => g.id)
   // The whole history of these guests, not only after takeover-on: the do-not-contact verdict needs older
   // corrections (dnc_cleared) to outrank a stale contacts.do_not_contact flag.
   const touchParts = await Promise.all(chunks(ids).map((part) => fetchAll<TouchRow>((from, to) =>
-    sb.from('contact_touchpoints').select('id, contact_id, channel, direction, occurred_at, summary, raw, metadata, source')
+    sb.from('contact_touchpoints').select('id, contact_id, channel, direction, occurred_at, created_at, summary, raw, metadata, source')
       .eq('client_id', clientId).in('contact_id', part)
       .order('occurred_at', { ascending: true }).order('id', { ascending: true }).range(from, to),
   )))
@@ -109,7 +117,21 @@ export async function loadClientInputs(sb: SupabaseClient, clientId: string) {
     sb.from('crm_bookings').select('id, contact_id').eq('client_id', clientId).eq('status', 'active')
       .in('contact_id', part).order('id', { ascending: true }).range(from, to),
   )))
-  return { guests, stages, touches: touchParts.flat(), bookings: bookingParts.flat() }
+  return { guests, stages, touches: touchParts.flat(), bookings: bookingParts.flat(), handback: await loadHandbackFacts(sb, clientId, ids) }
+}
+
+/** What the two extra rules need, for a client whose staff → AI hand-back is live; null = those rules do not apply. */
+async function loadHandbackFacts(sb: SupabaseClient, clientId: string, ids: readonly string[]): Promise<{ qualifiedKeys: Set<string>; sendTimes: Map<string, string[]> } | null> {
+  const rows = await fetchAll<{ id: string; leads_config: unknown }>((from, to) =>
+    sb.from('clients').select('id, leads_config').eq('id', clientId).order('id', { ascending: true }).range(from, to))
+  if (readHandbackSettings(rows[0]?.leads_config)?.mode !== 'live') return null
+  const cfg = await fetchAll<{ qualified_stage_keys: unknown }>((from, to) =>
+    sb.from('ad_strategy_configs').select('qualified_stage_keys').eq('client_id', clientId).order('client_id', { ascending: true }).range(from, to))
+  const keys = cfg[0]?.qualified_stage_keys
+  return {
+    qualifiedKeys: new Set(Array.isArray(keys) ? keys.filter((k): k is string => typeof k === 'string') : []),
+    sendTimes: await loadSendTimesFromLog(sb, clientId, ids),
+  }
 }
 
 export type StopLineInputs = Awaited<ReturnType<typeof loadClientInputs>>
@@ -118,6 +140,7 @@ export interface StopLineContext {
   stageOf: Map<string, StageRow>
   touchesOf: Map<string, TouchRow[]>
   bookingOf: Map<string, { id: string; contact_id: string }>
+  handback: StopLineInputs['handback']
 }
 
 /** Index one client's inputs by guest. */
@@ -128,6 +151,7 @@ export function stopLineContext(inputs: StopLineInputs): StopLineContext {
     stageOf: new Map(inputs.stages.map((s) => [s.stage_key, s])),
     touchesOf,
     bookingOf: new Map(inputs.bookings.map((b) => [b.contact_id, b])),
+    handback: inputs.handback,
   }
 }
 
@@ -137,6 +161,13 @@ export function stopDecisionFor(g: GuestRow, ctx: StopLineContext, now: Date): R
   const sinceMs = Date.parse(g.ai_takeover_since)
   const all = ctx.touchesOf.get(g.id) ?? []
   const mine = all.filter((t) => Date.parse(t.occurred_at) > sinceMs)
+  // Written before takeover-on, but it reached us after it: the guest did come back; its arrival is when we knew.
+  const late = all.filter((t) => {
+    const at = Date.parse(t.occurred_at)
+    return t.direction === 'inbound' && at <= sinceMs && at > sinceMs - LATE_ARRIVAL_MS && Date.parse(t.created_at ?? '') > sinceMs
+  }).map((t) => ({ ...t, occurred_at: t.created_at as string }))
+  const hb = ctx.handback
+  const staffMail = hb === null ? undefined : mine.find((t) => isStaffPersonalMail(t) && Date.parse(t.occurred_at) > sinceMs + SAME_SEND_SLACK_MS && !sentByCrm(Date.parse(t.occurred_at), hb.sendTimes.get(g.id) ?? []))
   const stageRow = g.stage ? ctx.stageOf.get(g.stage) : undefined
   return decideStopLine({
     since: g.ai_takeover_since,
@@ -154,7 +185,9 @@ export function stopDecisionFor(g: GuestRow, ctx: StopLineContext, now: Date): R
           stopsMarketing: stageSuppressesWorklist(isMarketingAction(stageRow.marketing_action) ? stageRow.marketing_action : 'suppress', stageRow.is_terminal),
         }
       : null,
-    inbound: mine.filter((t) => t.direction === 'inbound').map(toReengageTouchRow),
+    inbound: [...mine.filter((t) => t.direction === 'inbound'), ...late].map(toReengageTouchRow),
+    qualifiedStage: hb !== null && g.stage !== null && hb.qualifiedKeys.has(g.stage) ? { key: g.stage, label: stageRow?.label ?? g.stage } : null,
+    staffMail: staffMail ? { id: staffMail.id, occurredAt: staffMail.occurred_at } : null,
     outboundPhone: mine
       .filter((t) => t.direction === 'outbound' && t.channel === 'phone')
       .map((t): StaffTouch => ({ id: t.id, channel: t.channel, source: t.source, occurredAt: t.occurred_at, metadata: t.metadata })),
