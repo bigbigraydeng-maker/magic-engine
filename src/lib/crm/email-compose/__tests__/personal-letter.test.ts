@@ -37,9 +37,12 @@ describe('personal letter', () => {
   it('money, pressure and "I saw you" in plain words', () => {
     for (const bad of ['It is NZD 6,999.', 'About 6,999 each.', 'Around 6999 dollars.', 'It is seven thousand each.', 'We can do 10% off.', 'There is a discount.',
       'Only a few places left.', 'Places are filling up quickly.', 'There are three seats left.', 'Hurry.', 'Please book soon.',
-      'I know you have been reading our emails.', 'I saw that you had clicked the link.', 'You did not reply to my last email.', "You haven't replied yet."]) expect([bad, status(bad)[0]]).toEqual([bad, 'fail'])
+      'I know you have been reading our emails.', 'I saw that you had clicked the link.', 'You did not reply to my last email.', "You haven't replied yet.",
+      'It costs 6999 each.', 'Around 6k per person.', '£3000 each.', 'A special price for you.', 'We can waive the deposit.', 'We have a discount.', 'No hurry, but seats are limited.', 'The group is almost full.', 'Better to decide this week.', 'You said you like trains. Book now.', 'You asked about March, so book soon.', 'You said you might come, book now.',
+      'Thanks for opening our email.', 'I noticed your visit to our website.', 'It has been a while since we heard from you.', 'I see you opened it.', 'There are only two spots.']) expect([bad, status(bad)[0]]).toEqual([bad, 'fail'])
     for (const fine of ['No hurry, take your time.', 'There is no deadline on our side.', 'There is no rush at all.', 'We would love to see you visit in spring.', 'A wall two thousand years old.', 'It is 2,000 years old.',
-      'I know you wanted an easy pace.', 'Which places would you most like to see?', 'You did not mention who is coming.', 'Did my last email reach you?']) expect([fine, status(fine)[0]]).toEqual([fine, 'pass'])
+      'I know you wanted an easy pace.', 'Which places would you most like to see?', 'You did not mention who is coming.', 'Did my last email reach you?',
+      'No need to hurry.', 'I am not in a hurry either.', 'There is absolutely no rush or deadline.', 'You said you would book early next year.', 'You mentioned you might book soon.', 'Do you like only a few places at a slow pace?', 'Are there just two places you want to see?', 'You asked whether we give a discount for seniors.', 'Some of the 8,000 soldiers are on show.', 'Is it for 2 people or 4?', 'Would you like 16 days?']) expect([fine, status(fine)[0]]).toEqual([fine, 'pass'])
   })
   it('a wrong month in short, in the subject, or next to a tour in small letters', () => {
     expect(status('Best of China leaves in Oct.')[1]).toBe('warn')

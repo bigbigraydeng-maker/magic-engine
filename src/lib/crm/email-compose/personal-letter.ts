@@ -83,27 +83,34 @@ ${a.record}
 }
 
 const NUMBER_WORD = '(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|a|few|several)'
-const NOT_MONEY = '(?!\\s*(?:years?|steps?|kilomet|km\\b|met(?:re|er)|people|warriors))'
+const NOT_MONEY = '(?!\\s*(?:years?|soldiers|steps?|kilomet|km\\b|met(?:re|er)|people|warriors))'
 /** Money written without a "$": extractAmounts only sees the sign. */
 const MONEY = new RegExp([
   '\\b(?:NZD|AUD|USD)\\b', '\\b[\\d,.]+k?\\s?(?:dollars|bucks)\\b', '\\bdollars\\b',
   `\\b\\d{1,3},\\d{3}\\b${NOT_MONEY}`, `\\b${NUMBER_WORD}[\\s-](?:hundred|thousand|grand)\\b${NOT_MONEY}`,
-  '\\d\\s?(?:%|per ?cent)', '\\bper ?cent off\\b', '\\b(?:discount|special offer|early[- ]bird)\\w*',
+  '[$£€]\\s?\\d', '\\b\\d[\\d,.]*k?\\s?(?:each\\b|per (?:person|adult|couple)\\b|pp\\b)', '\\b\\d+k\\b',
+  '\\d\\s?(?:%|per ?cent)', '\\bper ?cent off\\b', '\\b(?:special (?:offer|price|rate|deal)|early[- ]bird|waive)\\w*',
+  '(?<!\\b(?:asked|ask|asking)\\b[^.?!\\n]{0,40})\\bdiscount\\w*',
 ].join('|'), 'i')
 
 const PLACES = '(?:seats?|spots?|places?|spaces?)'
 /** "No hurry" is the opposite of pressure: taken out before looking for it. */
-const NO_HURRY = /\b(?:no|not an?y?|isn['’]t an?y?|without an?y?|never an?y?)\s+(?:(?:real|particular|big|great)\s+)?(?:hurry|rush|deadline|pressure|countdown)\b/gi
+const NO_HURRY = /\b(?:no|not|isn['’]t|without|never)\s+(?:(?:an?y?|in|need|to|real|particular|big|great|absolutely)\s+){0,3}(?:hurry|rush|deadline|pressure|countdown)(?:\s+(?:or|and)\s+(?:hurry|rush|deadline|pressure))?\b/gi
+/** What the guest said about their own plans ("you said you would book early next year") is not us pushing. */
+const THEIR_WORDS = /\byou (?:said|mentioned|told us|wrote|asked|thought)\b[^.?!,\n]{0,30}\bbook (?:before|soon|early)\b/gi
 const PUSHY = new RegExp([
   '\\b(?:hurry|last chance|countdown|deadline|act now|don[\'’]t miss|running out|selling (?:out|fast)|sells? out|filling (?:up|fast))\\b',
-  `\\blimited (?:time|availability|${PLACES})\\b`, '\\bbook (?:now|before|soon|today|early)\\b',
-  `\\b${PLACES} (?:are |is )?(?:left|remaining|going fast)\\b`, `\\b(?:only|just)\\s+(?:a\\s+)?(?:few|couple of|\\w+)\\s+${PLACES}\\b`, `\\bwhile ${PLACES} last\\b`,
+  `\\blimited (?:time|availability|${PLACES})\\b`, '\\bbook (?:now|before|soon|today|early)\\b', '\\b(?:almost|nearly) full\\b', '\\bdecide (?:now|soon|today|this week|before)\\b', '\\b(?:seats|spots|places|spaces) are limited\\b',
+  `\\b${PLACES} (?:are |is )?(?:left|remaining|going fast)\\b`, `\\b(?:only|just)\\s+(?:a\\s+)?(?:few|couple of|\\w+)\\s+(?:seats?|spots?|(?:places?|spaces?)(?=\\s*(?:left|remaining|available|on (?:the|this)|[.!]|$)))`, `\\bwhile ${PLACES} last\\b`,
 ].join('|'), 'i')
 
 const OUR_THINGS = '(?:e-?mails?|mails?|links?|websites?|site|web ?pages?|pages?|newsletters?|brochures?)'
 const WATCHED = new RegExp([
   `\\b(?:notice[ds]?|saw|see|seen|know|can tell)\\b[^.?!\\n]{0,20}\\byou\\b[^.?!\\n]{0,15}\\b(?:open(?:ed|ing)|click(?:ed|ing)|read(?:ing)?|look(?:ed|ing)|visit(?:ed|ing)|view(?:ed|ing)|download(?:ed|ing)|brows(?:ed|ing))\\b[^.?!\\n]{0,30}\\b${OUR_THINGS}\\b`,
   '\\byou(?:[\'’]ve| have| had)?(?: also| just| recently)? clicked\\b',
+  '\\b(?:noticed?|saw|see)\\b[^.?!\\n]{0,20}\\byou(?:[\'’]ve| have| had)? opened\\b',
+  `\\b(?:thanks|thank you) for (?:opening|clicking|reading|visiting)\\b[^.?!\\n]{0,20}\\b${OUR_THINGS}\\b`, `\\bnoticed? your (?:visit|click)\\w*\\b`,
+  '\\bsince we (?:last )?heard from you\\b',
   '\\b(?:haven[\'’]t|have not|hadn[\'’]t|had not|not|never) heard (?:anything |back )?(?:back )?from you\\b',
   '\\byou (?:did not|didn[\'’]t|haven[\'’]t|have not|never)(?: yet)? (?:repl(?:y|ied)|respond(?:ed)?|answer(?:ed)?|writ(?:e|ten) back|got(?:ten)? back|get back)\\b',
   '\\bno (?:reply|response|answer) from you\\b', '\\byou(?:[\'’]ve| have) (?:gone|been) quiet\\b',
@@ -136,7 +143,7 @@ export function personalChecks(a: { subject: string; aiBody: string; tours: read
   const amounts = extractAmounts(text)
   const money = MONEY.exec(text)
   if (amounts.length > 0 || money) wrong.push(`写了价格或优惠：${amounts.length > 0 ? amounts.join('、') : `"${money?.[0]}"`}`)
-  const pushy = PUSHY.exec(text.replace(NO_HURRY, '')) ?? WATCHED.exec(text)
+  const pushy = PUSHY.exec(text.replace(NO_HURRY, '').replace(THEIR_WORDS, '')) ?? WATCHED.exec(text)
   if (pushy) wrong.push(`不该有的说法："${pushy[0]}"`)
   const named = onSale(a.tours).filter((t) => speaksOf(text, shortTourName(t.name)))
   const months = monthsNamed(text)
