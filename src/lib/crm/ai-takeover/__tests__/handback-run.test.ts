@@ -139,6 +139,7 @@ describe('runAiHandback', () => {
     expect(await after(() => undefined)).toBe(0)
     expect(await after((t) => t.contact_touchpoints.push(mail('a0', 'a', 11, 'inbound', 'Please ring me about May')))).toBe(2)
     expect(await after((t) => { t.contact_touchpoints.find((x) => x.id === 'n1')!.raw = 'she complained, wants refund' })).toBe(2)
+    expect(await after((t) => { t.contact_touchpoints.find((x) => x.id === 'a1')!.metadata = { subject: 'Refund' } })).toBe(2)
     expect(await after((t) => t.telephony_call_analyses.push({ id: 'an', client_id: CLIENT, summary: '客人要退款', facts: [], review_status: 'pending_review' }))).toBe(2)
     expect(await after((t) => t.contact_touchpoints.push({ ...mail('nl', 'a', 1, 'outbound', 'News'), source: 'mailchimp' }))).toBe(0)
   })

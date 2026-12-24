@@ -64,7 +64,7 @@ describe('gateHandback', () => {
     expect(gate([guestMail(12), staffMail(10), touch(1, { direction: 'outbound', metadata: { subject: 'Mail delivery failed: returning message' } })])).toBe('handback')
   })
   it('a guest\'s mail is the guest\'s whatever its subject; an answer to an auto-reply was typed; a bounced answer answered nobody', () => {
-    for (const subject of ['Re: Automatic reply: China tour', 'Mail delivery of the brochure please', 'Returned mail - new address', 'Out of office in May, can we travel then?']) {
+    for (const subject of ['Re: Automatic reply: China tour', 'Mail delivery of the brochure please', 'Returned mail - new address', 'Undeliverable: your brochure, please ring me', 'Out of office in May, can we travel then?']) {
       const m = touch(4, { raw: 'Can you ring me about May?', metadata: { subject } })
       expect(gate([staffMail(9), m])).toBe('waiting'); expect(record([m])).toContain('GUEST mail')
     }
