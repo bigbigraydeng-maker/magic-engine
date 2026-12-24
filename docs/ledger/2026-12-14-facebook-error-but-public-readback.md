@@ -9,8 +9,8 @@ verify_by: 2026-12-21
 verify_how: 查流量记录（action_type=factory_reel_publish）里上线后新出的每一条：①有 recovered_from_error 的，video_state 必须是 PUBLISHED、首评编号有值，再未登录打开那条看是公开的。②授权状态是 failed 的，未登录打开必须真的看不到。到期前一次报错都没遇到，就记「还没遇到过真报错」，不算验过，改期再看。
 done_on: 2026-12-14
 done_ref: pr:4255
-check_note: 12-23 仍没遇到过真报错（12-22 查流量记录 recovered_from_error 为 0），不算验过，继续等
-last_checked: 2026-12-23
+check_note: 12-24 读旧版库 content_work_orders：published_ref 里含 recovered_from_error 的为 0 条，仍没遇到过真报错，不算验过，继续等
+last_checked: 2026-12-24
 ---
 起因：12-14 18:02 工单 29154c26 在 Facebook 已公开，Meta 却回了 500（is_transient），系统一律当失败：首评没发、记录仍是草稿。
 按 §11：频率 低（第一次见）/ IMPACT 高（给错信号）/ 收入 中 → P2。
