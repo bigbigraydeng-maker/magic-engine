@@ -22,7 +22,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ status: 'off' })
   }
   try {
-    const receipt = await runAiHandback(supabaseAdmin, { forceDryRun: req.nextUrl.searchParams.get('dry_run') === '1' })
+    const receipt = await runAiHandback(supabaseAdmin, { forceDryRun: req.nextUrl.searchParams.get('dry_run') === '1', runId: run.id })
     const failed = receipt.clients.reduce((n, c) => n + c.handed.filter((h) => h.write === 'failed').length, 0)
     const read = receipt.clients.reduce((n, c) => n + c.read, 0)
     const unreadable = receipt.clients.filter((c) => c.error !== null).map((c) => `${c.client_id}: ${c.error}`)

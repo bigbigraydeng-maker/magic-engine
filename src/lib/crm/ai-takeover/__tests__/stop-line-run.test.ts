@@ -164,7 +164,7 @@ describe('runStopline: around the staff → AI hand-back', () => {
     const r = await runStopline(db(tables(since, extra(since)), []), { dryRun: true, now: NOW, store: store.deps })
     return r.clients[0].stopped.map((s) => s.rule)
   }
-  const live = { clients: [{ id: CLIENT, leads_config: { ai_handback: { mode: 'live' } } }], ad_strategy_configs: [{ client_id: CLIENT, qualified_stage_keys: ['contacted'] }] }
+  const live = { clients: [{ id: CLIENT, leads_config: { ai_handback: { mode: 'live', ai_daily_usd: 1, time_zone: 'UTC' } } }], ad_strategy_configs: [{ client_id: CLIENT, qualified_stage_keys: ['contacted'] }] }
   /** The mark at `s` was made by the daily hand-back. */
   const handed = (s: string) => ({ contact_automation_events: [{ id: 'e', client_id: CLIENT, contact_id: P, kind: 'ai_takeover_on', actor: HANDBACK_ACTOR, created_at: s }] })
   it('after a catalogue or a click, an enquiry logged late is not the guest coming back', async () => {
@@ -187,7 +187,7 @@ describe('runStopline: around the staff → AI hand-back', () => {
   })
   it('a guest in a qualified stage goes back to staff, only where the hand-back is live', async () => {
     expect(await stop(() => live)).toEqual(['quoted'])
-    expect(await stop(() => ({ ...live, clients: [{ id: CLIENT, leads_config: { ai_handback: { mode: 'dry_run' } } }] }))).toEqual([])
+    expect(await stop(() => ({ ...live, clients: [{ id: CLIENT, leads_config: { ai_handback: { mode: 'dry_run', ai_daily_usd: 1, time_zone: 'UTC' } } }] }))).toEqual([])
   })
   it('staff writing to the guest takes them back; a CRM letter or the mail at the mark itself does not', async () => {
     const cfg = { ...live, ad_strategy_configs: [] }
