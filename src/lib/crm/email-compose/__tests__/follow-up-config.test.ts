@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { readFollowUpWriterConfig } from '../follow-up-config'
+import { inPersonalVoice, readFollowUpWriterConfig } from '../follow-up-config'
 
 const ok = {
   enabled: true,
@@ -20,12 +20,22 @@ describe('readFollowUpWriterConfig', () => {
       siteLink: { label: 'All our tours', url: 'https://www.example.com/tours' },
       priceBasisPhrases: ['per person', 'twin share'],
       maxWords: 140,
+      personal: null,
     })
   })
 
   it('defaults: no-name greeting, no phrases, 150 words, no site link', () => {
     const c = readFollowUpWriterConfig({ follow_up_writer: { enabled: true, greeting: 'Hi {first_name},', signature: 'Alex' } })
     expect(c).toMatchObject({ greetingNoName: 'Hello,', priceBasisPhrases: [], maxWords: 150, siteLink: null })
+  })
+
+  it('the personal voice: its own name and length, no site link; broken = not configured', () => {
+    const c = readFollowUpWriterConfig({ follow_up_writer: { ...ok, personal: { signature: 'Alex' } } })!
+    expect(c.personal).toEqual({ signature: 'Alex', maxWords: 80 })
+    expect(inPersonalVoice(c)).toMatchObject({ signature: 'Alex', maxWords: 80, siteLink: null, greeting: ok.greeting })
+    const plain = readFollowUpWriterConfig({ follow_up_writer: ok })!
+    expect(inPersonalVoice(plain)).toBe(plain)
+    for (const personal of [{}, 'yes', { signature: '' }, { signature: 'Alex', max_words: 10 }]) expect(readFollowUpWriterConfig({ follow_up_writer: { ...ok, personal } })).toBeNull()
   })
 
   it.each([

@@ -52,6 +52,7 @@ const cfg: FollowUpWriterConfig = {
   siteLink: { label: 'All our tours', url: 'https://www.example.com/tours/china' },
   priceBasisPhrases: ['per person', 'twin share'],
   maxWords: 150,
+  personal: null,
 }
 const providerSettings = settingsObj().providers.publishedTours ?? null
 const best = tour()
@@ -361,6 +362,55 @@ describe('generateFollowUpDraft', () => {
     expect(system).toContain('next departure 11 March 2027')
     const user = (askJson.mock.calls[0][0] as { user: string }).user
     expect(user).toContain('INTERNAL: wants Yunnan')
+  })
+
+  describe('in the personal voice', () => {
+    const now = () => new Date('2026-11-10T00:00:00Z')
+    const voiced = { follow_up_writer: { ...leads.follow_up_writer, personal: { signature: 'Alex' } } }
+    const answer = (body: string) => vi.fn(async (_s: string, _u: string) => JSON.stringify({ subject: 'Your trip', body }))
+
+    it('reads the whole record; no link, no price list, only the name at the end', async () => {
+      tables.clients = { leads_config: voiced, country: 'NZ' }
+      const askLetter = answer('Hi Nerita,\n\nYou asked about an easy pace.\n\nWhat time of year suits you?')
+      const r = await generateFollowUpDraft('c1', 'p1', { now, askLetter, loadRecord: async () => 'GUEST mail: an easy pace please' })
+      if (!r.ok) throw new Error(r.message)
+      expect(r.draft.body).toBe('Kia ora Nerita,\n\nYou asked about an easy pace.\n\nWhat time of year suits you?\n\nAlex')
+      expect(askJson).not.toHaveBeenCalled()
+      const [system, user] = askLetter.mock.calls[0]
+      expect(system).toContain('from Alex at Acme Tours'); expect(user).toContain('an easy pace please'); expect(user).toContain('Best of China'); expect(user).not.toMatch(/\$|NZD/)
+      expect(r.draft.checks.filter((c) => c.status !== 'pass')).toEqual([])
+      expect(r.draft.checks.map((c) => c.id)).toEqual(expect.arrayContaining(['personal_voice', 'conversation_claim', 'off_sale_tour', 'repeat']))
+      // Released as it stands, it passes the release checks too.
+      const again = await checkFollowUpLetter('c1', 'p1', { subject: r.draft.subject, body: r.draft.body }, { now })
+      expect(again.ok && again.checks.filter((c) => c.status === 'fail')).toEqual([])
+    })
+    it('a price in the draft fails, half a record or no answer writes no letter', async () => {
+      tables.clients = { leads_config: voiced, country: 'NZ' }
+      const bad = await generateFollowUpDraft('c1', 'p1', { now, askLetter: answer('It is $3,880 each. Shall I hold it?'), loadRecord: async () => 'r' })
+      expect(bad.ok && statusOf(bad.draft.checks, 'personal_voice')).toBe('fail')
+      const askLetter = answer('x')
+      expect(await generateFollowUpDraft('c1', 'p1', { now, askLetter, loadRecord: async () => { throw new Error('db') } })).toMatchObject({ ok: false, reason: 'facts_unreadable' })
+      expect(askLetter).not.toHaveBeenCalled()
+      const quiet = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      expect(await generateFollowUpDraft('c1', 'p1', { now, askLetter: async () => 'no', loadRecord: async () => 'r' })).toMatchObject({ ok: false, reason: 'no_ai' })
+      quiet.mockRestore()
+    })
+    it('the letter after a phone call keeps the full signature, the links and the old writer', async () => {
+      tables.clients = { leads_config: voiced, country: 'NZ' }
+      const askLetter = answer('x')
+      const r = await generateFollowUpDraft('c1', 'p1', { now, askLetter, postCall: true })
+      if (!r.ok) throw new Error(r.message)
+      expect(r.draft.body.endsWith('Warm regards,\nAlex')).toBe(true); expect(r.draft.body).toContain('https://www.example.com/tours/china'); expect(askLetter).not.toHaveBeenCalled()
+    })
+    it('a guest who has not answered a colleague: that mode, the better voice, the short name', async () => {
+      tables.clients = { leads_config: voiced, country: 'NZ' }
+      tables.contact_touchpoints = [{ channel: 'email', source: 'microsoft_mail', direction: 'outbound', occurred_at: '2026-11-02T00:00:00Z', summary: 'The itinerary', raw: 'Please find the itinerary for Best of China.', metadata: { counterparty: 'g@x.co', subject: 'The itinerary' } }]
+      const askLetter = answer('We sent you the itinerary recently. Did it reach you?\n\nJust reply to this email with any questions.')
+      const r = await generateFollowUpDraft('c1', 'p1', { now, askLetter, loadStaffMailEvidence: async () => ({ sendTimes: [], messages: [] }) })
+      if (!r.ok) throw new Error(r.message)
+      expect(askLetter.mock.calls[0][0]).toContain('OUR LAST EMAIL'); expect(r.draft.staffMailAt).toBe('2026-11-02T00:00:00Z')
+      expect(r.draft.body.endsWith('\n\nAlex')).toBe(true); expect(r.draft.checks.some((c) => c.id.startsWith('staff_mail_'))).toBe(true); expect(askJson).not.toHaveBeenCalled()
+    })
   })
 
   it('tells the writer there was no phone conversation, lists the tours on sale, and carries the conversation check', async () => {

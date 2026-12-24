@@ -29,9 +29,20 @@ export interface FollowUpWriterConfig {
   priceBasisPhrases: string[]
   /** 正文（不含问候、署名、链接）最多多少词。 */
   maxWords: number
+  /**
+   * 个人信写法（PM 2026-12-24）：像一个人写给一个人——读整段往来、只接客人上次的话、不带价格和链接、短、只落这个名字。
+   * 没配 = null = 照原来的写法。只管 AI 跟进信；通话后的感谢信不变。
+   */
+  personal: { signature: string; maxWords: number } | null
+}
+
+/** 个人信写法生效时真正用的配置：换落款、去掉官网总链接、用短的字数。 */
+export function inPersonalVoice(c: FollowUpWriterConfig): FollowUpWriterConfig {
+  return c.personal === null ? c : { ...c, signature: c.personal.signature, siteLink: null, maxWords: c.personal.maxWords }
 }
 
 export const DEFAULT_FOLLOW_UP_MAX_WORDS = 150
+export const DEFAULT_PERSONAL_MAX_WORDS = 80
 const MIN_MAX_WORDS = 60
 const MAX_MAX_WORDS = 250
 const MAX_GREETING = 80
@@ -85,6 +96,15 @@ function readMaxWords(value: unknown): number | null {
   return value
 }
 
+/** undefined = 没配；null = 写坏了（整块当没配）。 */
+function readPersonal(value: unknown): FollowUpWriterConfig['personal'] | undefined {
+  if (value === undefined || value === null) return undefined
+  if (!isPlainObject(value)) return null
+  const signature = readText(value.signature, MAX_SIGNATURE)
+  const maxWords = value.max_words === undefined ? DEFAULT_PERSONAL_MAX_WORDS : readMaxWords(value.max_words)
+  return signature === null || maxWords === null ? null : { signature, maxWords }
+}
+
 /** `clients.leads_config` → 跟进信写法。没开（enabled 不是 true）或任何一项写坏 = null。 */
 export function readFollowUpWriterConfig(leadsConfig: unknown): FollowUpWriterConfig | null {
   if (!isPlainObject(leadsConfig)) return null
@@ -112,5 +132,8 @@ export function readFollowUpWriterConfig(leadsConfig: unknown): FollowUpWriterCo
   const maxWords = readMaxWords(raw.max_words)
   if (maxWords === null) return null
 
-  return { greeting, greetingNoName: noName, signature, siteLink, priceBasisPhrases, maxWords }
+  const personal = readPersonal(raw.personal)
+  if (personal === null) return null
+
+  return { greeting, greetingNoName: noName, signature, siteLink, priceBasisPhrases, maxWords, personal: personal ?? null }
 }

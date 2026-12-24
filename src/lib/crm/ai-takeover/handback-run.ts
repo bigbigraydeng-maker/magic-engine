@@ -34,7 +34,8 @@ import { loadBookedPeople, loadSendTimesFromLog } from '@/lib/crm/followup-progr
 import { HANDBACK_ACTOR, dayIn, readHandbackSettings, type HandbackSettings } from './handback-config'
 import { gateHandback, type HandbackGate, type HandbackHold, type HandbackTouch, type Outcome, type Verdict } from './handback'
 import { Budget, JUDGE_VERSION, judgeRecord, type AskModel } from './handback-judge'
-import { isCutMail, renderRecord, type CallAnalysis, type ChatLine } from './handback-record'
+import { loadChats, MAX_FULL_READS } from './guest-record'
+import { isCutMail, renderRecord, type CallAnalysis } from './handback-record'
 import { clientFacts } from './pickup-run'
 import { createTakeoverStore } from './prod'
 import { takeoverState, type TakeoverEvent } from './state'
@@ -45,8 +46,6 @@ export const HANDBACK_JOB = 'crm-ai-handback'
 const MAIL_SYNC_JOB = 'messenger-sync-hourly'
 const WINDOW_DAYS = 60
 const CHUNK = 100
-/** Whole texts are fetched for this many of a guest's latest personal mails; the reader is told about the others. */
-const MAX_FULL_READS = 6
 /** Guests read by the model in one run (the rest wait for the next one) and at the same time. */
 const MAX_JUDGED_PER_RUN = 150
 const PARALLEL = 6
@@ -125,22 +124,6 @@ async function recentGuests(sb: SupabaseClient, clientId: string, now: Date, lat
     sb.from('contact_touchpoints').select('contact_id, source').eq('client_id', clientId).in('channel', CHANNELS)
       .gte('occurred_at', since).order('id', { ascending: true }).range(from, to))
   return [...new Set(rows.filter((r) => r.source !== 'mailchimp').map((r) => r.contact_id).concat(later))]
-}
-
-/** Messenger / WhatsApp messages per guest: their touch rows do not keep the text. */
-async function loadChats(sb: SupabaseClient, clientId: string, ids: readonly string[]): Promise<Map<string, ChatLine[]>> {
-  const convos = await inChunks(ids, (part) => fetchAll<{ id: string; contact_id: string; channel: string }>((from, to) =>
-    sb.from('conversations').select('id, contact_id, channel').eq('client_id', clientId).in('contact_id', part).in('channel', ['messenger', 'whatsapp'])
-      .order('id', { ascending: true }).range(from, to)))
-  const rows = await inChunks(convos.map((c) => c.id), (part) => fetchAll<{ id: string; conversation_id: string; direction: string; body: string | null; sent_at: string | null; created_at: string }>((from, to) =>
-    sb.from('conversation_messages').select('id, conversation_id, direction, body, sent_at, created_at').in('conversation_id', part).order('id', { ascending: true }).range(from, to)))
-  const byConvo = new Map(convos.map((c) => [c.id, c]))
-  const out = new Map<string, ChatLine[]>()
-  for (const m of rows) {
-    const c = byConvo.get(m.conversation_id)
-    if (c) out.set(c.contact_id, [...(out.get(c.contact_id) ?? []), { at: m.sent_at ?? m.created_at, from: m.direction === 'inbound' ? 'guest' : 'us', channel: c.channel, text: m.body ?? '' }])
-  }
-  return out
 }
 
 async function loadGuests(sb: SupabaseClient, clientId: string, ids: readonly string[]) {
