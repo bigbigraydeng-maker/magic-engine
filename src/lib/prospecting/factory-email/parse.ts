@@ -147,7 +147,6 @@ function draftFrom(index: number, raw: RawRow): FactoryDraft {
   else if (category.error !== null) error = category.error
   else if (host === null && source === '') error = '没有官网也没有来源渠道，没法说明这个邮箱是公开的。'
   if (picked.extra) warnings.push('这一格有多个邮箱，只用第一个。')
-  if (category.value !== null && /[^\x20-\x7E]/.test(category.value)) warnings.push('主营品类不是英文，放进英文信里会夹着中文。')
   return {
     index,
     factoryName: name.value,

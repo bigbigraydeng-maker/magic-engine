@@ -139,7 +139,7 @@ export default function FactoryEmailBatchPage() {
       <Link href="/dashboard/admin/prospecting" className="text-sm text-me-charcoal/60">← 外联后台</Link>
       <h1 className="mt-2 text-2xl font-black text-me-charcoal">工厂公开邮箱批量确认放行</h1>
       <p className="mt-1 text-sm text-me-charcoal/70">
-        贴入工厂名单（工厂名、主营品类、官网、公开邮箱、来源渠道）。系统校验邮箱、去重、查「不再联系」名单和以前联系过的记录，套用固定的英文询盘信。负责人确认一次后才进发送队列。
+        贴入工厂名单（工厂名、主营品类、官网、公开邮箱、来源渠道）。系统校验邮箱、去重、查「不再联系」名单和以前联系过的记录，套用固定的简体中文询盘信。负责人确认一次后才进发送队列。
       </p>
       <p className="mt-3 rounded-lg bg-amber-50 p-3 text-sm font-bold text-amber-800">当前是演练模式：会写发送记录，但一封邮件都不会真的发出去。</p>
 

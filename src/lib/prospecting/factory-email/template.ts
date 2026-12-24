@@ -1,53 +1,55 @@
 /**
  * The one fixed buyer-side enquiry letter. Code, not AI output: only the factory name and its
- * main category vary. Wording follows the PM-approved outreach notes (2026-12-23): an enquiry,
- * no prices, no order promise, WhatsApp as the only messaging contact.
+ * main category vary. Simplified Chinese (PM rule 2026-12-24: all outreach to factories in China
+ * is written in Simplified Chinese). Same facts as the PM-approved outreach notes (2026-12-23):
+ * an enquiry, no prices, no order promise, WhatsApp as the only messaging contact.
  */
 
 import { createHash } from 'node:crypto'
 import { senderIdentity } from '@/lib/prospecting/outreach'
 
-export const FACTORY_TEMPLATE_VERSION = 'factory-dual-site-v1'
+export const FACTORY_TEMPLATE_VERSION = 'factory-dual-site-zh-v1'
 export const WHATSAPP_NUMBER = '+64 27 546 0517'
 export const WHATSAPP_LINK = 'https://wa.me/64275460517'
-export const MAGIC_PICKS_URL = 'https://magicpicks.co.nz'
-export const CHINA_OUTSOURCE_PRO_URL = 'https://chinaoutsourcepro.com'
+export const MAGIC_PICKS_URL = 'https://magicpicks.co.nz/'
+/** The page written for factories in China, not the English buyer-facing home page. */
+export const CHINA_OUTSOURCE_PRO_URL = 'https://chinaoutsourcepro.com/cn/'
+export const ENQUIRY_ONLY_LINE = '这封邮件只是询价，目前还不是确认下单。'
 export const OPT_OUT_LINE =
-  'You are receiving this one-off enquiry because your business email is publicly listed for trade enquiries. ' +
-  'If it is not relevant, reply "no thanks" and we will not contact you again.'
+  '您收到这封一次性的询价邮件，是因为贵司的业务邮箱公开用于外贸询盘。如果不合适，回复「不需要」即可，我们不会再联系。'
 
-const SUBJECT_TEMPLATE = 'Small-batch enquiry for {{category}} from Magic Picks, New Zealand'
+const SUBJECT_TEMPLATE = '新西兰买家询价：{{category}} 小批量订单（Magic Picks）'
 
 const BODY_TEMPLATE = [
-  'Hello {{factory_name}} team,',
+  '{{factory_name}} 负责人，您好：',
   '',
-  'I am {{sender_name}}, based in Auckland, New Zealand. We are on the buying side, through two businesses:',
+  '我是 {{sender_name}}，在新西兰奥克兰。我们是买方，手上有两块业务：',
   '',
-  'Magic Picks: custom small-batch orders for small businesses and creators in Australia and New Zealand, plus new products we select to sell online in Australia.',
+  'Magic Picks：给澳大利亚和新西兰的小商家、创作者做小批量定制，也自己选新品在澳大利亚线上销售。',
   MAGIC_PICKS_URL,
   '',
-  'China Outsource Pro: we help overseas buyers find factories in China, discuss terms and check samples.',
+  'China Outsource Pro：帮海外买家在中国找工厂、谈条件、看样品。给国内工厂看的介绍页在这里：',
   CHINA_OUTSOURCE_PRO_URL,
   '',
-  'We found your publicly listed business email while looking for {{category}} suppliers. We usually start at 50 to 100 pieces per order.',
+  '我们在找 {{category}} 的供应商时，看到了贵司公开的业务邮箱。我们一般每单从 50 到 100 件起步。',
   '',
-  'Could you tell us three things about your {{category}}:',
-  '- your minimum order quantity',
-  '- your unit price at 50, 100 and 300 pieces',
-  '- your sample fee',
+  '想请教贵司 {{category}} 的三件事：',
+  '- 最小起订量是多少',
+  '- 50 件、100 件、300 件分别的单价',
+  '- 打样费是多少',
   '',
-  'This is an enquiry only. We are not confirming an order yet.',
+  ENQUIRY_ONLY_LINE,
   '',
-  'The quickest way to reach me is WhatsApp:',
+  '找我最快的方式是 WhatsApp：',
   WHATSAPP_NUMBER,
   WHATSAPP_LINK,
   '',
-  'You can also reply to this email.',
+  '直接回复这封邮件也可以。',
   '',
-  'Best regards,',
+  '祝好',
   '{{sender_name}}',
   'Magic Picks / China Outsource Pro',
-  'Auckland, New Zealand',
+  '新西兰奥克兰',
   `WhatsApp ${WHATSAPP_NUMBER}`,
   '',
   OPT_OUT_LINE,

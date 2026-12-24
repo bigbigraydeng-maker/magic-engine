@@ -285,7 +285,9 @@ describe('send queue', () => {
 
   it('skips a letter whose stored text changed after confirmation', async () => {
     const batchId = await confirmed(1)
-    store.sends[0].body = store.sends[0].body.replace('enquiry only', 'firm order')
+    const before = store.sends[0].body
+    store.sends[0].body = before.replace('只是询价', '确认下单')
+    expect(store.sends[0].body).not.toBe(before)
     const transport = liveStub({ kind: 'sent', messageId: 'm' })
     expect(await dispatchNext(store, transport, { batchId, now: later(100) })).toMatchObject({ status: 'skipped' })
     expect(transport.send).not.toHaveBeenCalled()

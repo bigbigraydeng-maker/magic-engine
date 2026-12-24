@@ -96,8 +96,10 @@ describe('factory list import', () => {
     expect(row.warnings).toContain('这一格有多个邮箱，只用第一个。')
   })
 
-  it('warns when the category is not English', () => {
-    expect(rowsOf(`${HEADER}\nA,帽子,a.cn,a@a.cn,web,`)[0].warnings.join()).toMatch(/不是英文/)
+  it('takes a Chinese category without a warning: the letter is written in Simplified Chinese', () => {
+    const row = rowsOf(`${HEADER}\nA,帽子,a.cn,a@a.cn,web,`)[0]
+    expect(row.error).toBeNull()
+    expect(row.warnings).toEqual([])
   })
 
   it('rejects an empty paste, a header-only table, missing columns and an oversized list', () => {
