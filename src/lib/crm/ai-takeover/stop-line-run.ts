@@ -19,9 +19,10 @@ import { createTakeoverStore } from './prod'
 import { recordTakeover, type TakeoverStoreDeps } from './store'
 import { takeoverState } from './state'
 import { STOPLINE_ACTOR_ID } from './actions'
-import { isStaffPersonalMail, sentByCrm } from '@/lib/crm/staff-personal-mail'
+import { isAutomatedTouch } from '@/lib/crm/automated-touch'
+import { crmLetterIds, isStaffPersonalMail } from '@/lib/crm/staff-personal-mail'
 import { loadSendTimesFromLog } from '@/lib/crm/followup-progress/letter-list-prod'
-import { readHandbackSettings } from './handback-config'
+import { HANDBACK_ACTOR, readHandbackSettings } from './handback-config'
 import { decideStopLine, type StaffTouch, type StopRule } from './stop-line'
 
 export const STOPLINE_JOB = 'crm-followup-stopline'
@@ -104,7 +105,7 @@ export async function loadClientInputs(sb: SupabaseClient, clientId: string) {
     sb.from('client_pipeline_stages').select('stage_key, label, marketing_action, is_terminal')
       .eq('client_id', clientId).order('sort_order', { ascending: true }).range(from, to),
   )
-  if (guests.length === 0) return { guests, stages, touches: [], bookings: [], handback: null }
+  if (guests.length === 0) return { guests, stages, touches: [], bookings: [], handback: null, handedBack: new Map<string, number[]>() }
   const ids = guests.map((g) => g.id)
   // The whole history of these guests, not only after takeover-on: the do-not-contact verdict needs older
   // corrections (dnc_cleared) to outrank a stale contacts.do_not_contact flag.
@@ -117,7 +118,17 @@ export async function loadClientInputs(sb: SupabaseClient, clientId: string) {
     sb.from('crm_bookings').select('id, contact_id').eq('client_id', clientId).eq('status', 'active')
       .in('contact_id', part).order('id', { ascending: true }).range(from, to),
   )))
-  return { guests, stages, touches: touchParts.flat(), bookings: bookingParts.flat(), handback: await loadHandbackFacts(sb, clientId, ids) }
+  return { guests, stages, touches: touchParts.flat(), bookings: bookingParts.flat(), handback: await loadHandbackFacts(sb, clientId, ids), handedBack: await loadHandbackMarks(sb, clientId, ids) }
+}
+
+/** guest → when the daily staff → AI hand-back marked them (the other marks follow a mail or a click). */
+async function loadHandbackMarks(sb: SupabaseClient, clientId: string, ids: readonly string[]): Promise<Map<string, number[]>> {
+  const parts = await Promise.all(chunks([...ids]).map((part) => fetchAll<{ id: string; contact_id: string; created_at: string }>((from, to) =>
+    sb.from('contact_automation_events').select('id, contact_id, created_at').eq('client_id', clientId).eq('kind', 'ai_takeover_on')
+      .eq('actor', HANDBACK_ACTOR).in('contact_id', part).order('id', { ascending: true }).range(from, to))))
+  const out = new Map<string, number[]>()
+  for (const e of parts.flat()) out.set(e.contact_id, [...(out.get(e.contact_id) ?? []), Date.parse(e.created_at)])
+  return out
 }
 
 /** What the two extra rules need, for a client whose staff → AI hand-back is live; null = those rules do not apply. */
@@ -141,6 +152,7 @@ export interface StopLineContext {
   touchesOf: Map<string, TouchRow[]>
   bookingOf: Map<string, { id: string; contact_id: string }>
   handback: StopLineInputs['handback']
+  handedBack: StopLineInputs['handedBack']
 }
 
 /** Index one client's inputs by guest. */
@@ -152,7 +164,16 @@ export function stopLineContext(inputs: StopLineInputs): StopLineContext {
     touchesOf,
     bookingOf: new Map(inputs.bookings.map((b) => [b.contact_id, b])),
     handback: inputs.handback,
+    handedBack: inputs.handedBack,
   }
+}
+
+/** The first of `recent` a staff member wrote the guest: a personal mail (not a CRM letter) or a chat message. */
+function staffWrote(all: readonly TouchRow[], recent: readonly TouchRow[], sendTimes: readonly string[]): TouchRow | undefined {
+  const letters = crmLetterIds(all.filter(isStaffPersonalMail).map((t) => ({ id: t.id, at: Date.parse(t.occurred_at) })), sendTimes)
+  return recent.find((t) => t.direction === 'outbound' && (
+    (isStaffPersonalMail(t) && !letters.has(t.id))
+    || ((t.channel === 'whatsapp' || t.channel === 'messenger') && !isAutomatedTouch(t.source, t.metadata ?? {}))))
 }
 
 /** The stop-line verdict for one guest, from the same inputs the daily run reads (also used live by the day-7 list). */
@@ -161,13 +182,19 @@ export function stopDecisionFor(g: GuestRow, ctx: StopLineContext, now: Date): R
   const sinceMs = Date.parse(g.ai_takeover_since)
   const all = ctx.touchesOf.get(g.id) ?? []
   const mine = all.filter((t) => Date.parse(t.occurred_at) > sinceMs)
-  // Written before takeover-on, but it reached us after it: the guest did come back; its arrival is when we knew.
-  const late = all.filter((t) => {
+  // Marked by the daily hand-back, on silence. Something written before the mark that reached us after it breaks that
+  // silence; its arrival is when we knew. Any other mark follows a mail or a click, and the enquiry that caused it is
+  // often logged minutes later: that is not the guest coming back, so those guests keep the plain rule.
+  const onSilence = (ctx.handedBack.get(g.id) ?? []).includes(sinceMs)
+  const late = !onSilence ? [] : all.filter((t) => {
     const at = Date.parse(t.occurred_at)
-    return t.direction === 'inbound' && at <= sinceMs && at > sinceMs - LATE_ARRIVAL_MS && Date.parse(t.created_at ?? '') > sinceMs
+    return at <= sinceMs && at > sinceMs - LATE_ARRIVAL_MS && Date.parse(t.created_at ?? '') > sinceMs
   }).map((t) => ({ ...t, occurred_at: t.created_at as string }))
+  // The sync files Messenger touches without their text; on such a guest any chat message counts.
+  const inbound = [...mine, ...late].filter((t) => t.direction === 'inbound')
+    .map((t) => (onSilence && (t.channel === 'messenger' || t.channel === 'whatsapp') && !t.raw?.trim() ? { ...t, raw: '(no text)' } : t))
+  const staffMail = ctx.handback === null ? undefined : staffWrote(all, [...mine.filter((t) => Date.parse(t.occurred_at) > sinceMs + SAME_SEND_SLACK_MS), ...late], ctx.handback.sendTimes.get(g.id) ?? [])
   const hb = ctx.handback
-  const staffMail = hb === null ? undefined : mine.find((t) => isStaffPersonalMail(t) && Date.parse(t.occurred_at) > sinceMs + SAME_SEND_SLACK_MS && !sentByCrm(Date.parse(t.occurred_at), hb.sendTimes.get(g.id) ?? []))
   const stageRow = g.stage ? ctx.stageOf.get(g.stage) : undefined
   return decideStopLine({
     since: g.ai_takeover_since,
@@ -185,7 +212,7 @@ export function stopDecisionFor(g: GuestRow, ctx: StopLineContext, now: Date): R
           stopsMarketing: stageSuppressesWorklist(isMarketingAction(stageRow.marketing_action) ? stageRow.marketing_action : 'suppress', stageRow.is_terminal),
         }
       : null,
-    inbound: [...mine.filter((t) => t.direction === 'inbound'), ...late].map(toReengageTouchRow),
+    inbound: inbound.map(toReengageTouchRow),
     qualifiedStage: hb !== null && g.stage !== null && hb.qualifiedKeys.has(g.stage) ? { key: g.stage, label: stageRow?.label ?? g.stage } : null,
     staffMail: staffMail ? { id: staffMail.id, occurredAt: staffMail.occurred_at } : null,
     outboundPhone: mine

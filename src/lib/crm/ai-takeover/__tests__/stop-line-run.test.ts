@@ -8,6 +8,7 @@ import { createClient } from '@supabase/supabase-js'
 import { runStopline } from '../stop-line-run'
 import { recordTakeover } from '../store'
 import { takeoverState } from '../state'
+import { HANDBACK_ACTOR } from '../handback-config'
 import { fakeStore } from './fake-store'
 
 const CLIENT = 'c0000000-0000-4000-8000-000000000001'
@@ -162,10 +163,23 @@ describe('runStopline: around the staff → AI hand-back', () => {
     return r.clients[0].stopped.map((s) => s.rule)
   }
   const live = { clients: [{ id: CLIENT, leads_config: { ai_handback: { mode: 'live' } } }], ad_strategy_configs: [{ client_id: CLIENT, qualified_stage_keys: ['contacted'] }] }
-  it('a reply written before the mark that reached us after it brings the guest back', async () => {
-    expect(await stop((s) => ({ contact_touchpoints: [mail({ occurred_at: later(s, -20), created_at: later(s, 30) })] }))).toEqual(['came_back'])
-    expect(await stop((s) => ({ contact_touchpoints: [mail({ occurred_at: later(s, -20), created_at: later(s, -10) })] }))).toEqual([])
-    expect(await stop((s) => ({ contact_touchpoints: [mail({ occurred_at: later(s, -60 * 72), created_at: later(s, 30) })] }))).toEqual([])
+  /** The mark at `s` was made by the daily hand-back. */
+  const handed = (s: string) => ({ contact_automation_events: [{ id: 'e', client_id: CLIENT, contact_id: P, kind: 'ai_takeover_on', actor: HANDBACK_ACTOR, created_at: s }] })
+  it('after a catalogue or a click, an enquiry logged late is not the guest coming back', async () => {
+    const call = (s: string) => ({ ...mail({}), id: 'c1', channel: 'phone', source: 'twilio', raw: null, metadata: {}, occurred_at: later(s, -5), created_at: later(s, 4) })
+    expect(await stop((s) => ({ contact_touchpoints: [call(s)] }))).toEqual([])
+    expect(await stop((s) => ({ contact_touchpoints: [mail({ occurred_at: later(s, -20), created_at: later(s, 30) })] }))).toEqual([])
+    expect(await stop((s) => ({ ...handed(s), contact_touchpoints: [call(s)] }))).toEqual(['came_back'])
+  })
+  it('a Messenger message filed without its text brings a handed-back guest back', async () => {
+    const chat = (s: string) => mail({ channel: 'messenger', source: 'messenger', raw: null, metadata: {}, occurred_at: later(s, 60), created_at: later(s, 60) })
+    expect(await stop((s) => ({ ...handed(s), contact_touchpoints: [chat(s)] }))).toEqual(['came_back'])
+    expect(await stop((s) => ({ contact_touchpoints: [chat(s)] }))).toEqual([])
+  })
+  it('a reply written before the mark that reached us after it brings a handed-back guest back', async () => {
+    expect(await stop((s) => ({ ...handed(s), contact_touchpoints: [mail({ occurred_at: later(s, -20), created_at: later(s, 30) })] }))).toEqual(['came_back'])
+    expect(await stop((s) => ({ ...handed(s), contact_touchpoints: [mail({ occurred_at: later(s, -20), created_at: later(s, -10) })] }))).toEqual([])
+    expect(await stop((s) => ({ ...handed(s), contact_touchpoints: [mail({ occurred_at: later(s, -60 * 72), created_at: later(s, 30) })] }))).toEqual([])
   })
   it('a guest in a qualified stage goes back to staff, only where the hand-back is live', async () => {
     expect(await stop(() => live)).toEqual(['quoted'])
@@ -176,6 +190,10 @@ describe('runStopline: around the staff → AI hand-back', () => {
     const out = (s: string, min: number) => mail({ direction: 'outbound', raw: 'Hello', metadata: { counterparty: 'g@x.co', subject: 'Trip' }, occurred_at: later(s, min), created_at: later(s, min) })
     expect(await stop((s) => ({ ...cfg, contact_touchpoints: [out(s, 300)] }))).toEqual(['staff_wrote'])
     expect(await stop((s) => ({ ...cfg, contact_touchpoints: [out(s, 5)] }))).toEqual([])
+    expect(await stop((s) => ({ ...cfg, ...handed(s), contact_touchpoints: [{ ...out(s, -20), created_at: later(s, 30) }] }))).toEqual(['staff_wrote'])
+    expect(await stop((s) => ({ ...cfg, contact_touchpoints: [{ ...out(s, 300), channel: 'whatsapp', source: 'whatsapp', metadata: {} }] }))).toEqual(['staff_wrote'])
+    // Staff wrote an hour after a CRM letter: only the letter is the CRM's.
+    expect(await stop((s) => ({ ...cfg, contact_touchpoints: [out(s, 300), { ...out(s, 360), id: 'm2' }], conversations: [{ id: 'v', client_id: CLIENT, contact_id: P, channel: 'email' }], conversation_outbound_log: [{ id: 'l', client_id: CLIENT, conversation_id: 'v', status: 'sent', created_at: later(s, 300) }] }))).toEqual(['staff_wrote'])
     expect(await stop((s) => ({ ...cfg, contact_touchpoints: [out(s, 300)], conversations: [{ id: 'v', client_id: CLIENT, contact_id: P, channel: 'email' }], conversation_outbound_log: [{ id: 'l', client_id: CLIENT, conversation_id: 'v', status: 'sent', created_at: later(s, 300) }] }))).toEqual([])
   })
 })

@@ -18,9 +18,23 @@ const COURTESY_PHRASES = [
   /^(?:(?:kind|warm|best|kindest|warmest|many) )?(?:regards|wishes)$/i,
   /^(?:谢谢(?:您|你)?|多谢|非常感谢|感谢|收到|好的|圣诞快乐|新年快乐|辛苦了)$/,
 ]
-/** Words an information question may not carry: they ask us to do something, or say the guest is about to decide. */
-const NOT_JUST_A_QUESTION = /\b(?:book\w*|hold|reserv\w*|deposit|pay\w*|quot\w*|price\w*|cost\w*|how much|discount|deals?|refund\w*|cancel\w*|call|ring|phone|visa|insur\w*|chang\w*|instead|wrong|not|n't|complain\w*|medical|wheelchair)\b/i
-const QUESTION = /^(?:and |also |just wondering |i was wondering |we were wondering |could you tell me |can you tell me )?(?:what|which|when|where|how|is|are|do|does|will there)\b[^?]{3,200}\?$/i
+/**
+ * Whole questions that only ask for information about a tour. By topic, not by sentence shape: "How do I unsubscribe?",
+ * "When are you free?" and "How do we go ahead?" are questions too, and they need a person.
+ */
+const TOUR = '(?:the|this|that|your|each|a) (?:tour|trip|group)s?'
+const INFO_QUESTIONS = [
+  'what(?:\'s| is) (?:the )?(?:(?:maximum|average|usual) )?group size',
+  `how (?:big|large) (?:is|are) (?:the group|the groups|${TOUR})`,
+  `how many people(?: are| will be)?(?: there)? (?:in|on) ${TOUR}`,
+  `how (?:long is|many days is) ${TOUR}`,
+  `(?:when|where) does ${TOUR} (?:leave|start|depart|finish|end)(?: from)?`,
+  'what are the (?:departure |start |tour )?dates',
+  `(?:is ${TOUR} in|does the guide speak|do the guides speak|is there an) english(?:[- ]speaking guide)?`,
+  '(?:are|is) (?:the |all )?(?:meals|flights|hotels|entry fees|breakfast) included',
+  'what(?:\'s| is) included',
+].map((x) => new RegExp(`^${x}(?: (?:in|on|for|from) ${TOUR})?(?: please)?\\?$`, 'i'))
+const isInfoQuestion = (sentence: string): boolean => INFO_QUESTIONS.some((re) => re.test(sentence.replace(/’/g, "'")))
 
 function words(s: string): string[] {
   return s.split(/[^\p{L}'’-]+/u).filter((w) => w !== '').map((w) => w.toLowerCase())
@@ -55,29 +69,50 @@ export function classifyGuestText(text: string | null | undefined, names: readon
   let asked = false
   // A question may hold commas: look at whole sentences for it, at pieces for courtesy.
   for (const sentence of trimQuotedReply(text ?? '').replace(SENT_FROM, '\n').split(/(?<=[.!?。！？])\s+|[\r\n]+/u).map((s) => s.trim()).filter((s) => s !== '')) {
-    if (QUESTION.test(sentence) && !NOT_JUST_A_QUESTION.test(sentence)) { asked = true; continue }
+    if (isInfoQuestion(sentence)) { asked = true; continue }
     for (const p of pieces(sentence)) {
-      if (!isCourtesyPiece(p, known)) return 'unsure'
-      if (!known.has(p.toLowerCase())) thanked = true
+      // A bare name is a signature: only after something courteous ("Price, thanks" from a guest called Price is not).
+      if (!isCourtesyPiece(p, known) || (!thanked && !asked && words(p).every((w) => known.has(w)))) return 'unsure'
+      thanked = true
     }
   }
   return asked ? 'question' : thanked ? 'courtesy' : 'unsure'
 }
 
-/** Staff's text mentions a figure (three digits or more, years and contact details aside), a currency or a quote. */
+/** Is this our own text above/below a quoted mail? Lines after the first ">" line that are not quoted themselves. */
+export function writesBelowQuote(raw: string): boolean {
+  const lines = raw.split(/\r?\n/)
+  const first = lines.findIndex((l) => /^\s*>/.test(l))
+  return first !== -1 && lines.slice(first).some((l) => l.trim() !== '' && !/^\s*>/.test(l))
+}
+
+const MONTH = '(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*'
+/** A year in a date or next to what it dates; any other four-digit number may be money. */
+const DATED_YEAR = new RegExp(`(\\b${MONTH}\\.?,? |\\b(?:in|the|our|your|early|late|mid|new) )20\\d\\d\\b(?! ?(?:each|pp|per|is due|dollars))|\\b20\\d\\d(?= (?:tours?|trips?|brochure|catalog(?:ue)?|itinerar(?:y|ies)|departures?|season|dates|${MONTH})\\b)|20\\d\\d ?年`, 'gi')
+
+/** Staff's text may carry money: a figure of three digits or more (dates and contact details aside), a price word, a quote. */
 export function mayQuote(text: string): boolean {
   const t = text
     .replace(/https?:\/\/\S+|www\.\S+|\S+@\S+/gi, ' ')
     .replace(/\+\s?\d[\d\s()-]{6,}\d|\b0(?:\d[\s()-]?){7,10}\b/g, ' ')
-    .replace(/\b20\d\d\b/g, ' ')
-  return /\d[\d,.]*\d{2}|\d,\d{3}|[$€£¥]|\b(?:nzd|aud|usd|rmb|cny)\b|\b(?:quot(?:e|es|ed|ation|ations|ing)|invoice|deposit|price\w*|cost\w*|discount\w*|per person|pp)\b|报价|价格|纽币|定金|\d\s*元/i.test(t)
+    .replace(DATED_YEAR, ' ')
+  return /\d[\d,.]*\d{2}|\d,\d{3}|\d(?:\.\d+)?\s?k\b|[$€£¥]/i.test(t)
+    || /\b(?:nzd|aud|usd|rmb|cny|dollars?|bucks|grand|thousand|hundred|quot(?:e|es|ed|ation|ations|ing)|invoice|deposit|balance|pric\w*|cost\w*|fares?|fees?|discount\w*|proposal|tailor[- ]?made|customi[sz]ed|per (?:person|adult|head)|pp)\b/i.test(t)
+    || /报价|价格|团费|费用|纽币|定金|方案|[千万]|\d\s*元/.test(t)
 }
 
-const OWN_PROMISE = /\b(?:i|we)(?:['’]ll| will| shall|['’]m going to| am going to| are going to)\b(?! (?:be )?(?:happy|glad|delighted|pleased|love))|\blet me\b|\b(?:checking|check(?:ed)?) with\b|\b(?:get|come) back\b|回复您|回复你|再联系|查一下|帮您查|稍后/i
+const OWN_PROMISE = /\b(?:i|we)(?:['’]ll| will| shall|['’]m going to| am going to| are going to)\b(?! (?:be )?(?:happy|glad|delighted|pleased|love))|\blet me\b(?! know\b)|\b(?:checking|check(?:ed)?|waiting|working) (?:with|on|for)\b|\b(?:get|come|got) back\b|\bleave (?:it|this|that) with (?:me|us)\b|\b(?:will|to) (?:send|call|ring|e-?mail|follow|confirm|be in touch)\b|\b(?:shortly|tomorrow|talk (?:to you )?(?:soon|on)|speak soon|as soon as|on hold|holding)\b|回复您|回复你|发给您|发给你|再联系|查一下|帮您|稍后|明天|尽快/i
 
 /** Staff said something is still to come from us. */
 export function mayPromise(text: string): boolean {
   return ourMovePromised(text) !== null || OWN_PROMISE.test(text)
+}
+
+const OFFER = /[?？]|\b(?:if you|would you|say so|reply|yours|hold|reserve\w*|seats?|spots?|places|book\w*|confirm\w*|arrange|call you|either|options?)\b|需要|是否|要不要|预留|位子|座位/i
+
+/** Our text asked or offered something: "Great, thanks" to it is a yes, not courtesy. */
+export function asksOrOffers(text: string): boolean {
+  return OFFER.test(text)
 }
 
 /** "This mail did not arrive", filed among what we sent. */
@@ -87,23 +122,43 @@ export function isBounce(subject: string | null, text: string): boolean {
 
 export type NoteKind = 'plain' | 'asks_mail' | 'unsure'
 
-const NOTE_ASKS = /^(?:(?:please|i will|will|can you please)\s+)?follow(?:ing)?[\s-]?up(?: with)?(?: the| our)?(?: 20\d\d)? (?:brochure|catalog(?:ue)?|catalgoue|itinerary|[\p{L}&' ]{3,60})(?:\s+\d{1,2}\s+\p{L}{3,9})?(?: 20\d\d)?(?: departure| tour| itinerary)?[.\s]*$/iu
-const NOTE_PLAIN = /\b(?:check (?:our|the|her|his) e-?mail|check the details in the e-?mail|(?:will|can|she can|he can) have a look|just (?:looking|browsing)|no questions so far|will consider|will check|prefers e-?mail)\b/i
-/** A plain note may not also carry one of these. */
-const NOTE_MORE = /\b(?:hang|hung|angry|upset|wrong|no need|don'?t|doesn'?t|won'?t|not interested|not aware|complain\w*|consent|call(?:ing)? (?:us )?back|ask\w*|want\w*|months?|years?|next|after|later|book\w*|price\w*|cost\w*|quot\w*)\b/i
+const NOTE_PLAIN = /^(?:(?:she|he|they|client|the client)(?: has)? )?(?:answered|polite|just (?:looking|browsing)|no questions so far|prefers? e-?mail|left (?:a |the )?(?:voice )?message|text message|received (?:our|the) e-?mail(?: and said)?(?: will consider)?|(?:will|can) (?:have a look|consider)|(?:will )?check (?:the details in )?(?:our|the|her|his) e-?mails?(?: that we (?:had |have )?sent through)?(?: for (?:our |the )?tours?(?: options?)?)?|reminded (?:her|him) to check (?:the details in )?(?:our|the|her|his) e-?mails?(?: that we (?:had |have )?sent through)?(?: for (?:our |the )?tours?(?: options?)?)?|introduced our tours)$/i
+const NOTE_ASKS = /^(?:(?:please|can you please|i will|will|i) )*follow(?:ing)?[ -]?up (.+)$/i
+const NOTE_FILLER = new RegExp(`\\b(?:with|the|our|a|and|of|tours?|itinerar(?:y|ies)|departures?|departing|days?|${MONTH}|20\\d\\d|\\d{1,2}(?:st|nd|rd|th)?)\\b|[&/]|\\d{1,2} ?days?`, 'gi')
+const NOTE_PAPERS = ['brochure', 'brochures', 'catalog', 'catalogs', 'catalogue', 'catalogues']
 
-/** What a staff note says. `year` = the current year: a travel year two or more ahead is "later", a person's call. */
-export function classifyNote(text: string, year: number): NoteKind {
-  const t = text.replace(/\s+/g, ' ').trim()
-  if (t === '' || (t.match(/\b20\d\d\b/g) ?? []).some((y) => Number(y) >= year + 2) || mayQuote(t)) return 'unsure'
-  if (NOTE_ASKS.test(t) && !NOTE_MORE.test(t)) return 'asks_mail'
-  return NOTE_PLAIN.test(t) && !NOTE_MORE.test(t) ? 'plain' : 'unsure'
+/**
+ * What a staff note says; every clause must be known, or it is a person's. `offers`: the names of what this client
+ * sells (config), so "follow up <name> 13 May" reads as "send it". A year two or more ahead is "later": a person's.
+ */
+export function classifyNote(text: string, year: number, offers: readonly string[] = []): NoteKind {
+  const clauses = text.replace(/\s+/g, ' ').split(/[.,;。，；]|\bbut\b|\band (?=(?:i|she|he|they|will|please|can|follow|reminded|left)\b)/i).map((c) => c.trim()).filter((c) => c !== '')
+  if (clauses.length === 0 || (text.match(/\b20\d\d\b/g) ?? []).some((y) => Number(y) >= year + 2)) return 'unsure'
+  const names = [...offers, ...NOTE_PAPERS].map((n) => n.toLowerCase()).sort((a, b) => b.length - a.length)
+  let asks = false
+  for (const c of clauses) {
+    if (NOTE_PLAIN.test(c)) continue
+    const what = NOTE_ASKS.exec(c)?.[1].toLowerCase()
+    if (what === undefined) return 'unsure'
+    let rest = ` ${what} `
+    let named = false
+    for (const n of names) if (n !== '' && rest.includes(` ${n} `)) { rest = rest.split(` ${n} `).join('  '); named = true }
+    if (!named || rest.replace(NOTE_FILLER, ' ').trim() !== '') return 'unsure'
+    asks = true
+  }
+  return asks ? 'asks_mail' : 'plain'
 }
 
-const CALL_PLAIN = /会(?:先)?(?:看|查看)|只是在?看看|未出现客人|没有客人|无人接听|自动应答|语音(?:信箱|提示)|没有可用的对话|没有可提取|未与客人本人交谈|同意并致谢|正在考虑相关|仅(?:听到|有)[^。]{0,8}(?:问候|确认身份)|仅互相确认身份/
-const CALL_MORE = /价格|报价|费用|多少钱|订|回电给|会回电|员工[^。]{0,8}(?:打|回电)|约定|WhatsApp|Messenger|微信|不需要|不去|选择不|没兴趣|不感兴趣|不考虑|投诉|不满|生气|客人不在|孙女|女儿|儿子|丈夫|妻子|明年|以后|再说|wants?|price|cost|book|call back/i
+export type CallKind = 'plain' | 'nobody' | 'unsure'
 
-/** The summary of a call shows nothing but "will read the mail" or that nobody really talked. */
-export function isPlainCall(summary: string): boolean {
-  return CALL_PLAIN.test(summary) && !CALL_MORE.test(summary)
+const CALL_NOBODY = /^(?:无人接听(?:而留言)?|(?:已)?进入语音信箱|(?:对方)?为?自动应答|未与客人本人交谈|(?:录音中)?未出现客人(?:本人)?(?:的)?(?:发言|提问)?|没有可用的对话(?:内容)?|没有客人(?:本人)?(?:的)?发言|(?:并)?留下(?:了)?联系电话|(?:希望|请)客人回电(?:并留下联系电话)?)$/
+const CALL_NOBODY_PROOF = /无人接听|语音信箱|自动应答|未与客人本人交谈|未出现客人|没有可用的对话|没有客人/
+const CALL_PLAIN = /^(?:(?:旅行社|员工|旅行社员工)?(?:回电)?告知客人已发送邮件|(?:客人)?(?:表示)?(?:会|将)?(?:先)?(?:看|查看)(?:一下)?(?:邮件|目录|宣传册)?|(?:客人)?(?:表示)?会照做(?:（看邮件）)?|(?:客人)?(?:表示)?只是在?看看|(?:客人)?(?:表示)?已收到(?:旅行社)?(?:的)?邮件|正在考虑相关事宜|未提出任何(?:团期)?问题|如有需要(?:会)?再联系)$/
+
+/** Every clause of a call summary must be known: 'nobody' = nobody really talked, 'plain' = "will read the mail". */
+export function classifyCall(summary: string): CallKind {
+  const clauses = summary.split(/[。；，、;,\n]/).map((c) => c.trim()).filter((c) => c !== '')
+  if (clauses.length === 0) return 'unsure'
+  if (clauses.every((c) => CALL_NOBODY.test(c))) return CALL_NOBODY_PROOF.test(summary) ? 'nobody' : 'unsure'
+  return clauses.every((c) => CALL_PLAIN.test(c)) ? 'plain' : 'unsure'
 }

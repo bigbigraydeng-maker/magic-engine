@@ -13,7 +13,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { askAll } from '@/lib/crm/ai-takeover/catalogue-ask'
-import { HANDBACK_ACTOR } from '@/lib/crm/ai-takeover/handback-run'
+import { HANDBACK_ACTOR } from '@/lib/crm/ai-takeover/handback-config'
 import { DEFAULT_PICKUP_CONFIG } from '@/lib/crm/ai-takeover/pickup'
 import { guestsWithCatalogue } from '@/lib/crm/catalogue-line/prod'
 import { CATALOGUE_ONCE_DAYS } from '@/lib/crm/catalogue-line/send-catalogue'

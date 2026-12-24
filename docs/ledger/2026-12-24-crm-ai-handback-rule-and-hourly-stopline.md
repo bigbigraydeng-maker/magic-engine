@@ -11,4 +11,5 @@ verify_how: 只读核三件：①部署后 cron_run_logs 里 crm-followup-stopli
 PM 12-23 定换手规则，12-24 本人回「转」（员工没回、客人只是客套的，满 7 天也转 AI）和「开始」（做进系统）。
 规则在 src/lib/crm/ai-takeover/handback.ts；开关是 clients.leads_config.ai_handback，没写 = 不处理；环境变量 CRM_AI_HANDBACK=off 全停。
 不发信、不改阶段、不改表结构。正式打开（live）前 PM 要先看名单点头。
+打开 live 的前提：先定好转回 AI 的客人由谁、隔几天写信，第 7 天信的页面不再对他们说「目录已发」。
 没做：满 48 小时没回的客人怎么报给 PM；AI 信的写法改成纯文字、落款 Baker。两件另开。

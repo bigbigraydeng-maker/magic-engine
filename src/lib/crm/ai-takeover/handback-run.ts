@@ -21,9 +21,10 @@ import { contactKindOf, readDomainRules } from '@/lib/crm/contact-kind'
 import { fetchFullEmailBody, mayBeTruncatedPreview } from '@/lib/crm/email-full-body'
 import { sameAsBookedGuest, type PersonRow } from '@/lib/crm/followup-progress/booked-identity'
 import { MICROSOFT_MAIL_PROVIDER } from '@/lib/microsoft/mail-oauth'
+import type { MailSyncResult } from '@/lib/microsoft/mail-ingest'
 import { CONNECTION_STATUS } from '@/lib/platform-oauth/vocabulary'
 import { loadBookedPeople, loadSendTimesFromLog } from '@/lib/crm/followup-progress/letter-list-prod'
-import { readHandbackSettings, type HandbackSettings } from './handback-config'
+import { HANDBACK_ACTOR, readHandbackSettings, type HandbackSettings } from './handback-config'
 import { decideHandback, type HandbackDecision, type HandbackHold, type HandbackRule, type HandbackTouch } from './handback'
 import { clientFacts } from './pickup-run'
 import { createTakeoverStore } from './prod'
@@ -31,7 +32,8 @@ import { takeoverState, type TakeoverEvent } from './state'
 import { recordTakeover, type TakeoverStoreDeps } from './store'
 
 export const HANDBACK_JOB = 'crm-ai-handback'
-export const HANDBACK_ACTOR = 'system:ai-handback'
+/** The hourly job that also syncs the mailboxes (app/api/cron/messenger-sync-hourly). */
+const MAIL_SYNC_JOB = 'messenger-sync-hourly'
 const WINDOW_DAYS = 60
 const CHUNK = 100
 /** A guest with more cut-off mails than this stays with staff instead of costing that many mailbox reads. */
@@ -146,12 +148,22 @@ async function loadGuests(sb: SupabaseClient, clientId: string, ids: readonly st
 
 type Guests = Awaited<ReturnType<typeof loadGuests>>
 
+/**
+ * The mailbox sync's own receipt, not platform_oauth_connections.last_synced_at: that one is stamped by a token refresh,
+ * so it stays fresh while mail has not been stored for days. Every mailbox that was not disconnected on purpose must
+ * have been read to the end, without an error, in one recent run.
+ */
 async function assertMailFresh(sb: SupabaseClient, clientId: string, now: Date): Promise<void> {
-  const rows = await fetchAll<{ id: string; last_synced_at: string | null }>((from, to) =>
-    sb.from('platform_oauth_connections').select('id, last_synced_at').eq('client_id', clientId).eq('provider', MICROSOFT_MAIL_PROVIDER)
-      .eq('status', CONNECTION_STATUS.ACTIVE).order('id', { ascending: true }).range(from, to))
-  if (rows.length === 0 || rows.some((r) => !(now.getTime() - Date.parse(r.last_synced_at ?? '') <= MAIL_SYNC_MAX_AGE_MS))) {
-    throw new Error('邮箱没有连上或超过 3 小时没同步，不能判断客人有没有回信，这一轮没有处理')
+  const boxes = await fetchAll<{ id: string; account_id: string | null; status: string }>((from, to) =>
+    sb.from('platform_oauth_connections').select('id, account_id, status').eq('client_id', clientId).eq('provider', MICROSOFT_MAIL_PROVIDER)
+      .neq('status', CONNECTION_STATUS.REVOKED).order('id', { ascending: true }).range(from, to))
+  const runs = await fetchAll<{ id: string; summary: { mailbox?: { results?: unknown } } | null }>((from, to) =>
+    sb.from('cron_run_logs').select('id, summary').eq('job_name', MAIL_SYNC_JOB)
+      .gte('started_at', new Date(now.getTime() - MAIL_SYNC_MAX_AGE_MS).toISOString()).order('id', { ascending: true }).range(from, to))
+  const results = runs.flatMap((r) => (Array.isArray(r.summary?.mailbox?.results) ? r.summary.mailbox.results : [])) as Array<Partial<MailSyncResult>>
+  const read = (box: string | null) => results.some((r) => r.clientId === clientId && r.mailbox === box && !r.error && !r.stoppedEarly && r.truncated === false)
+  if (boxes.length === 0 || boxes.some((b) => b.status !== CONNECTION_STATUS.ACTIVE || !read(b.account_id))) {
+    throw new Error('邮箱没有连上，或近 3 小时没有一次完整同步，不能判断客人有没有回信，这一轮没有处理')
   }
 }
 
@@ -193,6 +205,7 @@ function decideOne(c: ContactRow, g: Guests, f: ClientFacts, now: Date, s: Handb
     retail: contactKindOf(emails, f.rules) === 'retail',
     emails: emails.map((e) => e.trim().toLowerCase()),
     names: [c.display_name ?? '', ...s.staffNames],
+    offers: s.offers,
     staffTookBackAt: tookBackAt(g.eventsOf.get(c.id) ?? []),
     touches,
     crmSendTimes: g.sendTimes.get(c.id) ?? [],

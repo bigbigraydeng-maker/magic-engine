@@ -1,8 +1,8 @@
 // @vitest-environment node
 /** runAiHandback with the REAL Supabase client library over a stub network (pickup-db.ts); the store is in memory. */
 import { describe, expect, it, vi } from 'vitest'
-import { readHandbackSettings } from '../handback-config'
-import { HANDBACK_ACTOR, runAiHandback } from '../handback-run'
+import { HANDBACK_ACTOR, readHandbackSettings } from '../handback-config'
+import { runAiHandback } from '../handback-run'
 import { recordTakeover } from '../store'
 import { takeoverState } from '../state'
 import { CLIENT, OTHER, db, email, type Row } from './pickup-db'
@@ -23,7 +23,8 @@ function world(handback: unknown = { mode: 'live' }): Record<string, Row[]> {
     ad_strategy_configs: [{ client_id: CLIENT, qualified_stage_keys: ['quoted'] }],
     contact_touchpoints: [...pair('a', 10), ...pair('b', 20), ...pair('q', 10), ...pair('t', 10), mail('w1', 'w', 9, 'inbound', 'What is the group size?'), ...pair('on', 10)],
     contact_automation_events: [], contact_identities: [email('a')], crm_bookings: [], conversations: [], conversation_outbound_log: [],
-    platform_oauth_connections: [{ id: 'pc', client_id: CLIENT, provider: 'microsoft_mail', status: 'active', last_synced_at: ago(0.02) }], telephony_call_analyses: [],
+    platform_oauth_connections: [{ id: 'pc', client_id: CLIENT, provider: 'microsoft_mail', status: 'active', account_id: 'box' }],
+    cron_run_logs: [syncRun({})], telephony_call_analyses: [],
   }
 }
 const noMail = async () => null
@@ -31,9 +32,12 @@ const go = (tables: Record<string, Row[]>, o: { store?: ReturnType<typeof fakeSt
   runAiHandback(db(tables, writes), { now: NOW, store: (o.store ?? fakeStore()).deps, readMail: o.readMail ?? noMail, forceDryRun: o.forceDryRun })
 const ids = (r: Awaited<ReturnType<typeof go>>) => r.clients[0].handed.map((h) => [h.contact_id, h.write])
 
+/** One run of the hourly job, as its log keeps it. */
+const syncRun = (over: Record<string, unknown>) => ({ id: 's', job_name: 'messenger-sync-hourly', started_at: ago(0.02), summary: { mailbox: { results: [{ clientId: CLIENT, mailbox: 'box', truncated: false, ...over }] } } })
+
 describe('readHandbackSettings', () => {
   it('off unless written correctly in full', () => {
-    expect(readHandbackSettings({ ai_handback: { mode: 'live' } })).toEqual({ mode: 'live', quietDays: 7, dailyMax: 10, staffNames: [] })
+    expect(readHandbackSettings({ ai_handback: { mode: 'live' } })).toEqual({ mode: 'live', quietDays: 7, dailyMax: 10, staffNames: [], offers: [] })
     for (const bad of [null, {}, { ai_handback: {} }, { ai_handback: { mode: 'on' } }, { ai_handback: { mode: 'live', quiet_days: 1 } }, { ai_handback: { mode: 'live', quiet_days: '7' } }, { ai_handback: { mode: 'live', daily_max: -1 } }, { ai_handback: { mode: 'live', staff_names: [1] } }]) expect(readHandbackSettings(bad)).toBeNull()
   })
 })
@@ -97,8 +101,13 @@ describe('runAiHandback', () => {
     expect(ids(await go(t))).toEqual([['b', 'written']])
   })
   it('a mailbox that has not synced, or is not connected: nobody is judged', async () => {
-    for (const rows of [[], [{ id: 'pc', client_id: CLIENT, provider: 'microsoft_mail', status: 'active', last_synced_at: ago(0.2) }], [{ id: 'pc', client_id: CLIENT, provider: 'microsoft_mail', status: 'active', last_synced_at: null }]]) {
-      const t = world(); t.platform_oauth_connections = rows
+    const box = (over: Record<string, unknown> = {}) => ({ id: 'pc', client_id: CLIENT, provider: 'microsoft_mail', status: 'active', account_id: 'box', last_synced_at: ago(0), ...over })
+    const bad: Array<[unknown[], unknown[]]> = [
+      [[], [syncRun({})]], [[box()], []], [[box({ status: 'error' })], [syncRun({})]], [[box(), box({ id: 'p2', account_id: 'other' })], [syncRun({})]],
+      ...[{ error: 'x' }, { stoppedEarly: 'x' }, { truncated: true }, { clientId: 'other' }].map((o): [unknown[], unknown[]] => [[box()], [syncRun(o)]]),
+    ]
+    for (const [boxes, runs] of bad) {
+      const t = world(); t.platform_oauth_connections = boxes as never; t.cron_run_logs = runs as never
       const r = await go(t); expect(r.status).toBe('partial'); expect(r.clients[0].error).toContain('同步'); expect(r.clients[0].handed).toEqual([])
     }
   })

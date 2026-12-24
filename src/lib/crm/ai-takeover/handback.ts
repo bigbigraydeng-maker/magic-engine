@@ -15,10 +15,10 @@
 import { buildTouchpointLike } from '@/lib/crm/contact-model'
 import { isAutomatedTouch } from '@/lib/crm/automated-touch'
 import { mayBeTruncatedPreview, trimQuotedReply } from '@/lib/crm/email-full-body'
-import { isStaffPersonalMail, sentByCrm } from '@/lib/crm/staff-personal-mail'
+import { crmLetterIds, isStaffPersonalMail } from '@/lib/crm/staff-personal-mail'
 import type { CameBackRow } from './came-back'
 import { callReach, isSystemCall } from './call-reach'
-import { classifyGuestText, classifyNote, isBounce, isPlainCall, mayPromise, mayQuote } from './handback-words'
+import { asksOrOffers, classifyCall, classifyGuestText, classifyNote, isBounce, mayPromise, mayQuote, writesBelowQuote } from './handback-words'
 
 export type HandbackRule = 'staff_replied_quiet' | 'courtesy_unanswered'
 
@@ -43,6 +43,8 @@ export interface HandbackInput {
   emails: readonly string[]
   /** The guest's own name and the names staff sign with: a name after "thanks" is still courtesy. */
   names: readonly string[]
+  /** What this client sells, as staff writes it in notes (client config). */
+  offers?: readonly string[]
   /** When a person (not the system) last took the guest back from the AI. */
   staffTookBackAt: string | null
   /** The guest's whole record. */
@@ -86,17 +88,20 @@ interface Reading {
   mailedAt: number
   callbackAt: number
   talked: boolean
-  promised: boolean
+  /** What we said is still to come, with the thread it was said in. */
+  promises: Array<{ t: HandbackTouch; at: number }>
+  /** Our last written word of any kind, letters released from the CRM included. */
+  ours: { at: number; asks: boolean } | null
 }
 
 /** Read the whole record; the first item that is not known to be harmless decides. */
 function readRecord(input: HandbackInput): Reading | HandbackHold {
-  const r: Reading = { activity: -Infinity, guestAt: -Infinity, written: [], answers: [], notes: [], longTalks: [], mailedAt: -Infinity, callbackAt: -Infinity, talked: false, promised: false }
+  const r: Reading = { activity: -Infinity, guestAt: -Infinity, written: [], answers: [], notes: [], longTalks: [], mailedAt: -Infinity, callbackAt: -Infinity, talked: false, promises: [], ours: null }
   const known = new Set(input.emails.map((e) => e.trim().toLowerCase()))
   const at = (t: HandbackTouch): number => Date.parse(t.occurred_at)
   if (input.touches.some((t) => Number.isNaN(at(t)) || at(t) > input.now.getTime() + 5 * 60_000)) return 'unreadable'
   const year = input.now.getUTCFullYear()
-  let lastPromise = -Infinity
+  const crmIds = crmLetterIds(input.touches.filter((t) => t.channel === 'email' && t.direction === 'outbound' && !isAutomatedTouch(t.source, t.metadata)).map((t) => ({ id: t.id, at: at(t) })), input.crmSendTimes)
 
   for (const t of [...input.touches].sort((a, b) => at(a) - at(b))) {
     if (t.source === 'mailchimp') continue
@@ -112,14 +117,15 @@ function readRecord(input: HandbackInput): Reading | HandbackHold {
     if (t.channel === 'email' && t.direction === 'outbound') {
       if (isBounce(subjectOf(t), text)) return 'bounced'
       if (mayQuote(`${subjectOf(t) ?? ''}\n${text}`)) return 'quoted'
-      const crm = sentByCrm(when, input.crmSendTimes)
+      const crm = crmIds.has(t.id)
       if (cut && !crm) return 'mail_unread'
       if (automated) continue
       r.mailedAt = Math.max(r.mailedAt, when)
+      r.ours = { at: when, asks: cut || asksOrOffers(text) }
       const to = typeof t.metadata?.counterparty === 'string' ? t.metadata.counterparty.trim().toLowerCase() : null
       if (!crm && isStaffPersonalMail(t) && to !== null && known.has(to)) {
         r.answers.push({ t, at: when })
-        if (mayPromise(text)) lastPromise = when
+        if (mayPromise(text)) r.promises.push({ t, at: when })
       }
       r.activity = Math.max(r.activity, when)
       continue
@@ -139,8 +145,13 @@ function readRecord(input: HandbackInput): Reading | HandbackHold {
         if (t.direction === 'inbound') { r.written.push({ t, at: when, kind: 'form' }); r.guestAt = Math.max(r.guestAt, when) }
         continue
       }
-      const summary = input.callSummaries?.get(t.id)
-      if (summary === undefined || !isPlainCall(summary)) return 'call_unsure'
+      const call = classifyCall(input.callSummaries?.get(t.id) ?? '')
+      if (call === 'unsure') return 'call_unsure'
+      if (call === 'nobody') {
+        // Voicemail: neither an answer nor the guest talking. If the guest rang, they are still waiting.
+        if (t.direction === 'inbound') { r.written.push({ t, at: when, kind: 'form' }); r.guestAt = Math.max(r.guestAt, when) }
+        continue
+      }
       if (Number(t.metadata?.talk_seconds) >= LONG_TALK_SECONDS) r.longTalks.push(when)
       r.answers.push({ t, at: when })
       r.guestAt = Math.max(r.guestAt, when)
@@ -148,12 +159,14 @@ function readRecord(input: HandbackInput): Reading | HandbackHold {
     } else if (t.channel === 'phone') {
       if (t.direction === 'inbound') return 'note_unsure'
       if (like.outcome === 'no_answer' && (text === '' || /^(?:left (?:a |the )?(?:voice ?)?(?:message|mail)|voice ?mail|no answer)[.\s]*$/i.test(text))) continue
-      const kind = classifyNote(text, year)
+      const kind = classifyNote(text, year, input.offers)
       if (kind === 'unsure') return 'note_unsure'
       r.notes.push({ at: when, kind })
     } else if (t.channel === 'email' || CHATS.has(t.channel)) {
       if (text === '' || cut) return 'mail_unread'
       if (t.direction === 'inbound') {
+        // Our own quote under their reply (perhaps never filed), or words typed below the quoted part.
+        if (t.channel === 'email' && (mayQuote(t.raw ?? '') || writesBelowQuote(t.raw ?? ''))) return 'guest_unsure'
         const kind = classifyGuestText(text, input.names)
         if (kind === 'unsure') return 'guest_unsure'
         r.written.push({ t, at: when, kind })
@@ -161,15 +174,21 @@ function readRecord(input: HandbackInput): Reading | HandbackHold {
         r.talked = true
       } else {
         if (mayQuote(text)) return 'quoted'
-        if (mayPromise(text)) lastPromise = when
+        if (mayPromise(text)) r.promises.push({ t, at: when })
+        r.ours = { at: when, asks: asksOrOffers(text) }
         r.answers.push({ t, at: when })
       }
     } else {
       return 'unreadable'
     }
   }
-  r.promised = r.answers.length > 0 && lastPromise === r.answers[r.answers.length - 1].at
   return r
+}
+
+/** `a` replies to `w`: a chat or call always can, a mail only in the same (named) thread. */
+function repliesTo(a: HandbackTouch, w: HandbackTouch): boolean {
+  if (a.channel !== 'email' || w.channel !== 'email') return true
+  return threadOf(a) !== '' && threadOf(a) === threadOf(w)
 }
 
 export function decideHandback(input: HandbackInput, cfg: HandbackConfig = DEFAULT_HANDBACK_CONFIG): HandbackDecision {
@@ -183,7 +202,8 @@ export function decideHandback(input: HandbackInput, cfg: HandbackConfig = DEFAU
   if (typeof r === 'string') return hold(r)
   if (!r.talked) return hold('never_talked')
   const ask = r.notes.filter((n) => n.kind === 'asks_mail').pop()
-  if (r.promised || (ask !== undefined && r.mailedAt <= ask.at)) return hold('we_owe')
+  const owed = r.promises.some((p) => !r.answers.some((a) => a.at > p.at && repliesTo(a.t, p.t)))
+  if (owed || (ask !== undefined && r.mailedAt <= ask.at)) return hold('we_owe')
   if (r.longTalks.some((at) => !r.notes.some((n) => Math.abs(n.at - at) < DAY_MS))) return hold('call_unsure')
   const lastAnswer = r.answers.length > 0 ? r.answers[r.answers.length - 1] : null
   if (r.callbackAt > (lastAnswer?.at ?? -Infinity)) return hold('callback')
@@ -191,11 +211,11 @@ export function decideHandback(input: HandbackInput, cfg: HandbackConfig = DEFAU
   if (input.staffTookBackAt !== null && !(Date.parse(input.staffTookBackAt) < r.guestAt)) return hold('staff_kept')
 
   /** Something the guest wrote is answered by a later chat or call, or by a later mail in the same thread. */
-  const open = r.written.filter((w) => w.kind !== 'courtesy' && !r.answers.some((a) => a.at > w.at && (w.t.channel !== 'email' || a.t.channel !== 'email' || threadOf(a.t) === threadOf(w.t))))
+  const open = r.written.filter((w) => w.kind !== 'courtesy' && !r.answers.some((a) => a.at > w.at && repliesTo(a.t, w.t)))
   if (open.length > 0) return hold('waiting_staff')
   const answered = lastAnswer !== null && !r.written.some((w) => w.at >= lastAnswer.at)
   // Courtesy after a question of ours ("Shall I hold two seats?" – "Great, thanks") is a yes, not courtesy.
-  if (!answered && lastAnswer !== null && /[?？]/.test(input.fullText?.get(lastAnswer.t.id) ?? lastAnswer.t.raw ?? '')) return hold('guest_unsure')
+  if (!answered && r.ours?.asks) return hold('guest_unsure')
   if (input.now.getTime() - r.activity < cfg.quietDays * DAY_MS) return hold('too_soon')
 
   const lastActivityAt = new Date(r.activity).toISOString()

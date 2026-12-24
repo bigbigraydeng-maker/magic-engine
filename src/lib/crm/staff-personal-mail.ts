@@ -41,3 +41,20 @@ export function sentByCrm(mailMs: number, sendTimes: readonly string[]): boolean
     return d <= SAME_MAIL_SLACK_MS && d >= -SAME_MAIL_BEFORE_MS
   })
 }
+
+/**
+ * The same question for a whole mailbox at once: each logged send claims at most ONE mail, the nearest in the window.
+ * `sentByCrm` alone also swallows a mail staff really wrote a few hours after a CRM letter; this does not.
+ * `mails` = outbound mails (id + time); returns the ids that are the CRM's own letters.
+ */
+export function crmLetterIds(mails: ReadonlyArray<{ id: string; at: number }>, sendTimes: readonly string[]): Set<string> {
+  const claimed = new Set<string>()
+  for (const s of [...sendTimes].sort((a, b) => Date.parse(a) - Date.parse(b))) {
+    const at = Date.parse(s)
+    const near = mails.filter((m) => !claimed.has(m.id) && sentByCrm(m.at, [s]))
+    if (!Number.isFinite(at)) { near.forEach((m) => claimed.add(m.id)); continue }
+    const best = near.sort((a, b) => Math.abs(a.at - at) - Math.abs(b.at - at))[0]
+    if (best) claimed.add(best.id)
+  }
+  return claimed
+}
