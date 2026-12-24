@@ -66,3 +66,33 @@ describe('extractItinerary — 长行程截断防护', () => {
     expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ max_tokens: 16000 }))
   })
 })
+
+describe('extractItinerary — 上传新文件不照旧草稿改（CTS4271015）', () => {
+  beforeEach(() => mockCreate.mockReset())
+  const draft = () => {
+    const it = current()
+    it.trip.title = 'OLD-TITLE 12-Day Tour'
+    it.client.name = 'KEEP-CLIENT'
+    it.days[0].body = 'OLD-DAY-BODY'
+    return it
+  }
+  const sent = () => String(mockCreate.mock.calls[0][0].messages.at(-1).content)
+
+  it('freshSource：旧的 trip / days 不给模型看，已填的客人信息仍给', async () => {
+    mockCreate.mockResolvedValue(toolUseResponse({ patch: {}, review: [], reply: 'ok' }, 'tool_use'))
+    await extractItinerary({ message: 'NEW-FILE', current: draft(), freshSource: true })
+    expect(sent()).not.toContain('OLD-TITLE')
+    expect(sent()).not.toContain('OLD-DAY-BODY')
+    expect(sent()).toContain('KEEP-CLIENT')
+    // 字段骨架要在，模型照它填
+    for (const key of ['dateRange', 'highlights', 'Between cities', 'accommodation']) expect(sent()).toContain(key)
+    expect(sent()).toContain('NEW-FILE')
+  })
+
+  it('对话修改仍带上当前行程', async () => {
+    mockCreate.mockResolvedValue(toolUseResponse({ patch: {}, review: [], reply: 'ok' }, 'tool_use'))
+    await extractItinerary({ message: '改第 1 天', current: draft() })
+    expect(sent()).toContain('OLD-TITLE')
+    expect(sent()).toContain('OLD-DAY-BODY')
+  })
+})

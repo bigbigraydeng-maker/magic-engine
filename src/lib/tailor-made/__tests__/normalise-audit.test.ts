@@ -154,7 +154,7 @@ describe('auditSummary', () => {
       { level: 'blocker', where: 'a', what: 'x' },
       { level: 'warn', where: 'b', what: 'y' },
     ])
-    expect(s).toContain('1 处该补上再发')
+    expect(s).toContain('1 处该改好再发')
     expect(s).toContain('1 处建议')
   })
 })

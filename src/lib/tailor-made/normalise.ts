@@ -77,8 +77,8 @@ export function normaliseItinerary(input: TailorMadeItinerary): TailorMadeItiner
   const travellers = travellersLabel(it.client?.travellers ?? '');
   if (travellers) {
     if (it.client) it.client.travellers = travellers;
-    const fact = it.trip?.facts?.find((f) => f.label.trim().toLowerCase() === 'travelling');
-    if (fact && !fact.value.trim()) fact.value = travellers;
+    const fact = it.trip?.facts?.find((f) => (f.label ?? '').trim().toLowerCase() === 'travelling');
+    if (fact && !(fact.value ?? '').trim()) fact.value = travellers;
   }
 
   return it;

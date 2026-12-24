@@ -46,10 +46,10 @@ export default function ItineraryAudit({ payload }: { payload: TailorMadeItinera
 
       {open && (
         <div className="space-y-3 border-t border-black/5 px-4 py-3">
-          {blockers.length > 0 && <Group title="该补上再发客户" tone="#C2453A" items={blockers} />}
-          {warns.length > 0 && <Group title="建议补" tone="#B8860B" items={warns} />}
+          {blockers.length > 0 && <Group title="该改好再发客户" tone="#C2453A" items={blockers} />}
+          {warns.length > 0 && <Group title="建议核对" tone="#B8860B" items={warns} />}
           <p className="text-[11px] leading-relaxed text-me-charcoal/45">
-            这里只看「空不空」，不评价文案。空着不一定是错 —— 最后一天不写住宿就很正常，
+            这里只看「空不空」和「天数对不对得上」，不评价文案。空着不一定是错 —— 最后一天不写住宿就很正常，
             按需要忽略即可。
           </p>
         </div>

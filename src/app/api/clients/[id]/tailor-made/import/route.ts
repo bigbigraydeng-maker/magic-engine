@@ -145,7 +145,7 @@ async function runImportJob(params: {
       return
     }
 
-    const result = await extractItinerary({ message: text, current })
+    const result = await extractItinerary({ message: text, current, freshSource: true })
     const payload = applyPatch(current, result.patch)
 
     // 航班不能被行程导入冲掉。

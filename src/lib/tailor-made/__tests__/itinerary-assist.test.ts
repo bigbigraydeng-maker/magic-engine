@@ -160,3 +160,39 @@ describe('assistItinerary', () => {
     expect(mockCreate).not.toHaveBeenCalled()
   })
 })
+
+describe('标题和天数（CTS4271015）', () => {
+  const twelve = () => {
+    const it = sample()
+    it.trip.title = 'Timeless Wonders — 12-Day Tour'
+    it.trip.duration = '12 days'
+    it.trip.summary = 'A 12-day journey.'
+    it.trip.facts[0].value = '12 days'
+    return it
+  }
+
+  it('改天数时四处一起变，天数卡片不动', async () => {
+    mockCreate.mockResolvedValue(reply({ edits: [{ id: 'trip.dayCount', value: '11' }], note: 'ok' }))
+    const { payload } = await assistItinerary({ payload: twelve(), instruction: '改成 11 天' })
+    expect(payload.trip.title).toBe('Timeless Wonders — 11-Day Tour')
+    expect(payload.trip.duration).toBe('11 days')
+    expect(payload.trip.summary).toBe('An 11-day journey.')
+    expect(payload.trip.facts[0].value).toBe('11 days')
+    expect(payload.days).toHaveLength(2)
+  })
+
+  it('天数只收纯数字，别的写法不落进客户文件', async () => {
+    mockCreate.mockResolvedValue(reply({ edits: [{ id: 'trip.dayCount', value: '11 days, hotel upgraded' }], note: 'n' }))
+    const { payload, changed } = await assistItinerary({ payload: twelve(), instruction: '改' })
+    expect(changed).toHaveLength(0)
+    expect(payload.trip.duration).toBe('12 days')
+  })
+
+  it('同时改标题时，天数最后落', async () => {
+    mockCreate.mockResolvedValue(reply({
+      edits: [{ id: 'trip.dayCount', value: '11' }, { id: 'trip.title', value: 'New Name — 12-Day Tour' }], note: 'n',
+    }))
+    const { payload } = await assistItinerary({ payload: twelve(), instruction: '改名并改成 11 天' })
+    expect(payload.trip.title).toBe('New Name — 11-Day Tour')
+  })
+})

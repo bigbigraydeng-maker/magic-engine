@@ -18,6 +18,7 @@ import type { ReviewItem } from '@/lib/tailor-made/extract';
 import AiComposer, { type ChatTurn } from './AiComposer';
 import HeroPicker from '@/components/tailor-made/HeroPicker';
 import ReviewPanel, { sectionIdForPath } from './ReviewPanel';
+import { syncDayCount } from '@/lib/tailor-made/day-count';
 import { pollTailorMadeJob } from '@/lib/tailor-made/poll-job';
 import { importOverwriteWarning } from '@/lib/tailor-made/import-guard';
 
@@ -533,7 +534,7 @@ export default function TailorMadeEditor({
             <div>
               <h2 className="text-sm font-black text-me-charcoal">用一句话改</h2>
               <p className="mt-1 text-xs text-me-charcoal/55">
-                想改哪里直接说 ——「第 5 天写详细一点」「所有描述都短一些」「西安那两天写得更适合带小孩」。
+                想改哪里直接说 ——「第 5 天写详细一点」「所有描述都短一些」「西安那两天写得更适合带小孩」「标题和天数改成 11 天」。
               </p>
             </div>
 
@@ -560,8 +561,9 @@ export default function TailorMadeEditor({
             </div>
 
             <p className="text-[11px] leading-relaxed text-me-charcoal/45">
-              只改介绍性文字。<b className="font-bold">酒店、餐食、车次、价格改不动</b> ——
+              只改介绍性文字、标题和天数。<b className="font-bold">酒店、餐食、车次、价格改不动</b> ——
               那些是对客户的承诺，写错了客人拿着它去值机、去入住，只能你自己改。
+              要增删某一天，用下面的「继续修改」或「高级 · 逐项校对」。
               改完先在右边看一眼，认可了再点「立即保存」。
             </p>
           </section>
@@ -767,7 +769,7 @@ export default function TailorMadeEditor({
             title={`逐日行程（${payload.days.length} 天）`}
             action={
               <button type="button" className={ghostBtn}
-                onClick={() => edit((d) => { d.days.push(blankDay(d.days.length + 1)); })}>
+                onClick={() => edit((d) => { d.days.push(blankDay(d.days.length + 1)); syncDayCount(d, d.days.length - 1); })}>
                 + 加一天
               </button>
             }
@@ -781,7 +783,7 @@ export default function TailorMadeEditor({
                   total={payload.days.length}
                   onChange={(patch) => edit((d) => { Object.assign(d.days[i], patch); })}
                   onMove={(dir) => edit((d) => { moveDay(d.days, i, dir); })}
-                  onRemove={() => edit((d) => { d.days.splice(i, 1); renumber(d.days); })}
+                  onRemove={() => edit((d) => { d.days.splice(i, 1); renumber(d.days); syncDayCount(d, d.days.length + 1); })}
                   onExpand={(instruction) => void expandOneDay(i, instruction)}
                   expanding={expandingDay === i}
                 />
