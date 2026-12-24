@@ -450,7 +450,7 @@ describe('⑥ 同事从自己邮箱回客人，不能漏', () => {
     const plan = planMailIngest([staffTo(['info@ctstours.co.nz', 'susan@gmail.com'], 1)], O)
     expect(plan.threads).toHaveLength(1)
     expect(plan.threads[0]).toMatchObject({ counterparty: { address: 'susan@gmail.com' }, hasInbound: false, lastFrom: 'page' })
-    expect(plan.threads[0].messages[0]).toMatchObject({ direction: 'outbound', staffSender: BAKER.address, peers: ['susan@gmail.com'] })
+    expect(plan.threads[0].messages[0]).toMatchObject({ direction: 'outbound', staffReply: true, staffSender: BAKER.address, peers: ['susan@gmail.com'] })
   })
 
   it('纯内部的一封只丢它自己，同一批里客人后面的来信照收', () => {
@@ -466,15 +466,30 @@ describe('⑥ 同事从自己邮箱回客人，不能漏', () => {
     expect(plan.threads[0].counterparty.address).toBe('susan@gmail.com')
   })
 
-  it('同事回了这位客人 → 最后一句是我们；写给别人、或只是自动回执 → 仍在等我们回', () => {
+  it('同事的信在这一步不动「最后一句是谁说的」（还不知道对话是谁的），只标出是不是真人写的', () => {
     const guest = mail({ direction: 'inbound', receivedAt: at(1) })
-    expect(planMailIngest([guest, staffTo(['susan@gmail.com'], 2)], O).threads[0]).toMatchObject({ lastFrom: 'page', lastAt: at(2) })
-    expect(planMailIngest([guest, staffTo(['lucy@partner.com'], 2)], O).threads[0]).toMatchObject({ lastFrom: 'customer', lastAt: at(1) })
-    expect(planMailIngest([guest, staffTo(['susan@gmail.com'], 2, { subject: 'Automatic reply: quote' })], O).threads[0]).toMatchObject({ lastFrom: 'customer' })
+    const one = (over: Partial<MailMessage>) => planMailIngest([guest, staffTo(['susan@gmail.com'], 2, over)], { ...O, mailbox: 'info@ctstours.co.nz' }).threads[0]
+    expect(one({})).toMatchObject({ lastFrom: 'customer', lastAt: at(1) })
+    expect(one({}).messages[1].staffReply).toBe(true)
+    expect(one({ subject: 'Automatic reply: quote' }).messages[1].staffReply).toBeUndefined()
+    expect(one({ counterparty: { address: 'noreply@ctstours.co.nz', name: null } }).messages[1].staffReply).toBeUndefined()
+    expect(one({ counterparty: { address: 'info@ctstours.co.nz', name: null } }).messages[1].staffReply).toBeUndefined()
   })
 
-  it('这一批只有同事的自动回执 → 也不能记成「最后是客人说的」', () => {
-    expect(planMailIngest([staffTo(['susan@gmail.com'], 1, { subject: 'Automatic reply: quote' })], O).threads[0].lastFrom).toBe('page')
+  it('自家的系统邮箱发给客人的信 → 只丢它自己', () => {
+    const plan = planMailIngest([staffTo(['susan@gmail.com'], 1, { counterparty: { address: 'noreply@ctstours.co.nz', name: null } }), mail({ direction: 'inbound', receivedAt: at(2) })], O)
+    expect(plan.threads[0].messages).toHaveLength(1)
+    expect(plan.threads[0].counterparty.address).toBe('susan@gmail.com')
+  })
+
+  it('同事开头的线程里来了一封机器人信 → 不当成客人开过口', () => {
+    const plan = planMailIngest([staffTo(['help@air.com'], 1), mail({ direction: 'inbound', receivedAt: at(2), counterparty: { address: 'noreply@air.com', name: null } })], O)
+    expect(plan.threads[0]).toMatchObject({ hasInbound: false, counterparty: { address: 'help@air.com' } })
+    expect(plan.threads[0].messages).toHaveLength(1)
+  })
+
+  it('收件人里机器人排在前面 → 对方仍是真人', () => {
+    expect(planMailIngest([staffTo(['accounts@hotel.com', 'susan@gmail.com'], 1)], O).threads[0].counterparty.address).toBe('susan@gmail.com')
   })
 
   it('我们发出、第一个收件人是同事第二个才是客人 → 不丢，对方是客人', () => {
@@ -482,9 +497,10 @@ describe('⑥ 同事从自己邮箱回客人，不能漏', () => {
     expect(plan.threads[0].counterparty.address).toBe('susan@gmail.com')
   })
 
-  it('机器人线程仍然整条丢', () => {
+  it('同事写给机器人的一封只丢它自己，客人后面的来信照收', () => {
     const plan = planMailIngest([staffTo(['noreply@x.com'], 1), mail({ direction: 'inbound', receivedAt: at(2) })], O)
-    expect(plan.threads).toHaveLength(0)
+    expect(plan.threads).toHaveLength(1)
+    expect(plan.threads[0].messages).toHaveLength(1)
   })
 })
 

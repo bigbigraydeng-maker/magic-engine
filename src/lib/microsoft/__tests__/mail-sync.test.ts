@@ -496,6 +496,8 @@ describe('⑥ 同事的回信落到真正的客人名下', () => {
   const T = { ...TARGET, ownDomains: ['chinatravel.co.nz'] }
   const PEOPLE: Record<string, string> = { 'guest@x.com': 'guest', 'lucy@partner.com': 'lucy' }
   let owner: string | null
+  /** 库里这条对话的当前状态；null = 还没有这条对话。跨多轮同步保留。 */
+  let conv: { last_message_at: string; last_message_from: string; participant_name?: string | null; subject?: string | null } | null
   let touches: { contact_id: string; direction: string; metadata: Record<string, unknown> }[]
   let identityError: { message: string } | null
 
@@ -506,6 +508,7 @@ describe('⑥ 同事的回信落到真正的客人名下', () => {
 
   beforeEach(() => {
     owner = null
+    conv = null
     touches = []
     identityError = null
     mockDb()
@@ -526,13 +529,21 @@ describe('⑥ 同事的回信落到真正的客人名下', () => {
       if (table === 'conversations') {
         return {
           ...t,
-          upsert: (row: { conversation_id: string }) => {
+          upsert: (row: { conversation_id: string } & NonNullable<typeof conv>) => {
             storedThreads.push(row.conversation_id)
+            conv = { ...conv, ...row }
             return { select: () => ({ single: async () => ({ data: { id: 'cv', contact_id: owner } }) }) }
           },
+          update: (patch: Partial<NonNullable<typeof conv>> & { contact_id?: string }) => ({
+            eq: () => Object.assign(Promise.resolve({}), {
+              eq: () => ({ is: async () => ({}) }),
+              is: async () => { owner = patch.contact_id ?? owner; return {} },
+              lt: async (_c: string, at: string) => { if (conv && conv.last_message_at < at) conv = { ...conv, ...patch }; return { error: null } },
+            }),
+          }),
           select: (cols: string) => {
-            if (cols !== 'contact_id') return t.select()
-            const c = { eq: () => c, maybeSingle: async () => ({ data: owner ? { contact_id: owner } : null, error: null }) }
+            if (cols !== 'id, contact_id') return t.select()
+            const c = { eq: () => c, maybeSingle: async () => ({ data: owner || conv ? { id: 'cv', contact_id: owner } : null, error: null }) }
             return c
           },
         }
@@ -553,7 +564,7 @@ describe('⑥ 同事的回信落到真正的客人名下', () => {
       contact_id: 'guest', direction: 'outbound',
       metadata: { automated: false, staff_sender: 'baker@chinatravel.co.nz', staff_to_guest: true, counterparty: 'guest@x.com' },
     })
-    expect(storedThreads).toEqual(['mail:cv-s'])
+    expect(storedThreads).toEqual([]) // 对话已在库里，不整条重写
   })
 
   it('对话挂在地接名下，同事回的是客人 → 记给客人，不动那条对话', async () => {
@@ -616,5 +627,60 @@ describe('⑥ 同事的回信落到真正的客人名下', () => {
     const res = await syncMailbox(T)
     expect(res.stoppedEarly).toContain('boom')
     expect(touches).toEqual([])
+  })
+
+  describe('「客人在等我们回」不许被盖错（跨多轮同步）', () => {
+    const G1 = '2026-12-20T01:00:00.000Z'
+    const waiting = () => { owner = 'guest'; conv = { last_message_at: G1, last_message_from: 'customer', participant_name: 'Susan', subject: 'quote' } }
+    const lucyMail = (at: string) => ({ ...inboundFrom('lucy@partner.com', at, 'cv-s'), id: 'lucy-1' })
+
+    it('同事回的是地接 → 客人仍在等', async () => {
+      waiting()
+      inbox([lucyMail('2026-12-20T00:30:00.000Z'), guestMail(), staff(['lucy@partner.com'])])
+      await syncMailbox(T)
+      expect(conv).toMatchObject({ last_message_from: 'customer', last_message_at: G1 })
+    })
+
+    it('同一批里地接先来信，同事回的是客人 → 算回过', async () => {
+      waiting()
+      inbox([lucyMail('2026-12-20T00:30:00.000Z'), guestMail(), staff(['guest@x.com'])])
+      await syncMailbox(T)
+      expect(conv).toMatchObject({ last_message_from: 'page', last_message_at: '2026-12-20T02:00:00.000Z' })
+    })
+
+    it('下一轮只剩同事那一封 → 真回复算回过且不擦名字和主题；自动回执、系统邮箱不算', async () => {
+      waiting()
+      inbox([staff(['guest@x.com'], { subject: 'Automatic reply: quote' })])
+      await syncMailbox(T)
+      inbox([staff(['guest@x.com'], { counterparty: { address: 'noreply@ctstours.co.nz', name: null } })])
+      await syncMailbox(T)
+      expect(conv).toMatchObject({ last_message_from: 'customer', last_message_at: G1 })
+      expect(touches).toEqual([])
+      inbox([staff(['guest@x.com'])])
+      await syncMailbox(T)
+      expect(conv).toMatchObject({ last_message_from: 'page', participant_name: 'Susan', subject: 'quote' })
+    })
+
+    it('客人后来又写了信，旧的同事回信再被读到 → 仍在等', async () => {
+      owner = 'guest'
+      conv = { last_message_at: '2026-12-20T05:00:00.000Z', last_message_from: 'customer' }
+      inbox([staff(['guest@x.com'])])
+      await syncMailbox(T)
+      expect(conv).toMatchObject({ last_message_from: 'customer', last_message_at: '2026-12-20T05:00:00.000Z' })
+    })
+
+    it('公司邮箱自己的副本不再算一次真人回复', async () => {
+      waiting()
+      inbox([guestMail(), staff(['guest@x.com'], { counterparty: { address: 'info@ctstours.co.nz', name: null } })])
+      await syncMailbox(T)
+      expect(touches.filter((x) => x.metadata.automated === false && x.direction === 'outbound')).toEqual([])
+    })
+
+    it('机器人回给同事的信不会变成一个新客人', async () => {
+      inbox([staff(['help@air.com']), { ...inboundFrom('noreply@air.com', '2026-12-20T03:00:00.000Z', 'cv-s'), id: 'bot' }])
+      await syncMailbox(T)
+      expect(resolveContact).not.toHaveBeenCalled()
+      expect(touches).toEqual([])
+    })
   })
 })
