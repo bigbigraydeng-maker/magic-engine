@@ -70,7 +70,7 @@ describe('gateHandback', () => {
     expect(gate([staffMail(9), form(3, null)])).toBe('never_talked')
     expect(gate([staffMail(9), guestMail(4), call(3, {})])).toBe('waiting')
     expect(gate([staffMail(9), guestMail(4), call(3, { customer_spoke: 'yes' })])).toBe('too_soon')
-    expect(gate([guestMail(12), call(10, {})], { staffTookBackAt: ago(11) })).toBe('staff_kept')
+    expect(gate([guestMail(12), staffMail(11.5), call(10, {})], { staffTookBackAt: ago(11) })).toBe('staff_kept')
   })
   it('only a form and unanswered dials: the new-enquiry line\'s job, not this one\'s', () => {
     expect(gate([touch(20, { channel: 'meta_lead_form', source: 'meta_lead_form' }), call(10, { outcome: 'no_answer' })])).toBe('never_talked')
