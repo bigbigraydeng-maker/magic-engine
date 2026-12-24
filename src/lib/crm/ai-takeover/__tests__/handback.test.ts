@@ -167,7 +167,9 @@ describe('handback words', () => {
     expect(classifyNote('please follow up Natural China 30 May 2027', 2026)).toBe('unsure')
     expect(classifyNote('left voice message and will follow up the catalog 2027', 2026)).toBe('asks_mail')
     expect(classifyNote('She answered, no questions so far, just looking', 2026)).toBe('plain')
-    expect(classifyNote('no need to follow up', 2026)).toBe('unsure')
+    for (const t of ['no need to follow up', 'please follow up 13 May', 'please follow up 2027 brochure refund']) expect(classifyNote(t, 2026)).toBe('unsure')
+    expect(classifyGuestText('Price, thanks', ['Hope Price'])).toBe('unsure')
+    expect(classifyGuestText('Thanks. Hope Price', ['Hope Price'])).toBe('courtesy')
     expect(classifyCall('客人表示会先看邮件。')).toBe('plain')
     expect(classifyCall('客人提了几个问题。')).toBe('unsure')
     expect(classifyCall('无人接听而留言，请客人回电。')).toBe('nobody')
@@ -198,6 +200,12 @@ describe('decideHandback: what the second review slipped through', () => {
   it('a staff mail hours after a CRM letter is still staff\'s own', () => {
     const cut = staffMail(9.9, 'x'.repeat(255))
     expect(run([...answered(), staffMail(10 - 1 / 48), cut], { crmSendTimes: [ago(10 - 1 / 48)] })).toBe('mail_unread')
+  })
+  it('a quote or an answer hidden in the quoted part of a reply', () => {
+    const wrote = 'Thanks\n\nOn Mon, 1 Dec 2026 at 10:00, CTS wrote:\n'
+    expect(run([guestMail(12, `${wrote}> It is a small group.`), staffMail(10)])).toBe('staff_replied_quiet')
+    expect(run([guestMail(12, `${wrote}> It is $6,999 per person.`), staffMail(10)])).toBe('guest_unsure')
+    expect(run([guestMail(12, `${wrote}> Shall we hold it?\nYes please`), staffMail(10)])).toBe('guest_unsure')
   })
   it('mails without a subject are not one thread; a promise is not cleared by another thread', () => {
     expect(run([guestMail(12, 'Is the tour in English?', ''), staffMail(10, 'Merry Christmas.', '')])).toBe('waiting_staff')

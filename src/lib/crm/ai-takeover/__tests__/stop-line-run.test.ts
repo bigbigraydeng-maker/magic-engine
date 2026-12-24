@@ -30,6 +30,8 @@ function db(tables: Tables, writes: string[]) {
     let rows = tables[table] ?? []
     const client = url.searchParams.get('client_id')
     if (client !== null) rows = rows.filter((r) => `eq.${String(r.client_id)}` === client)
+    const actor = url.searchParams.get('actor')
+    if (actor !== null) rows = rows.filter((r) => `eq.${String(r.actor)}` === actor)
     const ids = url.searchParams.get('contact_id')
     if (ids !== null && ids.startsWith('in.(')) {
       const set = new Set(ids.slice(4, -1).split(',').map((v) => v.replace(/^"|"$/g, '')))
@@ -169,6 +171,8 @@ describe('runStopline: around the staff → AI hand-back', () => {
     const call = (s: string) => ({ ...mail({}), id: 'c1', channel: 'phone', source: 'twilio', raw: null, metadata: {}, occurred_at: later(s, -5), created_at: later(s, 4) })
     expect(await stop((s) => ({ contact_touchpoints: [call(s)] }))).toEqual([])
     expect(await stop((s) => ({ contact_touchpoints: [mail({ occurred_at: later(s, -20), created_at: later(s, 30) })] }))).toEqual([])
+    const clicked = (s: string) => ({ contact_automation_events: [{ ...handed(s).contact_automation_events[0], actor: 'lisa@x.co' }] })
+    expect(await stop((s) => ({ ...clicked(s), contact_touchpoints: [call(s)] }))).toEqual([])
     expect(await stop((s) => ({ ...handed(s), contact_touchpoints: [call(s)] }))).toEqual(['came_back'])
   })
   it('a Messenger message filed without its text brings a handed-back guest back', async () => {
