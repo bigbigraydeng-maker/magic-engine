@@ -81,9 +81,9 @@ export function bodySha256(subject: string, body: string): string {
  * Checked at preview, again at the confirm gate and again right before the transport.
  */
 export function unsafeLetterReason(letter: RenderedLetter): string | null {
-  const text = `${letter.subject}\n${letter.body}`
+  const text = `${letter.subject}\n${letter.body}`.normalize('NFKC')
   if (/[{}]/.test(text)) return '信里还有没填的占位符。'
-  if (/wechat|weixin|微信|\bvx\b/i.test(text)) return '信里出现了微信，对外只留 WhatsApp。'
+  if (/we\s*chat|weixin|微信|v信|\bvx\s*[:：]/i.test(text)) return '信里出现了微信，对外只留 WhatsApp。'
   if (!letter.body.includes(WHATSAPP_NUMBER) || !letter.body.includes(WHATSAPP_LINK)) return '信里缺 WhatsApp 联系方式。'
   if (!letter.body.includes(MAGIC_PICKS_URL) || !letter.body.includes(CHINA_OUTSOURCE_PRO_URL)) return '信里缺两个网站的地址。'
   if (!letter.body.includes(OPT_OUT_LINE)) return '信里缺「不想再收到怎么办」那一句。'

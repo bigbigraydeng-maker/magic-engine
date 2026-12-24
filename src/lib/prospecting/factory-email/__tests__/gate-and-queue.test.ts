@@ -71,6 +71,12 @@ describe('preview', () => {
     expect(p.items[1].error).toMatch(/不再联系/)
   })
 
+  it('blocks a factory whose parent domain is on the do-not-contact list', async () => {
+    store.refused.add('acme.cn')
+    const p = await preview(`${HEADER}\nAcme,hats,https://en.acme.cn,boss@163.com,官网`)
+    expect(p.items[0].error).toMatch(/不再联系/)
+  })
+
   it('makes no preview at all when the do-not-contact list cannot be read', async () => {
     store.broken.add('doNotContact')
     await expect(preview(csv(2))).rejects.toThrow()
@@ -282,6 +288,17 @@ describe('send queue', () => {
     store.sends[0].body = store.sends[0].body.replace('enquiry only', 'firm order')
     const transport = liveStub({ kind: 'sent', messageId: 'm' })
     expect(await dispatchNext(store, transport, { batchId, now: later(100) })).toMatchObject({ status: 'skipped' })
+    expect(transport.send).not.toHaveBeenCalled()
+  })
+
+  it('stops the whole batch when a recipient was rewritten or a row was slipped in after confirmation', async () => {
+    const batchId = await confirmed(2)
+    const transport = liveStub({ kind: 'sent', messageId: 'm' })
+    store.sends[1].email = 'someone-else@evil.test'
+    expect(await dispatchNext(store, transport, { batchId, now: later(100) })).toEqual({ kind: 'changed_after_confirm' })
+    store.sends[1].email = 'sales@f1.cn'
+    store.sends.push({ ...store.sends[0], id: 'extra', rowIndex: 9, email: 'extra@evil.test', status: 'queued' })
+    expect(await dispatchNext(store, transport, { batchId, now: later(200) })).toEqual({ kind: 'changed_after_confirm' })
     expect(transport.send).not.toHaveBeenCalled()
   })
 

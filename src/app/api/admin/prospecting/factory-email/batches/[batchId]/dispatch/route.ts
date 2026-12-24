@@ -28,6 +28,9 @@ export async function POST(_req: Request, { params }: { params: { batchId: strin
     if (result.kind === 'not_confirmed') {
       return NextResponse.json({ error: '这一批还没有人确认放行，一封都不会发。', reason: 'not_confirmed' }, { status: 409 })
     }
+    if (result.kind === 'changed_after_confirm') {
+      return NextResponse.json({ error: '这一批的名单或信件在确认之后被改过，已停下，一封都不会再发。', reason: 'changed_after_confirm' }, { status: 409 })
+    }
     return NextResponse.json({ ...result, mode: transport.mode })
   } catch (err) {
     console.error('[factory-email/dispatch] 推进失败:', err instanceof Error ? err.message : err)

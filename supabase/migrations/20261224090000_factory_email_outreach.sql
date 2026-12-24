@@ -51,7 +51,11 @@ create unique index if not exists idx_factory_email_sends_one_live_per_email
   on factory_email_sends (email) where status in ('queued', 'sending', 'sent', 'unknown');
 
 create index if not exists idx_factory_email_sends_batch_status on factory_email_sends (batch_id, status, row_index);
-create index if not exists idx_factory_email_sends_contact_domain on factory_email_sends (contact_domain) where contact_domain is not null;
+-- One live letter per company domain too: two mailboxes at one factory cannot both be queued,
+-- even when two batches are confirmed at the same moment.
+create unique index if not exists idx_factory_email_sends_one_live_per_company
+  on factory_email_sends (contact_domain)
+  where contact_domain is not null and status in ('queued', 'sending', 'sent', 'unknown');
 create index if not exists idx_factory_email_sends_status_updated on factory_email_sends (status, updated_at desc);
 
 alter table factory_email_batches enable row level security;

@@ -41,6 +41,6 @@ export async function POST(req: Request, { params }: { params: { batchId: string
     return NextResponse.json({ ok: true, confirmedBy: verdict.confirmedBy })
   } catch (err) {
     console.error('[factory-email/confirm] 放行失败:', err instanceof Error ? err.message : err)
-    return NextResponse.json({ error: '放行没有完成，没有任何信进入发送。稍后再试。', reason: 'store_failed' }, { status: 503 })
+    return NextResponse.json({ error: '放行没有完成，没有任何信进入发送。请重新预览后再确认。', reason: 'store_failed' }, { status: 503 })
   }
 }

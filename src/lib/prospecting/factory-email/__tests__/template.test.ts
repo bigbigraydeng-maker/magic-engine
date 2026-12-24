@@ -40,6 +40,8 @@ describe('fixed factory letter', () => {
     expect(unsafeLetterReason({ ...letter, body: `${letter.body}\n{{category}}` })).toMatch(/占位符/)
     expect(unsafeLetterReason({ ...letter, body: `${letter.body}\nWeChat: abc` })).toMatch(/微信/)
     expect(unsafeLetterReason({ ...letter, body: `${letter.body}\n加微信` })).toMatch(/微信/)
+    expect(unsafeLetterReason({ ...letter, body: `${letter.body}\nＷｅＣｈａｔ me` })).toMatch(/微信/)
+    expect(unsafeLetterReason({ ...letter, body: `${letter.body}\nwe chat: abc` })).toMatch(/微信/)
     expect(unsafeLetterReason({ ...letter, body: letter.body.replace(WHATSAPP_LINK, '') })).toMatch(/WhatsApp/)
     expect(unsafeLetterReason({ ...letter, body: letter.body.replace(MAGIC_PICKS_URL, '') })).toMatch(/两个网站/)
     expect(unsafeLetterReason({ ...letter, body: letter.body.replace(OPT_OUT_LINE, '') })).toMatch(/不想再收到/)

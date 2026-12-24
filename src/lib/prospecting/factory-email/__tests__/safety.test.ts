@@ -55,7 +55,7 @@ describe('no real send is possible from this feature', () => {
     }
   })
 
-  it('only the confirm path can queue a letter: no other file writes the queued status or calls confirmBatch on the store', () => {
+  it('only the service calls confirmBatch on the store, and only the confirm route calls the service confirm', () => {
     for (const file of [...sourceFiles(PACKAGE_DIR), ...sourceFiles(API_DIR)]) {
       const name = path.relative(ROOT, file)
       const src = readFileSync(file, 'utf8')
@@ -87,6 +87,7 @@ describe('database change (text check; it has not been applied to any database)'
     expect(SQL).toMatch(/item_count between 1 and 60/)
     expect(SQL).toMatch(/min_interval_seconds between 30 and 3600/)
     expect(SQL).toMatch(/unique index if not exists idx_factory_email_sends_one_live_per_email[\s\S]*where status in \('queued', 'sending', 'sent', 'unknown'\)/)
+    expect(SQL).toMatch(/unique index if not exists idx_factory_email_sends_one_live_per_company[\s\S]*contact_domain is not null and status in \('queued', 'sending', 'sent', 'unknown'\)/)
     expect(SQL).toMatch(/on delete restrict/i)
   })
 })

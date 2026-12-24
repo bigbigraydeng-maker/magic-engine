@@ -140,9 +140,13 @@ export function createFactoryEmailStore(db: SupabaseClient): FactoryEmailStore {
         .eq('id', batchId).eq('status', 'draft').select('id')
       if (error) throw new Error(`${BATCHES} confirm failed: ${error.message}`)
       if ((data ?? []).length === 0) return false
-      // If this second write fails the batch is confirmed with nothing queued: nothing sends.
+      // If this second write fails (for example the database refuses a second live letter to one mailbox or
+      // one company), nothing is queued and the batch is cancelled: it must be previewed again.
       const { error: queueError } = await db.from(SENDS).update({ status: 'queued', updated_at: confirmedAt }).eq('batch_id', batchId).eq('status', 'previewed')
-      if (queueError) throw new Error(`${SENDS} queue failed: ${queueError.message}`)
+      if (queueError) {
+        await db.from(BATCHES).update({ status: 'cancelled' }).eq('id', batchId).eq('status', 'confirmed')
+        throw new Error(`${SENDS} queue failed: ${queueError.message}`)
+      }
       return true
     },
 

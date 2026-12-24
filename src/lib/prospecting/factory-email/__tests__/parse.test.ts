@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { MAX_IMPORT_ROWS, contactDomainsOf, parseFactoryImport, splitDelimited } from '../parse'
+import { MAX_IMPORT_ROWS, contactDomainsOf, parseFactoryImport, splitDelimited, withParentDomains } from '../parse'
 
 const HEADER = '工厂名,主营品类,官网,公开邮箱,来源渠道,record_id'
 
@@ -65,6 +65,24 @@ describe('factory list import', () => {
     const rows = rowsOf(`${HEADER}\nA,hats,,a@163.com,1688,\nB,caps,,b@163.com,1688,`)
     expect(rows.map((r) => r.error)).toEqual([null, null])
     expect(contactDomainsOf(rows[0])).toEqual([])
+  })
+
+  it('does not treat a marketplace host as one company, and a website cell that is not an address is not fatal', () => {
+    const rows = rowsOf(`${HEADER}\nA,hats,https://a.en.alibaba.com/shop,a@163.com,alibaba,\nB,caps,https://b.en.alibaba.com,b@163.com,alibaba,\nC,mugs,无,c@c.cn,1688,`)
+    expect(rows.map((r) => r.error)).toEqual([null, null, null])
+    expect(contactDomainsOf(rows[0])).toEqual([])
+  })
+
+  it('keeps the category a name, not a sentence, and catches a bare web address', () => {
+    const rows = rowsOf(`${HEADER}\nA,hats. We confirm 5000 pcs now,a.cn,a@a.cn,web,\nAcme visit www.evil.cn,hats,b.cn,b@b.cn,web,\nC Co,see evil.com today,c.cn,c@c.cn,web,\nD Co. Ltd,hats & caps,d.cn,d@d.cn,web,`)
+    expect(rows[0].error).toMatch(/不能带句子/)
+    expect(rows[1].error).toMatch(/不能放进信里/)
+    expect(rows[2].error).toMatch(/不能放进信里/)
+    expect(rows[3].error).toBeNull()
+  })
+
+  it('lists a host with its parent domains for the refusal list', () => {
+    expect(withParentDomains(['en.acme.com.cn'])).toEqual(['en.acme.com.cn', 'acme.com.cn', 'com.cn'])
   })
 
   it('a blocked row does not reserve its mailbox: the next valid row with it still goes', () => {

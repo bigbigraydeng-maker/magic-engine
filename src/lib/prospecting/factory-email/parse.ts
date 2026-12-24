@@ -34,6 +34,28 @@ const FREE_MAIL_DOMAINS = new Set([
   'sohu.com', '139.com', '189.cn', 'wo.cn', 'aliyun.com', '21cn.com', 'tom.com', '263.net',
 ])
 
+/** Marketplaces and site builders: many factories share the host, so it never stands for one company. */
+const SHARED_HOSTS = [
+  'alibaba.com', '1688.com', 'made-in-china.com', 'globalsources.com', 'aliexpress.com', 'dhgate.com', 'tradekey.com',
+  'ec21.com', 'hktdc.com', 'taobao.com', 'tmall.com', 'jd.com', 'amazon.com', 'facebook.com', 'instagram.com',
+  'linkedin.com', 'youtube.com', 'tiktok.com', 'wixsite.com', 'myshopify.com', 'weebly.com', 'wordpress.com',
+]
+
+export function isSharedHost(host: string): boolean {
+  const h = host.toLowerCase()
+  return SHARED_HOSTS.some((s) => h === s || h.endsWith(`.${s}`))
+}
+
+/** The host and each parent with at least two labels: en.acme.cn → en.acme.cn, acme.cn. For the refusal list. */
+export function withParentDomains(domains: readonly string[]): string[] {
+  const out = new Set<string>()
+  for (const domain of domains) {
+    const labels = domain.toLowerCase().split('.')
+    for (let i = 0; i + 2 <= labels.length; i++) out.add(labels.slice(i).join('.'))
+  }
+  return Array.from(out)
+}
+
 export function isFreeMailDomain(domain: string): boolean {
   return FREE_MAIL_DOMAINS.has(domain.toLowerCase())
 }
@@ -84,13 +106,14 @@ function detectDelimiter(headerLine: string): string {
 }
 
 /** Text that will be dropped into the fixed letter. Refuses anything that could change the letter's shape. */
-function placeholderValue(raw: string, max: number, label: string): { value: string | null; error: string | null } {
-  const value = raw.replace(/[\u0000-\u001F\u007F]+/g, ' ').replace(/ {2,}/g, ' ').trim()
+function placeholderValue(raw: string, max: number, label: string, sentenceFree = false): { value: string | null; error: string | null } {
+  const value = raw.normalize('NFKC').replace(/[\u0000-\u001F\u007F\u0085\u2028\u2029]+/g, ' ').replace(/ {2,}/g, ' ').trim()
   if (value === '') return { value: null, error: `${label}是空的，这家先不发。` }
   if (value.length > max) return { value: null, error: `${label}太长（最多 ${max} 个字）。` }
-  if (/[{}<>]/.test(value) || /https?:\/\//i.test(value) || value.includes('@')) {
+  if (/[{}<>]/.test(value) || /https?:\/\/|www\.|\.(com|cn|net|org|io|shop|store|top|xyz)\b/i.test(value) || value.includes('@')) {
     return { value: null, error: `${label}里有网址、邮箱或括号，不能放进信里。` }
   }
+  if (sentenceFree && /[.!?;:。！？；：\n]/.test(value)) return { value: null, error: `${label}只写品类名，不能带句子。` }
   return { value, error: null }
 }
 
@@ -111,7 +134,7 @@ interface RawRow { factory: string; category: string; website: string; email: st
 function draftFrom(index: number, raw: RawRow): FactoryDraft {
   const warnings: string[] = []
   const name = placeholderValue(raw.factory, MAX_NAME_LENGTH, '工厂名')
-  const category = placeholderValue(raw.category, MAX_CATEGORY_LENGTH, '主营品类')
+  const category = placeholderValue(raw.category, MAX_CATEGORY_LENGTH, '主营品类', true)
   const picked = pickEmail(raw.email)
   const host = websiteHost(raw.website)
   const source = raw.source.replace(/[\u0000-\u001F\u007F]+/g, ' ').trim().slice(0, MAX_SOURCE_LENGTH)
@@ -122,7 +145,6 @@ function draftFrom(index: number, raw: RawRow): FactoryDraft {
   else if (isJunkContactEmail(picked.email)) error = '这是占位或系统邮箱，不是工厂的业务邮箱。'
   else if (name.error !== null) error = name.error
   else if (category.error !== null) error = category.error
-  else if (raw.website.trim() !== '' && host === null) error = '官网地址读不出来。'
   else if (host === null && source === '') error = '没有官网也没有来源渠道，没法说明这个邮箱是公开的。'
   if (picked.extra) warnings.push('这一格有多个邮箱，只用第一个。')
   if (category.value !== null && /[^\x20-\x7E]/.test(category.value)) warnings.push('主营品类不是英文，放进英文信里会夹着中文。')
@@ -144,7 +166,7 @@ function draftFrom(index: number, raw: RawRow): FactoryDraft {
 /** The company domains a row stands for: its website host, and its mailbox domain unless that is a shared provider. */
 export function contactDomainsOf(draft: Pick<FactoryDraft, 'websiteHost' | 'emailDomain'>): string[] {
   const out = new Set<string>()
-  if (draft.websiteHost) out.add(draft.websiteHost)
+  if (draft.websiteHost && !isSharedHost(draft.websiteHost)) out.add(draft.websiteHost)
   if (draft.emailDomain && !isFreeMailDomain(draft.emailDomain)) out.add(draft.emailDomain)
   return Array.from(out)
 }

@@ -9,7 +9,7 @@ import Link from 'next/link'
 import {
   DEFAULT_BATCH_LIMIT, DEFAULT_INTERVAL_SECONDS, MAX_BATCH_LIMIT, MIN_INTERVAL_SECONDS,
   clampBatchLimit, clampIntervalSeconds,
-} from '@/lib/prospecting/factory-email/batch'
+} from '@/lib/prospecting/factory-email/limits'
 
 interface PreviewItem {
   index: number

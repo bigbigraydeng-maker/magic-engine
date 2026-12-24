@@ -12,8 +12,8 @@ import type { HardCheck } from '@/lib/confirmation-card/facts'
 import {
   ROLLING_DAY_CAP, batchFingerprint, clampBatchLimit, clampIntervalSeconds,
 } from './batch'
-import { checkActor, evaluateConfirm, type GateActor, type GateResult } from './gate'
-import { contactDomainsOf, isFreeMailDomain, parseFactoryImport } from './parse'
+import { checkActor, evaluateConfirm, storedFingerprint, type GateActor, type GateResult } from './gate'
+import { contactDomainsOf, isFreeMailDomain, isSharedHost, parseFactoryImport, withParentDomains } from './parse'
 import { FACTORY_TEMPLATE_VERSION, bodySha256, renderFactoryLetter, unsafeLetterReason } from './template'
 import type { FactoryMailTransport, TransportOutcome } from './transport'
 import type { FactoryDraft, FactoryEmailStore, NewSendRecord, PreviewItem, SendRecord, SendStatus } from './types'
@@ -47,7 +47,7 @@ function blockReason(
 ): string | null {
   if (draft.error !== null) return draft.error
   const domains = contactDomainsOf(draft)
-  if (domains.some((d) => refused.has(d))) return '这家在「不再联系」名单里。'
+  if (withParentDomains(domains).some((d) => refused.has(d))) return '这家在「不再联系」名单里。'
   if (draft.email !== null && contacted.emails.has(draft.email)) return '这个邮箱之前已经联系过或正在排队。'
   if (domains.some((d) => contacted.domains.has(d))) return '这家（同域名）之前已经联系过或正在排队。'
   return null
@@ -74,7 +74,8 @@ function toNewRecord(item: PreviewItem): NewSendRecord {
     website: item.website,
     email: item.email as string,
     emailDomain,
-    contactDomain: item.websiteHost ?? (isFreeMailDomain(emailDomain) ? null : emailDomain),
+    contactDomain: (item.websiteHost && !isSharedHost(item.websiteHost) ? item.websiteHost : null)
+      ?? (isFreeMailDomain(emailDomain) ? null : emailDomain),
     sourceChannel: item.sourceChannel,
     airtableRecordId: item.airtableRecordId,
     subject,
@@ -99,7 +100,7 @@ export async function buildPreview(store: FactoryEmailStore, input: {
   const clean = parsed.rows.filter((r) => r.error === null && r.email !== null)
   const domains = Array.from(new Set(clean.flatMap(contactDomainsOf)))
   const emails = clean.map((r) => r.email as string)
-  const refused = await store.doNotContact(domains)
+  const refused = await store.doNotContact(withParentDomains(domains))
   const contacted = await store.alreadyContacted(emails, domains)
   let taken = 0
   const items = parsed.rows.map((draft) => {
@@ -143,7 +144,7 @@ export async function confirmHardChecks(
   const emails = items.map((i) => i.email)
   return Promise.all([
     readCheck('不再联系名单', async () => {
-      const hit = await store.doNotContact(domains)
+      const hit = await store.doNotContact(withParentDomains(domains))
       return hit.size > 0 ? `有 ${hit.size} 家已经在「不再联系」名单里，请重新预览。` : null
     }),
     readCheck('有没有联系过', async () => {
@@ -186,6 +187,8 @@ export async function confirmBatch(store: FactoryEmailStore, input: {
 export type DispatchResult =
   | { kind: 'not_found' }
   | { kind: 'not_confirmed' }
+  /** Stored rows no longer match what was confirmed. Nothing moves until a person looks. */
+  | { kind: 'changed_after_confirm' }
   | { kind: 'day_cap' }
   | { kind: 'wait'; retryAfterSeconds: number }
   | { kind: 'done' }
@@ -204,7 +207,7 @@ async function preSendBlock(store: FactoryEmailStore, item: SendRecord): Promise
   if (unsafe) return { skip: unsafe }
   if (bodySha256(item.subject, item.body) !== item.bodySha256) return { skip: '这封信和确认时的不一样了。' }
   try {
-    const refused = await store.doNotContact(domainsOfRecord(item))
+    const refused = await store.doNotContact(withParentDomains(domainsOfRecord(item)))
     return refused.size > 0 ? { skip: '发之前这家进了「不再联系」名单。' } : null
   } catch {
     return { hold: '「不再联系」名单现在读不到，这封先不发。' }
@@ -221,6 +224,7 @@ export async function dispatchNext(
   if (!loaded) return { kind: 'not_found' }
   const { batch } = loaded
   if (batch.status !== 'confirmed' || batch.confirmedBy === null) return { kind: 'not_confirmed' }
+  if (storedFingerprint(batch, loaded.items) !== batch.fingerprint) return { kind: 'changed_after_confirm' }
   const nowMs = input.now.getTime()
   if (await store.attemptsSince(new Date(nowMs - DAY_MS).toISOString()) >= ROLLING_DAY_CAP) return { kind: 'day_cap' }
   const paceMs = batch.minIntervalSeconds * 1000
