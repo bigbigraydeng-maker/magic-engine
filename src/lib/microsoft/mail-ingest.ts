@@ -1001,7 +1001,8 @@ export async function syncMailbox(target: MailboxTarget): Promise<MailSyncResult
     }
   }
 
-  // 中途停过就一个都不改：那些信下一轮会重新读到，到时再改（见 markAnsweredByStaff）。
+  // 中途停过就一个都不改（见 markAnsweredByStaff）。下一轮多半会重新读到再改；补读跨度超过回看窗口时
+  // 可能读不到，那位客人会继续显示「在等我们回」—— 宁可多提醒一次，也不丢掉没处理的人。
   if (!stoppedEarly) {
     try {
       for (const mark of answered) await mark()
