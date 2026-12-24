@@ -165,7 +165,9 @@ const CRON_REGISTRY_ENTRIES = [
   // 2026-11-23 同一额度缺口：已收进来的成片没有马良结论，dispatcher 每 20 分钟补审，每轮 1 条。
   { service: 'maliang-direct-sweep', jobName: 'maliang-direct-sweep', schedule: '*/20 * * * *', logsRuns: true, addedAt: '2026-11-23' },
   // CRM 跟进分工（PM 11-16）：先停线（客人回应 → 转人工），再 AI 接走（没接通 / 7 天没人打）。停线同名任务 Inngest 也跑，按证据去重。
-  { service: 'crm-followup-stopline-direct', jobName: 'crm-followup-stopline', schedule: '30 18 * * *', logsRuns: true, addedAt: '2026-11-16' },
+  { service: 'crm-followup-stopline-direct', jobName: 'crm-followup-stopline', schedule: '30 * * * *', logsRuns: true, addedAt: '2026-11-16' },
+  // 员工回过、双方 7 天没动静的客人转回 AI（PM 12-23/12-24）。按客户开关 leads_config.ai_handback，没开 = 不处理。
+  { service: 'crm-ai-handback', jobName: 'crm-ai-handback', schedule: '40 18 * * *', logsRuns: true, addedAt: '2026-12-24' },
   { service: 'crm-ai-pickup', jobName: 'crm-ai-pickup', schedule: '45 18 * * *', logsRuns: true, addedAt: '2026-11-16' },
   // 🔴 已暂停(2026-09-08,PM「停抓图」):抓来的图无人消费(改图那步是死代码),白花 Apify 钱。
   //    恢复三件套:render.yaml 取消注释 + 本行加回来 + 先把 stock-transform 接进调用链。

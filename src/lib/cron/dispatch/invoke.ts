@@ -67,6 +67,7 @@ const LOADERS: Record<string, () => Promise<RouteModule>> = {
   'lead-sheet-direct-sync': () => import('@/app/api/cron/lead-sheet-direct-sync/route'),
   'maliang-direct-sweep': () => import('@/app/api/cron/maliang-direct-sweep/route'),
   'crm-followup-stopline': () => import('@/app/api/cron/crm-followup-stopline/route'),
+  'crm-ai-handback': () => import('@/app/api/cron/crm-ai-handback/route'),
   'crm-ai-pickup': () => import('@/app/api/cron/crm-ai-pickup/route'),
 }
 

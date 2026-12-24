@@ -72,8 +72,10 @@ export const DISPATCH_CATALOG: readonly DispatchJob[] = [
   // 2026-11-23: same quota gap left admitted finished videos without a 马良 verdict. One review per run.
   { service: 'maliang-direct-sweep', route: 'maliang-direct-sweep', method: 'GET', auth: 'bearer', schedule: '*/20 * * * *' },
   // 2026-11-16 CRM follow-up hand-over: stop line first (guests who replied go back to staff), then the AI pickup.
-  // 18:30 / 18:45 UTC = 07:30 / 07:45 NZDT (06:30 / 06:45 in NZ winter). Switches in the route files.
-  { service: 'crm-followup-stopline-direct', route: 'crm-followup-stopline', method: 'GET', auth: 'bearer', schedule: '30 18 * * *' },
+  // Stop line every hour (PM 2026-12-23: a guest who replies is back with staff within the hour). Hand-back 18:40 and
+  // pickup 18:45 UTC = 07:40 / 07:45 NZDT, after the 18:30 stop line. Switches in the route files.
+  { service: 'crm-followup-stopline-direct', route: 'crm-followup-stopline', method: 'GET', auth: 'bearer', schedule: '30 * * * *' },
+  { service: 'crm-ai-handback', route: 'crm-ai-handback', method: 'GET', auth: 'bearer', schedule: '40 18 * * *' },
   { service: 'crm-ai-pickup', route: 'crm-ai-pickup', method: 'GET', auth: 'bearer', schedule: '45 18 * * *' },
   { service: 'render-dashboard:baseline-domains-monthly', route: 'baseline-domains-monthly', method: 'GET', auth: 'bearer', schedule: '0 17 * * *', scheduleNote: 'Render service baseline-domains-weekly fires daily. The route throttles real collection to once every 7 days. Kept the daily knock.' },
 ]
