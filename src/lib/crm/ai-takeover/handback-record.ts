@@ -12,7 +12,7 @@ import { crmLetterIds, isStaffPersonalMail } from '@/lib/crm/staff-personal-mail
 import { callReach, isSystemCall } from './call-reach'
 import { isColleagueMail, isMachineMail, type HandbackTouch } from './handback'
 
-export interface CallAnalysis { summary: string | null; facts: unknown }
+export interface CallAnalysis { summary: string | null; facts: unknown; review_status?: string }
 export interface ChatLine { at: string; from: 'guest' | 'us'; channel: string; text: string }
 
 export interface RecordInput {
@@ -24,6 +24,8 @@ export interface RecordInput {
   /** Messenger / WhatsApp messages: the touch rows do not keep their text. */
   chat: readonly ChatLine[]
   crmSendTimes: readonly string[]
+  /** For the letter writer: call notes no person has checked are marked, mail to somebody else is left out. */
+  forLetter?: boolean
 }
 
 const MAX_ITEMS = 60
@@ -45,6 +47,8 @@ export function isCutMail(t: HandbackTouch): boolean {
     && trimQuotedReply(raw, Number.MAX_SAFE_INTEGER).length === raw.length
 }
 
+const FORWARDED = 'STAFF mail forwarded to somebody else'
+
 /** Who a mail is from. The sync marks auto-replies AND mails a colleague sent from another address as `automated`. */
 function mailFrom(t: HandbackTouch, letters: ReadonlySet<string>): string {
   if (isMachineMail(t)) return 'AUTO-REPLY OR BOUNCE'
@@ -52,7 +56,7 @@ function mailFrom(t: HandbackTouch, letters: ReadonlySet<string>): string {
   if (isAutomatedTouch(t.source, t.metadata)) return t.direction === 'inbound' ? 'AUTOMATIC MAIL from the guest\'s address' : 'OUR AUTOMATIC LETTER'
   if (t.direction === 'inbound') return 'GUEST mail'
   if (isStaffPersonalMail(t)) return letters.has(t.id) ? 'OUR LETTER sent from the CRM' : 'STAFF mail'
-  return typeof t.metadata?.counterparty === 'string' ? 'STAFF mail forwarded to somebody else' : 'OUR LETTER sent from the CRM'
+  return typeof t.metadata?.counterparty === 'string' ? FORWARDED : 'OUR LETTER sent from the CRM'
 }
 
 /** Answers typed between the lines of the quoted mail ("> …"): `trimQuotedReply` drops them with the quote. */
@@ -78,8 +82,10 @@ function mailLine(t: HandbackTouch, input: RecordInput, letters: ReadonlySet<str
   return `${mailFrom(t, letters)}, subject "${subject}": ${clip(text) || '(no text kept)'}${cut}${between ? ` [typed between the lines of the quoted mail: ${clip(between)}]` : ''}`
 }
 
-function callLine(t: HandbackTouch, a: CallAnalysis | undefined): string {
-  const dir = t.direction === 'inbound' ? 'guest rang us' : 'we rang'
+export const UNCHECKED_CALL = '[machine notes, UNCONFIRMED]'
+
+function callLine(t: HandbackTouch, a: CallAnalysis | undefined, forLetter: boolean): string {
+  const dir = `${t.direction === 'inbound' ? 'guest rang us' : 'we rang'}${forLetter && a !== undefined && a.review_status !== 'confirmed' ? `; ${UNCHECKED_CALL}` : ''}`
   if (callReach(t.metadata) === 'not_reached') return `CALL (${dir}): nobody talked, voicemail or no answer. ${clean(a?.summary)}`
   if (a === undefined) return `CALL (${dir}): they may have talked, what was said is not on record.`
   const facts = asFacts(a.facts).map((f) => `${f.speaker === 'customer' ? 'guest' : f.speaker === 'employee' ? 'staff' : 'someone'} said "${clean(f.quote)}" (${f.key}: ${clean(f.value)})`)
@@ -92,8 +98,8 @@ function line(t: HandbackTouch, input: RecordInput, letters: ReadonlySet<string>
     const title = clean(typeof t.metadata?.subject === 'string' ? t.metadata.subject : t.summary)
     return t.direction === 'outbound' && engagement === null ? `NEWSLETTER sent to many people: ${title}` : `NEWSLETTER ${engagement === 'click' ? 'link clicked' : 'opened'} by the guest: ${title}`
   }
-  if (t.channel === 'email') return mailLine(t, input, letters)
-  if (t.channel === 'phone') return isSystemCall(t.source) ? callLine(t, input.calls.get(t.id)) : `STAFF NOTE: ${clip(clean(t.raw ?? t.summary)) || '(empty)'}${noteExtras(t)}`
+  if (t.channel === 'email') return input.forLetter && mailFrom(t, letters) === FORWARDED ? null : mailLine(t, input, letters)
+  if (t.channel === 'phone') return isSystemCall(t.source) ? callLine(t, input.calls.get(t.id), input.forLetter === true) : `STAFF NOTE: ${clip(clean(t.raw ?? t.summary)) || '(empty)'}${noteExtras(t)}`
   if (t.channel === 'messenger' || t.channel === 'whatsapp') return input.chat.some((c) => c.channel === t.channel) ? null : `${t.direction === 'inbound' ? 'GUEST' : 'OUR'} ${t.channel} message, text not kept`
   if (t.channel === 'meta_lead_form' || t.channel === 'web_form') return `GUEST FORM: ${clip(clean(t.raw) || clean(humanizeFormSummary(t.summary)))}`
   return `OTHER (${t.channel}, ${t.direction}): ${clip(clean(t.raw ?? t.summary))}`

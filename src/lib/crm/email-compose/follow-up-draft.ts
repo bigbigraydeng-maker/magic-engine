@@ -36,7 +36,9 @@ import {
   type DraftDeps,
   type MessageRow,
 } from './ai-draft'
-import { readFollowUpWriterConfig, type FollowUpWriterConfig } from './follow-up-config'
+import { inPersonalVoice, readFollowUpWriterConfig, type FollowUpWriterConfig } from './follow-up-config'
+import { askForLetter, buildPersonalSystemPrompt, personalChecks, renderPersonalUser, tourList, withoutOwnName, type AskLetter } from './personal-letter'
+import { loadGuestRecord } from '@/lib/crm/ai-takeover/guest-record'
 import { runFollowUpChecks, type CheckLine } from './follow-up-checks'
 import { namesTour, shortTourName } from './tour-name'
 import { buildStaffMailSystemPrompt, compactStaffMailChecks, renderStaffMailBlock, staffMailChecks, STALE_STAFF_DRAFT, type StaffMailBasis } from './staff-mail-basis'
@@ -80,6 +82,9 @@ export interface FollowUpDeps extends DraftDeps, StaffMailDeps {
    * call's points may be written before anyone marked them checked: reading the letter is the check.
    */
   postCall?: boolean
+  /** Tests stand in for the model and the record of a letter in the personal voice. */
+  askLetter?: AskLetter
+  loadRecord?: (clientId: string, contactId: string) => Promise<string>
 }
 
 export interface FollowUpLink {
@@ -549,11 +554,13 @@ async function loadConfigAndSettings(
   return { config, today: todayInZone(now, timeZoneForCountry(row?.country)), settings: loaded.settings }
 }
 
-async function loadWriterContext(clientId: string, contactId: string, now: Date): Promise<WriterContext | FollowUpResult> {
+async function loadWriterContext(clientId: string, contactId: string, now: Date, postCall: boolean): Promise<WriterContext | FollowUpResult> {
   const person = await loadPerson(clientId, contactId)
   if ('ok' in person) return person
-  const base = await loadConfigAndSettings(clientId, now)
-  if ('ok' in base) return base
+  const loaded = await loadConfigAndSettings(clientId, now)
+  if ('ok' in loaded) return loaded
+  // The letter after a phone call keeps the client's full signature and links.
+  const base = postCall ? { ...loaded, config: { ...loaded.config, personal: null } } : { ...loaded, config: inPersonalVoice(loaded.config) }
   const calls = await loadCallNotes(clientId, contactId)
   if (calls === 'read_failed') return fail('facts_unreadable', UNREADABLE)
   if (callAskedNoContact(calls)) return fail('call_dnc', '通话记录里客人说过别再联系，先核对这通电话再决定要不要写信。')
@@ -690,16 +697,49 @@ function checksForLetter(ctx: WriterContext, catalogue: { tours: PublishedTourFa
   })
 }
 
+/** The letter in a person's own voice (personal-letter.ts): the whole record in, no links and no prices out. */
+async function personalLetter(clientId: string, contactId: string, ctx: WriterContext, catalogue: { tours: PublishedTourFact[]; readable: boolean }, deps: FollowUpDeps): Promise<FollowUpResult> {
+  let record: string
+  try {
+    record = await (deps.loadRecord ?? ((c, id) => loadGuestRecord(supabaseAdmin, c, id, deps.fetchMailBody)))(clientId, contactId)
+  } catch {
+    return fail('facts_unreadable', UNREADABLE)
+  }
+  const signer = ctx.config.signature.split('\n')[0].trim()
+  const draft = await askForLetter(
+    buildPersonalSystemPrompt({ business: ctx.identity.name, signer, maxWords: ctx.config.maxWords }),
+    renderPersonalUser({ record, tours: tourList(catalogue.tours, ctx.today), today: ctx.today, spoke: spokeOnRecord(ctx) }),
+    deps.askLetter,
+  )
+  if (!draft) return fail('no_ai', 'AI 暂时写不出来，请自己写或稍后再试。')
+  const stripped = stripFraming(draft.body)
+  const framing = { ...stripped, body: withoutOwnName(stripped.body, signer) }
+  const letter = composeFollowUpLetter({ firstName: resolveFirstName(ctx.person.display_name), config: ctx.config, aiBody: framing.body, links: [] })
+  const read: ReadLine[] = [
+    { kind: 'customer', text: `读了整段往来（邮件、电话、聊天、表单、备注，共 ${record.split('\n').length} 行），只接客人自己说过的话` },
+    { kind: 'catalogue', text: catalogue.readable ? '团名、天数、出发月份来自团目录；这种信不写价格、不放链接' : '团目录暂时读不到：这封不提任何团' },
+  ]
+  return { ok: true, draft: { subject: draft.subject, body: letter, read, checks: [
+    ...checksForLetter(ctx, catalogue, [], { subject: draft.subject, aiBody: framing.body, letter, strippedFraming: framing.stripped }),
+    ...personalChecks({ subject: draft.subject, aiBody: framing.body, tours: catalogue.tours, today: ctx.today }),
+  ] } }
+}
+
 export async function generateFollowUpDraft(clientId: string, contactId: string, deps: FollowUpDeps = {}): Promise<FollowUpResult> {
-  const ctx = await loadWriterContext(clientId, contactId, deps.now ? deps.now() : new Date())
+  const ctx = await loadWriterContext(clientId, contactId, deps.now ? deps.now() : new Date(), deps.postCall === true)
   if ('ok' in ctx) return ctx
   const catalogue = await loadCatalogue(clientId, ctx.today)
   const providerSettings = ctx.settings.providers.publishedTours ?? null
   const now = deps.now ? deps.now() : new Date()
   const basis = deps.postCall === true ? null : await staffMailBasisFor(clientId, contactId, ctx.touches, now, deps)
+  const personal = ctx.config.personal
+  if (personal !== null && !basis) return personalLetter(clientId, contactId, ctx, catalogue, deps)
   const picks = basis ? [] : picksFor(ctx, catalogue.tours, providerSettings !== null)
   const subjects = previousSubjects(ctx.touches)
-  const draft = await askForDraft(ctx, picks, subjects, deps, catalogue.tours, basis)
+  // A guest who has not answered a colleague's mail: that mode's own rules hold, in the better voice.
+  const draft = personal !== null && basis
+    ? await askForLetter(buildStaffMailSystemPrompt({ business: ctx.identity.name, config: ctx.config, previousSubjects: subjects }), renderStaffMailBlock(basis, ctx.person.display_name, now), deps.askLetter)
+    : await askForDraft(ctx, picks, subjects, deps, catalogue.tours, basis)
   if (!draft) return fail('no_ai', 'AI 暂时写不出来，请自己写或稍后再试。')
 
   const framing = stripFraming(draft.body)
@@ -770,7 +810,7 @@ export type LetterCheckDeps = Pick<FollowUpDeps, 'now' | 'postCall'> & StaffMail
  */
 export async function checkFollowUpLetter(clientId: string, contactId: string, text: { subject: string; body: string }, deps: LetterCheckDeps = {}): Promise<LetterCheckResult> {
   const now = deps.now ? deps.now() : new Date()
-  const ctx = await loadWriterContext(clientId, contactId, now)
+  const ctx = await loadWriterContext(clientId, contactId, now, deps.postCall === true)
   if ('ok' in ctx) return ctx.ok ? { ok: false, reason: 'facts_unreadable', message: UNREADABLE } : { ok: false, reason: ctx.reason, message: ctx.message }
   const catalogue = await loadCatalogue(clientId, ctx.today)
   if (!catalogue.readable) return { ok: false, reason: 'facts_unreadable', message: '暂时读不到团目录，没法检查这封信。稍后再试。' }
@@ -779,11 +819,14 @@ export async function checkFollowUpLetter(clientId: string, contactId: string, t
   const j = await judgeRelease(clientId, contactId, ctx.touches, now, text, deps)
   if (j.kind === 'unreadable') return { ok: false, reason: 'facts_unreadable', message: '暂时读不到这位客人的发信记录，没法检查这封信。稍后再试。' }
   const strict = j.kind === 'staff' && j.unchanged
-  const picks = strict ? [] : picksFor(ctx, catalogue.tours, (ctx.settings.providers.publishedTours ?? null) !== null)
-  const systemUrls = strict ? [] : systemUrlsFor(ctx, catalogue.tours)
+  // The personal voice carries no price and no link: nothing from the catalogue backs one here either.
+  const personal = ctx.config.personal !== null && j.kind !== 'staff'
+  const bare = strict || personal
+  const picks = bare ? [] : picksFor(ctx, catalogue.tours, (ctx.settings.providers.publishedTours ?? null) !== null)
+  const systemUrls = bare ? [] : systemUrlsFor(ctx, catalogue.tours)
   // The body checks (spelling, length, "we spoke", off-sale tours…) read what was written, not what the system put
   // around it: a guest's name in the greeting may be in any script, and the sign-off is the client's own.
   const aiBody = withoutSystemFraming(text.body, { firstName: resolveFirstName(ctx.person.display_name), config: ctx.config, systemUrls })
   const extra = j.kind === 'staff' ? compactStaffMailChecks(staffMailChecks({ aiBody, subject: text.subject, basis: j.basis, tourNames: catalogue.tours.map((t) => t.name), business: ctx.identity.name, now, recheck: !j.unchanged, aiText: j.aiText })) : j.stale ? [STALE_STAFF_DRAFT] : []
-  return { ok: true, checks: [...checksForLetter(ctx, catalogue, picks, { subject: text.subject, aiBody, letter: text.body, strippedFraming: false, systemUrls }), ...extra] }
+  return { ok: true, checks: [...checksForLetter(ctx, catalogue, picks, { subject: text.subject, aiBody, letter: text.body, strippedFraming: false, systemUrls }), ...(personal ? personalChecks({ subject: text.subject, aiBody, tours: catalogue.tours, today: ctx.today }) : []), ...extra] }
 }
