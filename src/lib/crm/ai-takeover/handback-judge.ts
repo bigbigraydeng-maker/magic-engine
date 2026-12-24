@@ -28,7 +28,7 @@ Answer JSON only:
 - we_owe: staff said they would send, check, book or ring, and nothing later shows it done. A mail sent after the promise that fits it settles it. A voicemail that announces an email counts as done once any later mail from us exists.
 - later: they asked to be contacted at a later time, or cannot decide until then. Put the date in later_until (first day of the month if only a month is known, null if no time was given). Wanting to TRAVEL later is not "later".
 - not_a_guest: a supplier, an advertiser, a job seeker, a travel agent or a colleague, not somebody who may buy for themselves.
-- ai: they talked with us, nothing is open on either side, and a friendly letter would be welcome.
+- ai: nothing is open on either side and a friendly letter would be welcome. This includes guests we only reached by voicemail or for a few words, once our brochure or letter was sent.
 - staff: everything else, and whenever a person's judgement is needed (complaint, health, a change to a booking, anything you are not sure about, or a text that is cut where it matters).
 - Newsletters, opens and clicks never answer a guest and never mean the guest spoke.
 - reason: one short sentence in simplified Chinese for the staff: what happened last and why this person follows up. No names, no contact details.
@@ -89,5 +89,5 @@ export async function judgeRecord(
   if (!budget.reserve(2)) return null
   const user = `Today is ${q.today}.\n\nRECORD\n"""\n${q.record}\n"""`
   const [a, b] = await Promise.all([readOnce(ask, user, budget), readOnce(ask, user, budget)])
-  return a === null || b === null ? null : combineReadings(q.ask, a, b, q.record)
+  return a === null || b === null ? null : combineReadings(q.ask, a, b, q.record, q.today)
 }

@@ -118,6 +118,8 @@ export interface Reading {
 export type Outcome =
   | 'ai' | 'later'
   | 'waiting' | 'quoted' | 'declined' | 'we_owe' | 'not_a_guest'
+  /** Both readings want a person, for a reason of their own (see `reason`). */
+  | 'staff'
   /** Asked only whether they wait for us, and they do not. */
   | 'not_waiting'
   /** The two readings differ, or an answer has no words behind it: staff keeps the guest. */
@@ -128,7 +130,7 @@ export interface Verdict { outcome: Outcome; reason: string; until: string | nul
 const flat = (s: string) => s.toLowerCase().replace(/[’‘]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim()
 
 /** Two readings of the same record → one verdict. Only agreement moves a guest away from staff. */
-export function combineReadings(ask: 'handback' | 'waiting', a: Reading, b: Reading, record: string): Verdict {
+export function combineReadings(ask: 'handback' | 'waiting', a: Reading, b: Reading, record: string, today: string): Verdict {
   const both = (f: (r: Reading) => boolean) => f(a) && f(b)
   const either = (f: (r: Reading) => boolean) => f(a) || f(b)
   const says = (outcome: Outcome, from: Reading = a): Verdict => ({ outcome, reason: from.reason, until: null })
@@ -142,8 +144,10 @@ export function combineReadings(ask: 'handback' | 'waiting', a: Reading, b: Read
   if (either((r) => r.quoted)) return says('quoted', a.quoted ? a : b)
   if (either((r) => r.said_no)) return says('declined', a.said_no ? a : b)
   if (either((r) => r.we_owe)) return says('we_owe', a.we_owe ? a : b)
+  if (both((r) => r.who === 'staff')) return says('staff')
   if (both((r) => r.who === 'later')) {
     const dates = [a.later_until, b.later_until].filter((d): d is string => d !== null).sort()
+    if (dates.length > 0 && dates[0] <= today) return { outcome: 'staff', reason: `和客人说好的时间（${dates[0]}）已经到了，该联系了。`, until: dates[0] }
     return either(quotes) ? { ...says('later'), until: dates[0] ?? null } : unsure('认为客人想以后再说，但找不到原话。')
   }
   if (both((r) => r.who === 'ai')) return says('ai')

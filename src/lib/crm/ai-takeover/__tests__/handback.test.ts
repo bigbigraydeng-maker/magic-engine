@@ -68,8 +68,8 @@ describe('gateHandback', () => {
 
 const RECORD = '[2026-12-01] GUEST mail: Is the visa included? Maybe call me in March. No thanks.'
 const reading = (over: Partial<Reading> = {}): Reading => ({ who: 'ai', reason: '理由', not_a_guest: false, guest_waiting: false, quoted: false, said_no: false, we_owe: false, later_until: null, quote: '', ...over })
-const both = (over: Partial<Reading>, ask: 'handback' | 'waiting' = 'handback') => combineReadings(ask, reading(over), reading(over), RECORD).outcome
-const one = (over: Partial<Reading>, ask: 'handback' | 'waiting' = 'handback') => [combineReadings(ask, reading(over), reading(), RECORD).outcome, combineReadings(ask, reading(), reading(over), RECORD).outcome]
+const both = (over: Partial<Reading>, ask: 'handback' | 'waiting' = 'handback') => combineReadings(ask, reading(over), reading(over), RECORD, '2026-12-24').outcome
+const one = (over: Partial<Reading>, ask: 'handback' | 'waiting' = 'handback') => [combineReadings(ask, reading(over), reading(), RECORD, '2026-12-24').outcome, combineReadings(ask, reading(), reading(over), RECORD, '2026-12-24').outcome]
 
 describe('combineReadings', () => {
   it('two clean "ai" readings hand over; one doubt of any kind does not', () => {
@@ -90,7 +90,12 @@ describe('combineReadings', () => {
     expect(both({ guest_waiting: true, quote: 'Please ring me' })).toBe('unsure')
     expect(both({ guest_waiting: true })).toBe('unsure')
     expect(both({ who: 'later', quote: 'maybe next year' })).toBe('unsure')
-    expect(combineReadings('handback', reading({ who: 'later', later_until: '2027-03-15', quote: 'call me in March' }), reading({ who: 'later', later_until: '2027-03-01' }), RECORD)).toMatchObject({ outcome: 'later', until: '2027-03-01' })
+    expect(combineReadings('handback', reading({ who: 'later', later_until: '2027-03-15', quote: 'call me in March' }), reading({ who: 'later', later_until: '2027-03-01' }), RECORD, '2026-12-24')).toMatchObject({ outcome: 'later', until: '2027-03-01' })
+  })
+  it('both want a person: staff, with the reason; a date that has come is due now, not later', () => {
+    expect(both({ who: 'staff' })).toBe('staff')
+    expect(both({ who: 'later', later_until: '2026-12-24', quote: 'call me in March' })).toBe('staff')
+    expect(both({ who: 'later', later_until: '2026-12-25', quote: 'call me in March' })).toBe('later')
   })
   it('asked only whether they wait: never hands over', () => {
     expect(both({}, 'waiting')).toBe('not_waiting')
