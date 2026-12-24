@@ -669,6 +669,13 @@ describe('⑥ 同事的回信落到真正的客人名下', () => {
       expect(conv).toMatchObject({ last_message_from: 'customer', last_message_at: '2026-12-20T05:00:00.000Z' })
     })
 
+    it('来信没带名字 → 不擦掉已有的名字', async () => {
+      waiting()
+      inbox([guestMail()])
+      await syncMailbox(T)
+      expect(conv?.participant_name).toBe('Susan')
+    })
+
     it('公司邮箱自己的副本不再算一次真人回复', async () => {
       waiting()
       inbox([guestMail(), staff(['guest@x.com'], { counterparty: { address: 'info@ctstours.co.nz', name: null } })])
