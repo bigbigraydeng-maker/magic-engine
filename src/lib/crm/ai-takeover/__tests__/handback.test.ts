@@ -61,7 +61,7 @@ describe('gateHandback', () => {
     expect(gate([guestMail(12), staffMail(10), colleague(1)])).toBe('too_soon')
     expect(gate([staffMail(9), guestMail(3), colleague(2.5)])).toBe('too_soon')
     expect(gate([guestMail(12), staffMail(10), colleague(1, 'Undeliverable: Trip')])).toBe('handback')
-    expect(gate([guestMail(12), staffMail(10), staffMail(1), touch(1, { direction: 'outbound', metadata: { subject: 'Mail delivery failed: returning message' } })])).toBe('too_soon')
+    expect(gate([guestMail(12), staffMail(10), touch(1, { direction: 'outbound', metadata: { subject: 'Mail delivery failed: returning message' } })])).toBe('handback')
   })
   it('a message in the web form waits like a mail; a call nobody analysed answers nothing', () => {
     const form = (d: number, raw: string | null) => touch(d, { channel: 'web_form', source: 'web_form', raw })
