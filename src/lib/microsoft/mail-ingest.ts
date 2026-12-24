@@ -519,7 +519,6 @@ async function storeThread(
 
 /** 把这一批信存进一条已有的对话（不动对话本身的「最后一句是谁说的」）。 */
 async function storeMessages(row: ConversationRow, thread: PlannedThread): Promise<StoredThread> {
-
   // 先看这条线程库里已经有哪些信——message_id 精确匹配的照常交给下面的 upsert
   // 去重；id 对不上但「方向 + 发送时间」对得上的，说明是同一封信换了个 id 格式
   // 读回来的，直接跳过，不再插一行。
