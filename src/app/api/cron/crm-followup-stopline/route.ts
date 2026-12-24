@@ -1,6 +1,6 @@
 /**
- * The catalogue follow-up stop line (lib/crm/ai-takeover/stop-line-run.ts), run by cron-dispatch-frequent at 18:30 UTC
- * (07:30 NZDT) as well as by its Inngest function. Added 2026-11-16 while the Inngest monthly quota is used up; the two
+ * The catalogue follow-up stop line (lib/crm/ai-takeover/stop-line-run.ts), run by cron-dispatch-frequent every hour
+ * at :30 (since 2026-12-24; daily before) as well as by its Inngest function at 07:30 NZ. Added 2026-11-16 while the Inngest monthly quota is used up; the two
  * can both run: every stop is keyed by its evidence, so a second run writes nothing new.
  * Switch: CRM_FOLLOWUP_STOPLINE ('off' / 'dry_run'), same as the Inngest function. Receipt → cron_run_logs.
  */

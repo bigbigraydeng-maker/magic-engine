@@ -153,7 +153,7 @@ async function crmMailedAt(sb: SupabaseClient, clientId: string, ids: string[]):
 export class PickupNotConfiguredError extends Error {}
 
 /** The client's qualified stages (ad strategy config) and the first phone-system call. Unreadable = throw (fail closed). */
-async function clientFacts(sb: SupabaseClient, clientId: string): Promise<{ qualifiedKeys: Set<string>; callsTrackedSince: string | null }> {
+export async function clientFacts(sb: SupabaseClient, clientId: string): Promise<{ qualifiedKeys: Set<string>; callsTrackedSince: string | null }> {
   const cfg = await sb.from('ad_strategy_configs').select('qualified_stage_keys').eq('client_id', clientId).maybeSingle()
   if (cfg.error) throw new Error(`读不到合格客人阶段设置：${cfg.error.message}`)
   const raw = (cfg.data as { qualified_stage_keys?: unknown } | null)?.qualified_stage_keys

@@ -13,6 +13,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { askAll } from '@/lib/crm/ai-takeover/catalogue-ask'
+import { HANDBACK_ACTOR } from '@/lib/crm/ai-takeover/handback-config'
 import { DEFAULT_PICKUP_CONFIG } from '@/lib/crm/ai-takeover/pickup'
 import { guestsWithCatalogue } from '@/lib/crm/catalogue-line/prod'
 import { CATALOGUE_ONCE_DAYS } from '@/lib/crm/catalogue-line/send-catalogue'
@@ -112,6 +113,8 @@ export const defaultAiPickupWaitingDeps: AiPickupWaitingDeps = {
       .select('created_at')
       .eq('client_id', clientId)
       .eq('kind', 'ai_takeover_on')
+      // The daily staff → AI hand-back is the system's, not somebody releasing.
+      .neq('actor', HANDBACK_ACTOR)
       .order('created_at', { ascending: false })
       .limit(1)
     if (error) throw new Error(error.message)

@@ -9,6 +9,7 @@
  *   1. booked     — the guest has an active booking (countdown letters take over from here)
  *   2. dnc        — the guest must not be contacted any more
  *   3. stage      — the guest's stage stops marketing (won / handed to after-sales / stop marketing / terminal)
+ *      quoted     — (clients with the hand-back live) the guest is in a qualified stage: quoted stays with staff
  *   4. came_back  — the guest reached out after takeover-on (form, answered inbound call, real email, chat message)
  *   5. talked     — a staff member reached the guest after takeover-on:
  *                     · a telephony call record the call analysis says the guest spoke on ('yes' or 'unclear');
@@ -20,6 +21,7 @@
  *                       ignored — they describe the call that led to sending the catalogue; and a note written
  *                       within 10 minutes after a call that did not reach the guest describes that failed call
  *                       (11-16: 45 of 69 "please follow up 2027 catalogue" notes sat after a call under 15 s)
+ *   6. staff_wrote — (same clients) a staff member wrote the guest a personal mail after takeover-on
  *
  * Getting this wrong in the "stop" direction only puts the guest back in front of staff (cheap, staff can resume);
  * so unknowns lean towards stopping, except a call with no analysis and no outcome, which proves nothing.
@@ -32,7 +34,7 @@ import { customerSpokeOf } from '@/lib/crm/customer-spoke'
 import { SYSTEM_CALL_SOURCES } from '@/lib/crm/email-templates/call-evidence'
 import { CALL_TALKED_OUTCOMES, NOTE_CALL_WINDOW_MS, noteDescribesUnreachedCall } from './call-reach'
 
-export type StopRule = 'booked' | 'dnc' | 'stage' | 'came_back' | 'talked'
+export type StopRule = 'booked' | 'dnc' | 'stage' | 'came_back' | 'talked' | 'quoted' | 'staff_wrote'
 
 export interface StopDecision {
   rule: StopRule
@@ -64,6 +66,9 @@ export interface StopLineInput {
   inbound: readonly ReengageTouch[]
   /** Outbound phone touches (calls and staff notes) after `since`. */
   outboundPhone: readonly StaffTouch[]
+  /** Only for clients whose hand-back is live: the qualified stage the guest is in, and staff's first personal mail after `since`. */
+  qualifiedStage?: { key: string; label: string } | null
+  staffMail?: { id: string; occurredAt: string } | null
 }
 
 export const NOTE_GRACE_MS = 60 * 60_000
@@ -142,6 +147,9 @@ export function decideStopLine(input: StopLineInput): StopDecision | null {
   if (input.stage?.stopsMarketing === true) {
     return { rule: 'stage', evidenceRef: `stage:${input.stage.key}`, at: null, why: `客人的阶段已经是「${input.stage.label}」，不再跟进目录。` }
   }
+  if (input.qualifiedStage) {
+    return { rule: 'quoted', evidenceRef: `quoted:${input.qualifiedStage.key}`, at: null, why: `客人的阶段是「${input.qualifiedStage.label}」，报过价的客人由员工跟进。` }
+  }
   const back = customerCameBack(input.inbound, input.since, input.now)
   if (back !== null) {
     return { rule: 'came_back', evidenceRef: `came_back:${back.kind}:${back.at}`, at: back.at, why: `客人${CAME_BACK_WORDS[back.kind]}，交回员工跟进。` }
@@ -154,6 +162,9 @@ export function decideStopLine(input: StopLineInput): StopDecision | null {
         ? '电话记录显示聊上了（还没有通话分析，按电话系统的结果推断）'
         : '员工记了一笔，跟客人联系上了'
     return { rule: 'talked', evidenceRef: `touch:${talk.touch.id}`, at: talk.touch.occurredAt, why: `${how}，交回员工跟进。` }
+  }
+  if (input.staffMail) {
+    return { rule: 'staff_wrote', evidenceRef: `touch:${input.staffMail.id}`, at: input.staffMail.occurredAt, why: '员工自己给客人写了邮件，由员工跟进。' }
   }
   return null
 }

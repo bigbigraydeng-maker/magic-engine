@@ -8,6 +8,7 @@ import { createClient } from '@supabase/supabase-js'
 import { runStopline } from '../stop-line-run'
 import { recordTakeover } from '../store'
 import { takeoverState } from '../state'
+import { HANDBACK_ACTOR } from '../handback-config'
 import { fakeStore } from './fake-store'
 
 const CLIENT = 'c0000000-0000-4000-8000-000000000001'
@@ -29,6 +30,8 @@ function db(tables: Tables, writes: string[]) {
     let rows = tables[table] ?? []
     const client = url.searchParams.get('client_id')
     if (client !== null) rows = rows.filter((r) => `eq.${String(r.client_id)}` === client)
+    const actor = url.searchParams.get('actor')
+    if (actor !== null) rows = rows.filter((r) => `eq.${String(r.actor)}` === actor)
     const ids = url.searchParams.get('contact_id')
     if (ids !== null && ids.startsWith('in.(')) {
       const set = new Set(ids.slice(4, -1).split(',').map((v) => v.replace(/^"|"$/g, '')))
@@ -151,5 +154,50 @@ describe('runStopline', () => {
     const r = await runStopline(db(tables(since, { contact_touchpoints: [talkedCall(later(since, 300))] }), []), { dryRun: false, now: NOW, store: store.deps })
     expect(r.clients[0].stopped[0].write).toBe('skipped')
     expect(store.mirror.get(`${CLIENT}/${P}`)).toBeNull()
+  })
+})
+
+describe('runStopline: around the staff → AI hand-back', () => {
+  const mail = (over: Record<string, unknown>) => ({ id: 'm1', client_id: CLIENT, contact_id: P, channel: 'email', direction: 'inbound', summary: null, raw: 'Can you call me today?', source: 'microsoft_mail', metadata: { subject: 'Re: Trip' }, ...over })
+  const stop = async (extra: (since: string) => Partial<Tables>) => {
+    const store = fakeStore(); const since = await onSince(store)
+    const r = await runStopline(db(tables(since, extra(since)), []), { dryRun: true, now: NOW, store: store.deps })
+    return r.clients[0].stopped.map((s) => s.rule)
+  }
+  const live = { clients: [{ id: CLIENT, leads_config: { ai_handback: { mode: 'live' } } }], ad_strategy_configs: [{ client_id: CLIENT, qualified_stage_keys: ['contacted'] }] }
+  /** The mark at `s` was made by the daily hand-back. */
+  const handed = (s: string) => ({ contact_automation_events: [{ id: 'e', client_id: CLIENT, contact_id: P, kind: 'ai_takeover_on', actor: HANDBACK_ACTOR, created_at: s }] })
+  it('after a catalogue or a click, an enquiry logged late is not the guest coming back', async () => {
+    const call = (s: string) => ({ ...mail({}), id: 'c1', channel: 'phone', source: 'twilio', raw: null, metadata: {}, occurred_at: later(s, -5), created_at: later(s, 4) })
+    expect(await stop((s) => ({ contact_touchpoints: [call(s)] }))).toEqual([])
+    expect(await stop((s) => ({ contact_touchpoints: [mail({ occurred_at: later(s, -20), created_at: later(s, 30) })] }))).toEqual([])
+    const clicked = (s: string) => ({ contact_automation_events: [{ ...handed(s).contact_automation_events[0], actor: 'lisa@x.co' }] })
+    expect(await stop((s) => ({ ...clicked(s), contact_touchpoints: [call(s)] }))).toEqual([])
+    expect(await stop((s) => ({ ...handed(s), contact_touchpoints: [call(s)] }))).toEqual(['came_back'])
+  })
+  it('a Messenger message filed without its text brings a handed-back guest back', async () => {
+    const chat = (s: string) => mail({ channel: 'messenger', source: 'messenger', raw: null, metadata: {}, occurred_at: later(s, 60), created_at: later(s, 60) })
+    expect(await stop((s) => ({ ...handed(s), contact_touchpoints: [chat(s)] }))).toEqual(['came_back'])
+    expect(await stop((s) => ({ contact_touchpoints: [chat(s)] }))).toEqual([])
+  })
+  it('a reply written before the mark that reached us after it brings a handed-back guest back', async () => {
+    expect(await stop((s) => ({ ...handed(s), contact_touchpoints: [mail({ occurred_at: later(s, -20), created_at: later(s, 30) })] }))).toEqual(['came_back'])
+    expect(await stop((s) => ({ ...handed(s), contact_touchpoints: [mail({ occurred_at: later(s, -20), created_at: later(s, -10) })] }))).toEqual([])
+    expect(await stop((s) => ({ ...handed(s), contact_touchpoints: [mail({ occurred_at: later(s, -60 * 72), created_at: later(s, 30) })] }))).toEqual([])
+  })
+  it('a guest in a qualified stage goes back to staff, only where the hand-back is live', async () => {
+    expect(await stop(() => live)).toEqual(['quoted'])
+    expect(await stop(() => ({ ...live, clients: [{ id: CLIENT, leads_config: { ai_handback: { mode: 'dry_run' } } }] }))).toEqual([])
+  })
+  it('staff writing to the guest takes them back; a CRM letter or the mail at the mark itself does not', async () => {
+    const cfg = { ...live, ad_strategy_configs: [] }
+    const out = (s: string, min: number) => mail({ direction: 'outbound', raw: 'Hello', metadata: { counterparty: 'g@x.co', subject: 'Trip' }, occurred_at: later(s, min), created_at: later(s, min) })
+    expect(await stop((s) => ({ ...cfg, contact_touchpoints: [out(s, 300)] }))).toEqual(['staff_wrote'])
+    expect(await stop((s) => ({ ...cfg, contact_touchpoints: [out(s, 5)] }))).toEqual([])
+    expect(await stop((s) => ({ ...cfg, ...handed(s), contact_touchpoints: [{ ...out(s, -20), created_at: later(s, 30) }] }))).toEqual(['staff_wrote'])
+    expect(await stop((s) => ({ ...cfg, contact_touchpoints: [{ ...out(s, 300), channel: 'whatsapp', source: 'whatsapp', metadata: {} }] }))).toEqual(['staff_wrote'])
+    // Staff wrote an hour after a CRM letter: only the letter is the CRM's.
+    expect(await stop((s) => ({ ...cfg, contact_touchpoints: [out(s, 300), { ...out(s, 360), id: 'm2' }], conversations: [{ id: 'v', client_id: CLIENT, contact_id: P, channel: 'email' }], conversation_outbound_log: [{ id: 'l', client_id: CLIENT, conversation_id: 'v', status: 'sent', created_at: later(s, 300) }] }))).toEqual(['staff_wrote'])
+    expect(await stop((s) => ({ ...cfg, contact_touchpoints: [out(s, 300)], conversations: [{ id: 'v', client_id: CLIENT, contact_id: P, channel: 'email' }], conversation_outbound_log: [{ id: 'l', client_id: CLIENT, conversation_id: 'v', status: 'sent', created_at: later(s, 300) }] }))).toEqual([])
   })
 })

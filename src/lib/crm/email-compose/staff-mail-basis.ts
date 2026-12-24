@@ -240,7 +240,7 @@ function sentencesOf(text: string): string[] {
 }
 
 /** "We will come back to you", said without a condition on the guest's side ("once you send the form we will…"). */
-function ourMove(mail: string): string | null {
+export function ourMovePromised(mail: string): string | null {
   for (const sentence of sentencesOf(mail)) {
     const hit = OUR_MOVE.exec(sentence)
     if (hit && !OUR_MOVE_CONDITIONAL.test(sentence.slice(0, hit.index))) return hit[0]
@@ -299,7 +299,7 @@ function mailChecks(basis: StaffMailBasis, now: Date): CheckLine[] {
   const mail = `${basis.subject ?? ''}\n${basis.text}`
   const around = `${mail}\n${basis.guestBefore ?? ''}`
   const sensitive = SENSITIVE.exec(around)
-  const ours = ourMove(basis.text)
+  const ours = ourMovePromised(basis.text)
   const promo = PROMO.exec(basis.text)
   const channel = OTHER_CHANNEL.exec(around)
   const quote = QUOTE.exec(basis.text)
