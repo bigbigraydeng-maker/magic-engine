@@ -76,6 +76,8 @@ describe('gateHandback', () => {
   })
   it('a call-back booked on the site waits even without a text', () => {
     expect(gate([staffMail(20), touch(10, { channel: 'web_form', source: 'site_callback_request' })], { qualifiedStage: true })).toBe('waiting')
+    const booked = (due: number) => [guestMail(21), staffMail(20), touch(3, { channel: 'web_form', source: 'site_callback_request', raw: 'call me', metadata: { callback_at: ago(due) } })]
+    expect(gate(booked(-5))).toBe('callback'); expect(gate(booked(1), { qualifiedStage: true })).toBe('waiting')
   })
   it('a message in the web form waits like a mail; a call nobody analysed answers nothing', () => {
     const form = (d: number, raw: string | null) => touch(d, { channel: 'web_form', source: 'web_form', raw })

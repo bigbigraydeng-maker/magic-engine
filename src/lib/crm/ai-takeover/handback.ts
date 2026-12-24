@@ -96,8 +96,8 @@ function readTimes(input: HandbackInput): Times | null {
     const spoke = reach === 'reached'
     if (FORMS.has(row.channel)) {
       t.guest = Math.max(t.guest, at)
-      // The web form has a message field; the advert form only ticks boxes.
-      if (row.channel === 'web_form' && (row.raw?.trim() || row.source === CALLBACK_FORM)) t.guestWord = Math.max(t.guestWord, at)
+      // The web form has a message field; the advert form only ticks boxes. A call-back booked on the site waits once it is due.
+      if (row.channel === 'web_form' && (row.source === CALLBACK_FORM ? !(Date.parse(like.callbackAt ?? '') > input.now.getTime()) : row.raw?.trim())) t.guestWord = Math.max(t.guestWord, at)
       continue
     }
     if (reach === 'unknown') t.talked = true

@@ -11,4 +11,4 @@ verify_how: 只读核 cron_run_logs 里 crm-ai-handback：①每天新西兰 07:
 PM 12-24 嫌认词规则复杂，认可「改简单」，要求算进 Newsletter 和电话分析；看过三封样稿后回「可以，开始」。
 替换 2026-12-24-crm-ai-handback-rule-and-hourly-stopline 里的认词判断；开关、每小时停线、换手记录沿用。
 代码 src/lib/crm/ai-takeover/handback*.ts。每位读两遍，不一致留给员工；没有新动静不重复读。
-打开 live 的前提：PM 看过名单点头，且转回 AI 的客人由哪封信跟进已改好。
+打开 live 的前提：PM 看过名单点头；转回 AI 的客人由哪封信跟进已改好；停线认得出 CRM 信发出几小时内的员工亲笔信。

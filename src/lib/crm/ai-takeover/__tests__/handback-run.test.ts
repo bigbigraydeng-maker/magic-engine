@@ -161,6 +161,9 @@ describe('runAiHandback', () => {
     const t = world(); t.contact_touchpoints = [{ id: 'f', client_id: CLIENT, contact_id: 'a', channel: 'web_form', direction: 'inbound', source: 'web_form', source_ref: null, occurred_at: ago(3), summary: null, raw: 'Can you ring me about May?', metadata: {} }, ...pair('b', 74)]
     t.cron_run_logs.push(receipt({ clients: [{ client_id: CLIENT, ai: { usd: 0 }, judged: [{ contact_id: 'b', key: 'old', outcome: 'later', reason: 'x', until: '2026-12-20', last_activity_at: ago(74), guest_last_at: null }] }] }))
     const r = await go(t); expect(r.clients[0].read).toBe(2); expect(r.clients[0].judged.map((j) => j.contact_id).sort()).toEqual(['a', 'b'])
+    // Due yesterday, already shown as staff's: still on today's list.
+    t.cron_run_logs = [syncRun({}), receipt({ clients: [{ client_id: CLIENT, ai: { usd: 0 }, judged: [{ contact_id: 'b', key: 'old', outcome: 'staff', reason: 'x', until: '2026-12-23', last_activity_at: ago(74), guest_last_at: null }] }] })]
+    expect((await go(t)).clients[0].read).toBe(2)
   })
   it('a mail with an old date that lands while the model reads is seen before the write', async () => {
     const t = world(); const store = fakeStore(); const load = store.deps.loadEvents
@@ -184,6 +187,19 @@ describe('runAiHandback', () => {
     const t = world(); t.contacts[0].display_name = 'Bo Mary'
     const r = await go(t, { askModel: async (s, u) => { const x = await model(s, u); return { ...x, text: x.text.replace('理由', 'mary（BO，about）在 2026-12-01 留了 mary@x.co 和 +64 21 555 0100') } } })
     expect(r.clients[0].judged.find((j) => j.contact_id === 'a')?.reason).toBe('客人（客人，about）在 2026-12-01 留了 [邮箱] 和 [电话]')
+  })
+  it('one guest with broken data costs nobody else a verdict, and the money spent is written down', async () => {
+    const t = world(); t.conversations = [{ id: 'cv', client_id: CLIENT, contact_id: 'a', channel: 'messenger' }]
+    t.conversation_messages = [{ id: 'm', conversation_id: 'cv', direction: 'inbound', body: 'Hi', sent_at: 'no time', created_at: ago(11) }]
+    const r = await go(t); expect(r.clients[0].error).toBeNull(); expect(r.clients[0].judged.map((j) => j.contact_id).sort()).toEqual(['b', 'w'])
+    expect(r.clients[0].ai).toMatchObject({ calls: 4, not_judged: 1 }); expect(r.clients[0].ai.usd).toBeGreaterThan(0)
+  })
+  it('a slow mailbox: past the limit no mail is read and no model is asked', async () => {
+    const t = world(); t.contact_touchpoints = [mail('a1', 'a', 12, 'inbound', 'Hi there'), ...[1, 2, 3, 4, 5].map((i) => mail(`x${i}`, 'a', 11 - i / 10, 'outbound', 'x'.repeat(255)))]
+    let time = 0; const clock = vi.spyOn(Date, 'now').mockImplementation(() => time)
+    const ask = vi.fn(model); const read = vi.fn(async () => { time = 200_000; return 'whole' })
+    try { expect((await go(t, { readMail: read, askModel: ask })).clients[0].ai).toMatchObject({ calls: 0, not_judged: 1 }) } finally { clock.mockRestore() }
+    expect(read.mock.calls.length).toBeLessThanOrEqual(3); expect(ask).not.toHaveBeenCalled()
   })
   it('after the time limit nobody new is started, and the receipt says how many are left', async () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValueOnce(0).mockReturnValue(181_000)

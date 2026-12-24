@@ -118,7 +118,7 @@ function group<T>(rows: readonly T[], key: (r: T) => string): Map<string, T[]> {
   return m
 }
 
-/** Guests with any mail, chat, call or web form in the window, and those we wait for (`later`); the rule itself sorts out who counts. */
+/** Guests with any mail, chat, call or web form in the window, and those we wait for or whose date has come (`later`); the rule itself sorts out who counts. */
 async function recentGuests(sb: SupabaseClient, clientId: string, now: Date, later: readonly string[]): Promise<string[]> {
   const since = new Date(now.getTime() - WINDOW_DAYS * 86_400_000).toISOString()
   const rows = await fetchAll<{ contact_id: string; source: string | null }>((from, to) =>
@@ -249,14 +249,14 @@ async function inTime(read: Promise<string | null>): Promise<string | null> {
   return Promise.race([read.catch(() => null), late]).finally(() => clearTimeout(timer))
 }
 
-/** At most MAIL_READS at a time; the time limit starts when a read does. */
-function fewAtATime(read: ReadMail): ReadMail {
+/** At most MAIL_READS at a time, none after JUDGE_MS; the time limit starts when a read does. */
+function fewAtATime(read: ReadMail, startedMs: number): ReadMail {
   let running = 0
   const queue: Array<() => void> = []
   return async (clientId, messageId) => {
     if (running >= MAIL_READS) await new Promise<void>((go) => { queue.push(go) })
     else running++
-    try { return await inTime(read(clientId, messageId)) } finally { const next = queue.shift(); if (next) next(); else running-- }
+    try { return Date.now() - startedMs > JUDGE_MS ? null : await inTime(read(clientId, messageId)) } finally { const next = queue.shift(); if (next) next(); else running-- }
   }
 }
 
@@ -385,8 +385,13 @@ async function judgeAll(clientId: string, open: ReadonlyArray<{ c: ContactRow; a
   fresh.sort((p, q) => waits(p.a) - waits(q.a) || Date.parse(q.a.lastActivityAt) - Date.parse(p.a.lastActivityAt))
   await pool(fresh.slice(0, MAX_JUDGED_PER_RUN), async ({ c, a }) => {
     if (Date.now() - o.startedMs > JUDGE_MS) return
-    const record = await recordOf(clientId, c, g, o.readMail)
-    const v: Verdict | null = await judgeRecord({ ask: a.ask, record: record.text, today }, budget, o.askModel)
+    let record: Awaited<ReturnType<typeof recordOf>>
+    let v: Verdict | null
+    try {
+      record = await recordOf(clientId, c, g, o.readMail)
+      if (Date.now() - o.startedMs > JUDGE_MS) return // the mailbox was slow: no model call that cannot be written down
+      v = await judgeRecord({ ask: a.ask, record: record.text, today }, budget, o.askModel)
+    } catch { return } // one guest's bad data must not cost the others their verdicts, nor hide what was spent
     if (v !== null) judged.push(laterIsOver({ contact_id: c.id, key: `${keyOf(a, c.id, g)}${record.whole ? '' : ':cut'}`, outcome: v.outcome, reason: withoutPerson(v.reason, c.display_name), until: v.until, last_activity_at: a.lastActivityAt, guest_last_at: a.guestLastAt }, o.now, today))
   })
   return { judged, ai: { calls: budget.calls, usd: Number(budget.usd.toFixed(6)), limit_usd: s.aiDailyUsd, reused, not_judged: open.length - judged.length } }
@@ -399,7 +404,7 @@ async function checkClient(sb: SupabaseClient, clientId: string, leadsConfig: un
     await assertMailFresh(sb, clientId, o.now)
     const memory = await loadMemory(sb, clientId, s.aiDailyUsd, o.now, o.runId)
     const f = await loadClient(sb, clientId, leadsConfig)
-    const g = await loadGuests(sb, clientId, await recentGuests(sb, clientId, o.now, [...memory.judged.values()].filter((j) => j.outcome === 'later').map((j) => j.contact_id)))
+    const g = await loadGuests(sb, clientId, await recentGuests(sb, clientId, o.now, [...memory.judged.values()].filter((j) => j.outcome === 'later' || j.until !== null).map((j) => j.contact_id)))
     const held: Partial<Record<HandbackHold, number>> = {}
     const open: Array<{ c: ContactRow; a: Asked }> = []
     for (const c of g.contacts) {
@@ -433,7 +438,7 @@ export async function runAiHandback(
   const startedMs = Date.now()
   const now = opts.now ?? new Date()
   const store = opts.store ?? createTakeoverStore(sb)
-  const readMail = fewAtATime(opts.readMail ?? fetchFullEmailBody)
+  const readMail = fewAtATime(opts.readMail ?? fetchFullEmailBody, startedMs)
   const rows = await fetchAll<{ id: string; leads_config: unknown }>((from, to) =>
     sb.from('clients').select('id, leads_config').not('leads_config->ai_handback', 'is', null).order('id', { ascending: true }).range(from, to))
   const clients: HandbackClientReceipt[] = []
