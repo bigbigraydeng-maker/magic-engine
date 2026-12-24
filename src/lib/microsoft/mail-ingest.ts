@@ -60,6 +60,10 @@ export interface PlannedMessage {
   formLead?: FormNoticeLead
   /** 这封信的发件人其实是自己人（同事 / 点名的员工地址）：虽然躺在收件箱里，但不是客人说的话，已按「我们发出的」记。值为发件地址。 */
   staffSender?: string
+  /** 同事本人写的信（不是自家的系统邮箱、不是公司邮箱自己的副本、不是自动回执）。只说明「真人写的」，写给谁要看 peers。 */
+  staffReply?: boolean
+  /** 这封信对面的外部地址：来信 = 发件人；我们发的 = 收件人（To）里不是自己人的。决定触点记到谁名下（见 messageTargets）。 */
+  peers: string[]
 }
 
 export interface PlannedThread {
@@ -103,6 +107,8 @@ export function threadKey(m: MailMessage): string {
 export interface PlanOptions {
   /** 客户自己的邮件域名 —— 同域来信是同事，不建人（见 mail-sender）。 */
   ownDomains: string[]
+  /** 正在同步的邮箱自己：它发的信在「已发送」里已有一份，收件箱里的副本不能再算一次真人回复。 */
+  mailbox?: string
 }
 
 /**
@@ -125,6 +131,9 @@ export function planMailIngest(messages: MailMessage[], opts: PlanOptions): Mail
     else skipped.set(address, { address, why, messages: 1 })
   }
 
+  /** 由同事的抄送信开头的线程：客人第一次来信时，身份让给客人。 */
+  const startedByStaff = new Set<string>()
+
   for (const m of ordered) {
     const key = threadKey(m)
 
@@ -140,13 +149,31 @@ export function planMailIngest(messages: MailMessage[], opts: PlanOptions): Mail
       continue
     }
 
+    const senderIsStaff = m.direction === 'inbound' && isOwnAddress(m.counterparty.address, opts.ownDomains)
+    const staffIsPerson =
+      senderIsStaff &&
+      m.counterparty.address !== opts.mailbox?.trim().toLowerCase() &&
+      classifySender({ address: m.counterparty.address }).kind === 'customer'
+    const outside = (m.to ?? []).filter((a) => !isOwnAddress(a, opts.ownDomains))
+    const outsidePerson = outside.find((a) => classifySender({ address: a }).kind === 'customer')
+
     const existing = threads.get(key)
     if (!existing) {
+      // 同事写给客人、抄送公司邮箱的信（或我们发出、第一个收件人是同事的信）：对方是收件人里的外人。
+      // 同步每次只看最近几小时，这一批的第一封常常就是同事的回信，不能因此把整条线程丢掉。
+      const ownFirst = isOwnAddress(m.counterparty.address, opts.ownDomains)
+      const counterparty =
+        ownFirst && outsidePerson && (!senderIsStaff || staffIsPerson) ? { address: outsidePerson, name: null } : m.counterparty
       const verdict = classifySender({
-        address: m.counterparty.address,
+        address: counterparty.address,
         ownDomains: opts.ownDomains,
       })
       if (verdict.kind === 'skip') {
+        if (ownFirst) {
+          // 自己人发的、对面没有真人的一封：只丢它自己。整条作废会把同一批里客人后面的来信也丢掉。
+          drop(m.counterparty.address, verdict.why)
+          continue
+        }
         // 整条线程作废，后面同一条线程的信直接跟着丢（判断①③）。
         droppedThreads.set(key, verdict.why)
         drop(m.counterparty.address, verdict.why)
@@ -155,20 +182,30 @@ export function planMailIngest(messages: MailMessage[], opts: PlanOptions): Mail
       threads.set(key, {
         key,
         subject: m.subject,
-        counterparty: m.counterparty,
+        counterparty,
         messages: [],
         hasInbound: false,
         lastAt: m.receivedAt,
-        lastFrom: m.direction === 'inbound' ? 'customer' : 'page',
+        lastFrom: m.direction === 'inbound' && !senderIsStaff ? 'customer' : 'page',
       })
+      if (senderIsStaff) startedByStaff.add(key)
     }
 
     const thread = threads.get(key)!
+    // 同事开头的线程，第一封外部来信才定身份；来的是机器人就只丢这一封，不能让它变成一个人（判断③）。
+    if (m.direction === 'inbound' && !senderIsStaff && !thread.hasInbound && startedByStaff.has(key)) {
+      const verdict = classifySender({ address: m.counterparty.address, ownDomains: opts.ownDomains })
+      if (verdict.kind === 'skip') {
+        drop(m.counterparty.address, verdict.why)
+        continue
+      }
+      thread.counterparty = m.counterparty
+    }
     // 方向本来由文件夹决定（收件箱 = 客人来信），但同事从自己的邮箱发信、抄送到
     // 公司收件箱时也躺在收件箱里；若只看文件夹，会把同事的报价当成客人回了话
     // （CTS 出票同事的机票报价事故）。线程的第一封信仍按原规则判（自己人发起的
     // 线程整条丢，见上面 `if (!existing)`）。
-    const staffSent = m.direction === 'inbound' && isOwnAddress(m.counterparty.address, opts.ownDomains)
+    const staffSent = senderIsStaff
     const direction: 'inbound' | 'outbound' = staffSent ? 'outbound' : m.direction
     thread.messages.push({
       id: m.id,
@@ -178,17 +215,20 @@ export function planMailIngest(messages: MailMessage[], opts: PlanOptions): Mail
       receivedAt: m.receivedAt,
       // 只有出站才可能是自动回执；客人那边发来的自动回复不归我们管，
       // 而且把它标成 automated 会让一条真的来信从「他回话了」里消失。
-      // 同事发的信一律标 automated：同步看不到收件人，没法证明这封信真的发给了客人
-      // （例如回复全部时去掉了客人的内部往来），不能算「有人跟进过他」。信照存。
+      // 同事发的信在这里一律先标 automated（例如回复全部时去掉了客人的内部往来，不能算「有人跟进过他」）。
+      // 收件人里确实有这位客人时，写触点那一步才改成「有人回过」（见 messageTargets）。信照存。
       automated: staffSent || (direction === 'outbound' && isAutoReply(m.subject)),
       formLead: m.formLead,
       staffSender: staffSent ? m.counterparty.address : undefined,
+      staffReply: staffIsPerson && !isAutoReply(m.subject) ? true : undefined,
+      peers: direction === 'inbound' ? [m.counterparty.address] : outside,
     })
     if (direction === 'inbound') thread.hasInbound = true
     // 主题以**最新一封**为准 —— 线程标题跟着最后一次来回走，跟邮箱里看到的一致。
     if (m.subject) thread.subject = m.subject
     // 同事的信只存触点，不动线程的「最后一句是谁说的 / 几点」：否则同事内部往来会让
-    // 「客人写了超过一天没人回」这条提醒把客人丢掉（子牙复审 P1）。
+    // 「客人写了超过一天没人回」这条提醒把客人丢掉（子牙复审 P1）。回的确实是这位客人时，
+    // 认清人以后再改（见 markAnsweredByStaff）—— 这里只知道这一批里第一个是谁，不知道对话是谁的。
     if (!staffSent) {
       thread.lastAt = m.receivedAt
       thread.lastFrom = direction === 'inbound' ? 'customer' : 'page'
@@ -345,6 +385,56 @@ async function findContactByEmail(clientId: string, email: string): Promise<stri
   return (data?.contact_id as string | undefined) ?? null
 }
 
+/** 这些地址分别是系统里的谁。认不到的不在结果里 —— **绝不新建**。查库出错就抛：猜错会把信记到别人名下。 */
+async function contactsByEmail(clientId: string, addresses: readonly string[]): Promise<Map<string, string>> {
+  const unique = Array.from(new Set(addresses))
+  if (unique.length === 0) return new Map()
+  const out = new Map<string, string>()
+  // 分批：群发信的收件人可能上百个，一次塞进网址会超长，而且每一轮都会卡在同一封上。
+  for (let i = 0; i < unique.length; i += 50) {
+    const { data, error } = await supabaseAdmin
+      .from('contact_identities')
+      .select('contact_id, value')
+      .eq('client_id', clientId)
+      .eq('kind', 'email')
+      .in('value', unique.slice(i, i + 50))
+    if (error) throw new Error(`按邮箱认人失败: ${error.message}`)
+    for (const r of data ?? []) out.set(r.value as string, r.contact_id as string)
+  }
+  return out
+}
+
+/** 一封信该记到谁名下。`matched` = 靠这封信自己的收发地址认到的那个地址。 */
+export interface MessageTarget {
+  contactId: string | null
+  matched: string | null
+}
+
+/**
+ * 逐封定触点归谁。一条线程常有几个人（客人、同行、地接），整条都记到第一个人名下的话，
+ * 我们回了客人，客人那张卡上却看不到。
+ *
+ * 只有这封信的地址**已经是系统里另一个人**时才改记给他；线程本来的人也在其中就仍归他；认不到就照旧归线程。
+ */
+export function messageTargets(
+  messages: readonly PlannedMessage[],
+  threadContactId: string | null,
+  known: ReadonlyMap<string, string>,
+): Map<string, MessageTarget> {
+  const out = new Map<string, MessageTarget>()
+  for (const m of messages) {
+    const hits = m.peers.filter((a) => known.has(a))
+    const matched = hits.find((a) => known.get(a) === threadContactId) ?? hits[0] ?? null
+    out.set(m.id, { contactId: matched ? known.get(matched)! : threadContactId, matched })
+  }
+  return out
+}
+
+interface ConversationRow {
+  id: string
+  contact_id: string | null
+}
+
 interface StoredThread {
   conversationId: string
   contactId: string | null
@@ -407,7 +497,8 @@ async function storeThread(
         page_id: mailbox,
         conversation_id: thread.key,
         subject: thread.subject,
-        participant_name: thread.counterparty.name,
+        // 只知道地址、不知道名字时不送这一列，免得把已有的名字擦掉。
+        ...(thread.counterparty.name ? { participant_name: thread.counterparty.name } : {}),
         last_message_at: thread.lastAt,
         last_message_from: thread.lastFrom,
         last_synced_at: new Date().toISOString(),
@@ -423,7 +514,11 @@ async function storeThread(
   if (error || !row) {
     throw new Error(`存邮件对话失败: ${error?.message}`)
   }
+  return storeMessages({ id: row.id as string, contact_id: (row.contact_id as string | null) ?? null }, thread)
+}
 
+/** 把这一批信存进一条已有的对话（不动对话本身的「最后一句是谁说的」）。 */
+async function storeMessages(row: ConversationRow, thread: PlannedThread): Promise<StoredThread> {
   // 先看这条线程库里已经有哪些信——message_id 精确匹配的照常交给下面的 upsert
   // 去重；id 对不上但「方向 + 发送时间」对得上的，说明是同一封信换了个 id 格式
   // 读回来的，直接跳过，不再插一行。
@@ -491,8 +586,8 @@ async function storeThread(
     .eq('id', row.id)
 
   return {
-    conversationId: row.id as string,
-    contactId: (row.contact_id as string | null) ?? null,
+    conversationId: row.id,
+    contactId: row.contact_id,
     newMessages: inserted?.length ?? 0,
     insertedMessageIds: (inserted ?? []).map((r) => r.message_id),
   }
@@ -515,7 +610,7 @@ async function storeThread(
 async function emitNewInboundMessageEvents(
   clientId: string,
   conversationId: string,
-  contactId: string | null,
+  targets: ReadonlyMap<string, MessageTarget>,
   thread: PlannedThread,
   insertedMessageIds: readonly string[],
 ): Promise<void> {
@@ -533,7 +628,7 @@ async function emitNewInboundMessageEvents(
           channel: 'email',
           client_id: clientId,
           conversation_id: conversationId,
-          contact_id: contactId,
+          contact_id: targets.get(m.id)?.contactId ?? null,
           message_id: m.id,
           direction: 'inbound',
           sent_at: m.receivedAt,
@@ -550,6 +645,7 @@ async function writeTouchpoints(
   clientId: string,
   contactId: string,
   thread: PlannedThread,
+  targets: ReadonlyMap<string, MessageTarget>,
 ): Promise<number> {
   // 按**这个人**取已有触点，不按这条线程——线程缺 conversationId 时会用
   // `mail-msg:<id>` 自成一条线程（见 threadKey），id 格式一换，那条线程本身
@@ -582,27 +678,33 @@ async function writeTouchpoints(
   const { data, error } = await supabaseAdmin
     .from('contact_touchpoints')
     .upsert(
-      toWrite.map((m) => ({
-        client_id: clientId,
-        contact_id: contactId,
-        channel: 'email',
-        direction: m.direction,
-        occurred_at: m.receivedAt,
-        summary: m.subject ?? m.preview.slice(0, 120) ?? null,
-        raw: m.preview,
-        metadata: {
-          subject: m.subject,
-          counterparty: thread.counterparty.address,
-          // 自动回执不算「有人跟过他」。读路径（今天该联系谁）据此忽略。
-          automated: m.automated,
-          // 邮件同步不知道是哪位同事按的发送 —— 留空，不假装。
-          logged_by: null,
-          // 同事发的信（不是客人说的话），留下发件地址方便回查。
-          ...(m.staffSender ? { staff_sender: m.staffSender } : {}),
-        },
-        source: 'microsoft_mail',
-        source_ref: m.id,
-      })),
+      toWrite.map((m) => {
+        const matched = targets.get(m.id)?.matched ?? null
+        // 同事从自己邮箱发的信，收件人里就是这位客人 = 真的有人回过他（自动回执除外）。
+        const staffToGuest = m.staffReply === true && matched !== null
+        return {
+          client_id: clientId,
+          contact_id: contactId,
+          channel: 'email',
+          direction: m.direction,
+          occurred_at: m.receivedAt,
+          summary: m.subject ?? m.preview.slice(0, 120) ?? null,
+          raw: m.preview,
+          metadata: {
+            subject: m.subject,
+            counterparty: matched ?? thread.counterparty.address,
+            // 自动回执不算「有人跟过他」。读路径（今天该联系谁）据此忽略。
+            automated: staffToGuest ? false : m.automated,
+            // 邮件同步不知道是哪位同事按的发送 —— 留空，不假装。
+            logged_by: null,
+            // 同事发的信（不是客人说的话），留下发件地址方便回查。
+            ...(m.staffSender ? { staff_sender: m.staffSender } : {}),
+            ...(staffToGuest ? { staff_to_guest: true } : {}),
+          },
+          source: 'microsoft_mail',
+          source_ref: m.id,
+        }
+      }),
       { onConflict: 'client_id,source,source_ref', ignoreDuplicates: true },
     )
     .select('id')
@@ -611,6 +713,64 @@ async function writeTouchpoints(
     throw new Error(`写邮件触点失败: ${error.message}`)
   }
   return data?.length ?? 0
+}
+
+/** 按每封信真正的对方分组写触点。 */
+async function writeByTarget(
+  clientId: string,
+  thread: PlannedThread,
+  targets: ReadonlyMap<string, MessageTarget>,
+): Promise<number> {
+  const byContact = new Map<string, PlannedMessage[]>()
+  for (const m of thread.messages) {
+    const id = targets.get(m.id)?.contactId
+    if (id) byContact.set(id, [...(byContact.get(id) ?? []), m])
+  }
+  let written = 0
+  for (const [contactId, messages] of Array.from(byContact)) {
+    written += await writeTouchpoints(clientId, contactId, { ...thread, messages }, targets)
+  }
+  return written
+}
+
+/** 库里已有的这条对话；没有 → null。 */
+async function findConversation(clientId: string, key: string): Promise<ConversationRow | null> {
+  const { data, error } = await supabaseAdmin
+    .from('conversations')
+    .select('id, contact_id')
+    .eq('client_id', clientId)
+    .eq('conversation_id', key)
+    .maybeSingle()
+  if (error) throw new Error(`读邮件对话失败: ${error.message}`)
+  return data ? { id: data.id as string, contact_id: (data.contact_id as string | null) ?? null } : null
+}
+
+/**
+ * 同事亲笔回了**这条对话的客人** → 「最后一句」改成我们。只往后改（比库里记的更晚才写），
+ * 所以客人后来又写了信时不会被盖掉；同一封信被重复读到也不会改坏。
+ *
+ * 只许在整批线程都落库之后调用：`last_message_at` 就是水位线，提前写成同事那封的时间，
+ * 后面还没处理的旧线程一旦失败，下一轮就再也读不到它们。
+ */
+async function markAnsweredByStaff(
+  conversationId: string,
+  owner: string | null,
+  thread: PlannedThread,
+  targets: ReadonlyMap<string, MessageTarget>,
+): Promise<void> {
+  if (!owner) return
+  const at = thread.messages
+    .filter((m) => m.staffReply && targets.get(m.id)?.matched && targets.get(m.id)?.contactId === owner)
+    .map((m) => m.receivedAt)
+    .sort()
+    .pop()
+  if (!at) return
+  const { error } = await supabaseAdmin
+    .from('conversations')
+    .update({ last_message_at: at, last_message_from: 'page', updated_at: new Date().toISOString() })
+    .eq('id', conversationId)
+    .lt('last_message_at', at)
+  if (error) throw new Error(`更新邮件对话失败: ${error.message}`)
 }
 
 /**
@@ -699,7 +859,7 @@ export async function syncMailbox(target: MailboxTarget): Promise<MailSyncResult
     )
   }
 
-  const plan = planMailIngest(readable, { ownDomains })
+  const plan = planMailIngest(readable, { ownDomains, mailbox: target.mailbox })
 
   // **从旧到新处理**，配合下面「一条失败就停」。
   //
@@ -713,9 +873,35 @@ export async function syncMailbox(target: MailboxTarget): Promise<MailSyncResult
   let touchpoints = 0
   let done = 0
   let stoppedEarly: string | undefined
+  const answered: Array<() => Promise<void>> = []
 
   for (const thread of ordered) {
     try {
+      const known = await contactsByEmail(
+        target.clientId,
+        thread.messages.filter((m) => !m.formLead).flatMap((m) => m.peers),
+      )
+
+      // 这一批里只有同事抄送来的信：没有一封是真人写给系统里的人（写给供应商、自动回执等）就照旧不要；
+      // 对话已经在库里，就只记触点和正文，不整条重写 —— 否则会把主题、名字、「客人在等我们回」盖掉。
+      if (thread.messages.every((m) => m.staffSender)) {
+        const row = await findConversation(target.clientId, thread.key)
+        const staffTargets = messageTargets(thread.messages, row?.contact_id ?? null, known)
+        const real = thread.messages.filter((m) => m.staffReply && staffTargets.get(m.id)?.matched)
+        if (real.length === 0) {
+          done += 1
+          continue
+        }
+        if (row) {
+          const toOwner = real.filter((m) => staffTargets.get(m.id)?.contactId === row.contact_id)
+          if (toOwner.length > 0) messages += (await storeMessages(row, { ...thread, messages: toOwner })).newMessages
+          touchpoints += await writeByTarget(target.clientId, { ...thread, messages: real }, staffTargets)
+          answered.push(() => markAnsweredByStaff(row.id, row.contact_id, thread, staffTargets))
+          done += 1
+          continue
+        }
+      }
+
       const stored = await storeThread(target.clientId, target.mailbox, thread)
       messages += stored.newMessages
 
@@ -767,6 +953,8 @@ export async function syncMailbox(target: MailboxTarget): Promise<MailSyncResult
         }
 
         if (contactId) {
+          // 这位刚按这个地址认到（可能是这一轮新建的）：同一批里同事给他的回信也要认得出。
+          known.set(thread.counterparty.address, contactId)
           await supabaseAdmin
             .from('conversations')
             .update({ contact_id: contactId, updated_at: new Date().toISOString() })
@@ -779,18 +967,27 @@ export async function syncMailbox(target: MailboxTarget): Promise<MailSyncResult
       // 下游 F1-F4 靠这个事件驱动（issue #1745）——contact_id 允许 null（客人
       // 第一次来信、这条对话还没认到人），下游据此决定要不要跳过需要联系方式
       // 的步骤，跟 Messenger/WhatsApp webhook 是同一个约定。
+      const targets = messageTargets(thread.messages, contactId, known)
       await emitNewInboundMessageEvents(
         target.clientId,
         stored.conversationId,
-        contactId,
+        targets,
         thread,
         stored.insertedMessageIds,
       )
 
+      // 表单通知只写 web_form 触点（上面已写），不再写一条邮件触点 —— 同一封信不重复计数。
+      touchpoints += await writeByTarget(
+        target.clientId,
+        { ...thread, messages: thread.messages.filter((m) => !m.formLead) },
+        targets,
+      )
+      answered.push(() => markAnsweredByStaff(stored.conversationId, contactId, thread, targets))
       if (contactId) {
-        // 表单通知只写 web_form 触点（上面已写），不再写一条邮件触点 —— 同一封信不重复计数。
-        const emailThread = { ...thread, messages: thread.messages.filter((m) => !m.formLead) }
-        touchpoints += await writeTouchpoints(target.clientId, contactId, emailThread)
+        const emailThread = {
+          ...thread,
+          messages: thread.messages.filter((m) => !m.formLead && targets.get(m.id)?.contactId === contactId),
+        }
         await runAgentCustomerHook(target.clientId, contactId, emailThread, stored.conversationId, domainRules)
       }
       done += 1
@@ -800,6 +997,17 @@ export async function syncMailbox(target: MailboxTarget): Promise<MailSyncResult
       stoppedEarly = `线程 ${thread.key} 失败：${err instanceof Error ? err.message : String(err)}`
       console.error('[mail-ingest]', stoppedEarly)
       break
+    }
+  }
+
+  // 中途停过就一个都不改（见 markAnsweredByStaff）。下一轮多半会重新读到再改；补读跨度超过回看窗口时
+  // 可能读不到，那位客人会继续显示「在等我们回」—— 宁可多提醒一次，也不丢掉没处理的人。
+  if (!stoppedEarly) {
+    try {
+      for (const mark of answered) await mark()
+    } catch (err) {
+      stoppedEarly = err instanceof Error ? err.message : String(err)
+      console.error('[mail-ingest]', stoppedEarly)
     }
   }
 
