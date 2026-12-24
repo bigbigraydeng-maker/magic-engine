@@ -1,5 +1,6 @@
 import type Anthropic from '@anthropic-ai/sdk'
 import { getAnthropicClient, MODEL_SONNET } from '@/lib/anthropic/client'
+import { setDayCount, statedDayCount } from './day-count'
 import type { TailorMadeItinerary } from './types'
 
 /**
@@ -20,7 +21,8 @@ import type { TailorMadeItinerary } from './types'
  *
  *  行程单里有酒店名、车次、餐食、价格 —— 这些是对付费客户的承诺，写错了
  *  客人拿着它去值机、去入住。所以它们根本不进可改清单：模型点名也改不动，
- *  不是靠 prompt 里叮嘱它别碰。能改的只有「介绍性文字」这一类。
+ *  不是靠 prompt 里叮嘱它别碰。能改的只有「介绍性文字」这一类，外加标题和天数：
+ *  天数在标题、天数、概述、Duration 四处都有，由代码一次改齐，不让模型逐处改。
  */
 
 const SYSTEM_PROMPT = `You edit the prose of a tailor-made travel itinerary that a consultant will send to a paying customer.
@@ -48,6 +50,12 @@ reader, and it commits the agency to nothing.
 - Prices, what is included or excluded
 - Hotel names, meals, restaurants
 - Flight numbers, train numbers, transfer arrangements
+- trip.title and trip.dayCount: change them ONLY when the instruction asks for the
+  title or the number of days. trip.dayCount takes a bare whole number (e.g. "11");
+  the system then updates the title, duration and summary itself, so do not also
+  edit those just to change the number — unless the title or summary states a trip
+  total that differs from the current trip.dayCount value; then fix that text too. It does NOT add or remove a day card — if
+  the instruction asks for that, say in "note" to use 「继续修改」 instead.
 - Guarantees ("you will definitely see…", "the best…")
 
 Rewriting existing description is fine. Inventing commitments is not. Hotel,
@@ -61,6 +69,8 @@ asks you to change one, say so in "note" and change nothing.
 
 /** 可被改写的字段。散文以外的一律不在此列 —— 见文件头注。 */
 type FieldRef =
+  | { kind: 'trip.title' }
+  | { kind: 'trip.dayCount' }
   | { kind: 'trip.summary' }
   | { kind: 'trip.highlight'; index: number }
   | { kind: 'day.body'; index: number }
@@ -68,6 +78,8 @@ type FieldRef =
   | { kind: 'note'; index: number }
 
 function parseId(id: string): FieldRef | null {
+  if (id === 'trip.title') return { kind: 'trip.title' }
+  if (id === 'trip.dayCount') return { kind: 'trip.dayCount' }
   if (id === 'trip.summary') return { kind: 'trip.summary' }
 
   let m = /^trip\.highlight\.(\d+)$/.exec(id)
@@ -87,7 +99,10 @@ function parseId(id: string): FieldRef | null {
 
 /** 列出当前所有可改字段，连同内容一起给模型看 */
 export function listFields(it: TailorMadeItinerary): { id: string; label: string; value: string }[] {
+  const dayCount = statedDayCount(it) ?? it.days?.length ?? 0
   const out: { id: string; label: string; value: string }[] = [
+    { id: 'trip.title', label: '行程标题', value: it.trip?.title ?? '' },
+    { id: 'trip.dayCount', label: '天数（只填数字）', value: String(dayCount) },
     { id: 'trip.summary', label: '行程概述', value: it.trip?.summary ?? '' },
   ]
 
@@ -121,6 +136,13 @@ function applyEdit(draft: TailorMadeItinerary, id: string, value: string): boole
   if (!ref) return false
 
   switch (ref.kind) {
+    case 'trip.title':
+      if (!value.trim()) return false
+      draft.trip.title = value.trim()
+      return true
+    case 'trip.dayCount':
+      // 只收纯数字：模型写成「11 days」也好、整句话也好，都不许落进客户文件
+      return /^\d{1,3}$/.test(value.trim()) && setDayCount(draft, Number(value.trim()))
     case 'trip.summary':
       draft.trip.summary = value
       return true
@@ -229,7 +251,11 @@ ${instruction.trim()}`
 
   const draft = structuredClone(payload)
   const changed: string[] = []
-  for (const edit of parsed.edits ?? []) {
+  // 天数最后落：标题 / 概述若同时被改写，里面的旧天数也要跟着换掉
+  const edits = [...(parsed.edits ?? [])].sort(
+    (a, b) => Number(a?.id === 'trip.dayCount') - Number(b?.id === 'trip.dayCount'),
+  )
+  for (const edit of edits) {
     if (typeof edit?.id !== 'string' || typeof edit?.value !== 'string') continue
     if (applyEdit(draft, edit.id, edit.value)) changed.push(labels.get(edit.id) ?? edit.id)
   }

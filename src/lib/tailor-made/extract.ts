@@ -1,6 +1,6 @@
 import type Anthropic from '@anthropic-ai/sdk'
 import { getAnthropicClientDirect, MODEL_SONNET } from '@/lib/anthropic/client'
-import type { TailorMadeItinerary } from './types'
+import { blankDay, type TailorMadeItinerary } from './types'
 import { withCleanFeeLines } from './normalise'
 
 /**
@@ -102,6 +102,17 @@ const SYSTEM_PROMPT = `你是旅行社顾问的行程单助手。把顾问给的
 - days[].day 从 1 开始连续编号
 - 行程正文（days[].body）一律输出英文 —— 这份文件是给终端客户看的，客户读英文
 
+## 天数 —— 按日期数，不按标题抄
+
+- 一个日期只对应 days 里的一天。原文把同一个日期分成两行（出发一行、抵达游览一行）时，
+  合成一天，航班写进这天的 travel，不许拆成两天
+- 只有原文真的写了两个不同日期（例如 14 Oct 起飞、15 Oct 抵达），才各占一天
+- trip.title / trip.duration / trip.summary / Duration 里的天数必须等于 days 的条数
+- 原文标题写的天数和逐日安排对不上时，以逐日安排为准，不要为了凑数补一个空白天，
+  并在 review 里记一条 kind="ambiguous"，写明标题几天、逐日几天
+- 航班起降时刻和日期对不上（例如晚上起飞、次日到，却和抵达写在同一天），
+  日期照抄原文，在 review 里记一条 kind="ambiguous" 请顾问核对机票
+
 ## 客户看到的一切都必须是英文
 
 原文可能是中文、也可能中英夹杂。**不管原文什么语言，写进行程单的内容一律英文。**
@@ -165,6 +176,18 @@ function isReviewItem(x: unknown): x is ReviewItem {
   return Boolean(r && typeof r.path === 'string' && typeof r.label === 'string')
 }
 
+/**
+ * 重传文件时给模型看的行程骨架：字段名和事实标签都在，旧文件的内容清空。
+ * 字段名不能省 —— 提示词没有逐一描述 trip 的结构，模型是照这份 JSON 填的。
+ */
+function blankTrip(trip: TailorMadeItinerary['trip']) {
+  return {
+    title: '', route: [], dateRange: '', duration: '', summary: '', highlights: [],
+    facts: (trip.facts ?? []).map((f) =>
+      (f.label ?? '').trim().toLowerCase() === 'duration' ? { ...f, value: '' } : f),
+  }
+}
+
 export async function extractItinerary(params: {
   /** 顾问这次说的话（粘贴的原文，或修改指令） */
   message: string
@@ -172,15 +195,20 @@ export async function extractItinerary(params: {
   current: TailorMadeItinerary
   /** 最近几轮对话，让「再把第 5 天改一下」这类指代能生效 */
   history?: ChatTurn[]
+  /**
+   * 上传了一份新的行程文件。这时不给模型看草稿里旧的 trip / days ——
+   * CTS4271015 重传后仍是 12 天，就是照着旧草稿的 12 天改的。
+   */
+  freshSource?: boolean
 }): Promise<ExtractResult> {
-  const { message, current, history = [] } = params
+  const { message, current, history = [], freshSource = false } = params
 
   // 当前行程整体塞进去太占 token，且模型只需要知道结构与已填内容
   const currentSummary = JSON.stringify(
     {
-      trip: current.trip,
+      trip: freshSource ? blankTrip(current.trip) : current.trip,
       client: current.client,
-      days: current.days,
+      days: freshSource ? [blankDay(1)] : current.days,
       pricing: current.pricing,
       inclusions: current.inclusions,
       exclusions: current.exclusions,
@@ -194,7 +222,7 @@ export async function extractItinerary(params: {
 
 ${currentSummary}
 
-## 顾问这次说的
+## ${freshSource ? '顾问上传的行程文件全文（trip 和 days 完全按这份重新整理：上面 trip 里每个空着的字段都要给出，文件里没写的给空字符串或空数组；trip.facts 保留原有各项和标签，已填的值除非文件里写了不同内容否则照抄；其它已填、文件里没写的内容不要动）' : '顾问这次说的'}
 
 ${message}`
 
