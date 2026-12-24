@@ -749,6 +749,9 @@ async function findConversation(clientId: string, key: string): Promise<Conversa
 /**
  * 同事亲笔回了**这条对话的客人** → 「最后一句」改成我们。只往后改（比库里记的更晚才写），
  * 所以客人后来又写了信时不会被盖掉；同一封信被重复读到也不会改坏。
+ *
+ * 只许在整批线程都落库之后调用：`last_message_at` 就是水位线，提前写成同事那封的时间，
+ * 后面还没处理的旧线程一旦失败，下一轮就再也读不到它们。
  */
 async function markAnsweredByStaff(
   conversationId: string,
@@ -871,6 +874,7 @@ export async function syncMailbox(target: MailboxTarget): Promise<MailSyncResult
   let touchpoints = 0
   let done = 0
   let stoppedEarly: string | undefined
+  const answered: Array<() => Promise<void>> = []
 
   for (const thread of ordered) {
     try {
@@ -893,7 +897,7 @@ export async function syncMailbox(target: MailboxTarget): Promise<MailSyncResult
           const toOwner = real.filter((m) => staffTargets.get(m.id)?.contactId === row.contact_id)
           if (toOwner.length > 0) messages += (await storeMessages(row, { ...thread, messages: toOwner })).newMessages
           touchpoints += await writeByTarget(target.clientId, { ...thread, messages: real }, staffTargets)
-          await markAnsweredByStaff(row.id, row.contact_id, thread, staffTargets)
+          answered.push(() => markAnsweredByStaff(row.id, row.contact_id, thread, staffTargets))
           done += 1
           continue
         }
@@ -973,14 +977,13 @@ export async function syncMailbox(target: MailboxTarget): Promise<MailSyncResult
         stored.insertedMessageIds,
       )
 
-      await markAnsweredByStaff(stored.conversationId, contactId, thread, targets)
-
       // 表单通知只写 web_form 触点（上面已写），不再写一条邮件触点 —— 同一封信不重复计数。
       touchpoints += await writeByTarget(
         target.clientId,
         { ...thread, messages: thread.messages.filter((m) => !m.formLead) },
         targets,
       )
+      answered.push(() => markAnsweredByStaff(stored.conversationId, contactId, thread, targets))
       if (contactId) {
         const emailThread = {
           ...thread,
@@ -995,6 +998,16 @@ export async function syncMailbox(target: MailboxTarget): Promise<MailSyncResult
       stoppedEarly = `线程 ${thread.key} 失败：${err instanceof Error ? err.message : String(err)}`
       console.error('[mail-ingest]', stoppedEarly)
       break
+    }
+  }
+
+  // 中途停过就一个都不改：那些信下一轮会重新读到，到时再改（见 markAnsweredByStaff）。
+  if (!stoppedEarly) {
+    try {
+      for (const mark of answered) await mark()
+    } catch (err) {
+      stoppedEarly = err instanceof Error ? err.message : String(err)
+      console.error('[mail-ingest]', stoppedEarly)
     }
   }
 

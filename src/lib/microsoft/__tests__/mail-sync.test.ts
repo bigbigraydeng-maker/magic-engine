@@ -669,6 +669,31 @@ describe('⑥ 同事的回信落到真正的客人名下', () => {
       expect(conv).toMatchObject({ last_message_from: 'customer', last_message_at: '2026-12-20T05:00:00.000Z' })
     })
 
+    it('后面的线程失败 → 先不改「已回过」，水位线不越过没处理的人；下一轮成功再改', async () => {
+      waiting()
+      const later = { ...inboundFrom('newguest@x.com', '2026-12-20T01:30:00.000Z', 'cv-new'), id: 'new-1' }
+      inbox([guestMail(), staff(['guest@x.com'], { receivedAt: '2026-12-24T02:00:00.000Z' }), later])
+      const real = (supabaseAdmin.from as ReturnType<typeof vi.fn>).getMockImplementation()!
+      let fail = true
+      ;(supabaseAdmin.from as ReturnType<typeof vi.fn>).mockImplementation((table: string) => {
+        const t = real(table)
+        if (table !== 'conversations') return t
+        return {
+          ...t,
+          upsert: (row: { conversation_id: string }) => {
+            if (row.conversation_id !== 'mail:cv-new') return t.upsert(row)
+            return { select: () => ({ single: async () => (fail ? { data: null, error: { message: 'boom' } } : { data: { id: 'cv2', contact_id: 'someone' } }) }) }
+          },
+        }
+      })
+      const first = await syncMailbox(T)
+      expect(first.stoppedEarly).toContain('boom')
+      expect(conv).toMatchObject({ last_message_from: 'customer', last_message_at: G1 })
+      fail = false
+      expect((await syncMailbox(T)).stoppedEarly).toBeUndefined()
+      expect(conv).toMatchObject({ last_message_from: 'page', last_message_at: '2026-12-24T02:00:00.000Z' })
+    })
+
     it('来信没带名字 → 不擦掉已有的名字', async () => {
       waiting()
       inbox([guestMail()])
