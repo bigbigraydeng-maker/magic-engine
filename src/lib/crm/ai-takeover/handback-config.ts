@@ -1,8 +1,8 @@
 /**
  * A client's own switch for the staff → AI hand-back:
  *   clients.leads_config.ai_handback = { "mode": "dry_run" | "live", "ai_daily_usd": 0.5, "quiet_days": 7, "waiting_hours": 48, "daily_max": 10, "time_zone": "Pacific/Auckland" }
- * No entry, or anything unreadable in it = null = this client is not touched. `ai_daily_usd` has no default: reading
- * records costs money, so somebody must have written down how much a day may cost.
+ * No entry, or anything unreadable in it = null = this client is not touched. `ai_daily_usd` and `time_zone` have no
+ * default: somebody must have written down how much a day may cost, and whose calendar "later" is measured on.
  */
 
 /** The actor on every mark of this job. */
@@ -16,7 +16,6 @@ export function dayIn(timeZone: string, at: Date): string {
 }
 
 function readZone(v: unknown): string | null {
-  if (v === undefined) return 'Pacific/Auckland'
   if (typeof v !== 'string') return null
   try { dayIn(v, new Date(0)); return v } catch { return null }
 }

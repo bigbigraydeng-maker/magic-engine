@@ -11,7 +11,7 @@ import { RECORD_CHARS } from './handback-record'
 
 export const JUDGE_MODEL = 'claude-haiku-5-5'
 /** Change it when the prompt or the rules change: guests judged under another version are read again. */
-export const JUDGE_VERSION = 'v1'
+export const JUDGE_VERSION = 'v2'
 /** USD per million tokens (platform.claude.com, model page read 2026-12-24; prompts up to 100,000 tokens). */
 const USD_IN = 0.1
 const USD_OUT = 0.5

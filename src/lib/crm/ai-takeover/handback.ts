@@ -12,6 +12,7 @@ import { buildTouchpointLike } from '@/lib/crm/contact-model'
 import { isAutomatedTouch } from '@/lib/crm/automated-touch'
 import { isStaffPersonalMail } from '@/lib/crm/staff-personal-mail'
 import { isAutoReply } from '@/lib/microsoft/auto-reply'
+import { SOURCE as CALLBACK_FORM } from '@/lib/crm/site-actions/source'
 import type { CameBackRow } from './came-back'
 import { callReach, isSystemCall } from './call-reach'
 
@@ -48,12 +49,21 @@ export type HandbackGate =
   | { hold: HandbackHold }
 
 const HOUR_MS = 3_600_000
-const BOUNCE = /^\s*(?:mail delivery|delivery (?:has )?failed|delivery failure|returned mail|failure notice)/i
+/** A bounce this soon after our mail is about that mail. */
+const BOUNCE_MS = 24 * HOUR_MS
+const BOUNCE = /^\s*(?:undeliverable\s*:|delivery status notification|mail delivery (?:failed|failure|sub)|delivery (?:has )?failed|delivery failure|returned mail\s*:|failure notice)/i
+const ANSWER = /^\s*(?:re|fw|fwd|回复|答复|转发)\s*[:：]/i
+const subjectOf = (t: Pick<HandbackTouch, 'metadata'>) => (typeof t.metadata?.subject === 'string' ? t.metadata.subject : '')
 
-/** An out-of-office answer or a bounce: nobody wrote it. */
-export function isMachineMail(t: Pick<HandbackTouch, 'metadata'>): boolean {
-  const subject = typeof t.metadata?.subject === 'string' ? t.metadata.subject : ''
-  return isAutoReply(subject) || BOUNCE.test(subject)
+/** Our mail did not reach the guest. */
+const isBounce = (t: Pick<HandbackTouch, 'channel' | 'direction' | 'metadata'>) => t.channel === 'email' && t.direction === 'outbound' && BOUNCE.test(subjectOf(t))
+
+/**
+ * An out-of-office answer or a bounce: nobody wrote it. Only mails on our side are judged by their subject; the sync
+ * files them there. A guest's mail is always the guest's, and "Re: Automatic reply" was typed by somebody.
+ */
+export function isMachineMail(t: Pick<HandbackTouch, 'channel' | 'direction' | 'metadata'>): boolean {
+  return isBounce(t) || (t.channel === 'email' && t.direction === 'outbound' && !ANSWER.test(subjectOf(t)) && isAutoReply(subjectOf(t)))
 }
 
 /** A person of ours wrote the guest from another address; the sync files it as `automated` with that sender. */
@@ -67,11 +77,14 @@ interface Times { activity: number; guest: number; guestWord: number; ours: numb
 
 function readTimes(input: HandbackInput): Times | null {
   const t: Times = { activity: -Infinity, guest: -Infinity, guestWord: -Infinity, ours: -Infinity, callback: -Infinity, declined: false, talked: false }
-  for (const row of input.touches) {
+  let oursBefore = -Infinity
+  for (const row of [...input.touches].sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at))) {
     const at = Date.parse(row.occurred_at)
     if (Number.isNaN(at) || at > input.now.getTime() + 5 * 60_000) return null
+    // The mail before it never arrived: it answered nobody.
+    if (isBounce(row) && at - t.ours <= BOUNCE_MS) t.ours = oursBefore
     const like = buildTouchpointLike({ contact_id: '', channel: row.channel, direction: row.direction, occurred_at: row.occurred_at, source: row.source, raw: row.raw, metadata: row.metadata })
-    if (row.source === 'mailchimp' || like.engagement || like.action || (row.channel === 'email' && isMachineMail(row))) continue
+    if (row.source === 'mailchimp' || like.engagement || like.action || isMachineMail(row)) continue
     const colleague = isColleagueMail(row)
     if (isAutomatedTouch(row.source, row.metadata) && !colleague) continue
     if (like.outcome === 'not_interested' || like.callStance === 'not_interested') t.declined = true
@@ -84,7 +97,7 @@ function readTimes(input: HandbackInput): Times | null {
     if (FORMS.has(row.channel)) {
       t.guest = Math.max(t.guest, at)
       // The web form has a message field; the advert form only ticks boxes.
-      if (row.channel === 'web_form' && row.raw?.trim()) t.guestWord = Math.max(t.guestWord, at)
+      if (row.channel === 'web_form' && (row.raw?.trim() || row.source === CALLBACK_FORM)) t.guestWord = Math.max(t.guestWord, at)
       continue
     }
     if (reach === 'unknown') t.talked = true
@@ -93,7 +106,7 @@ function readTimes(input: HandbackInput): Times | null {
       t.guest = Math.max(t.guest, at)
       if (!spoke) { t.guestWord = Math.max(t.guestWord, at); t.talked = t.talked || row.channel !== 'phone' }
     } else if (spoke) t.guest = Math.max(t.guest, at)
-    if (spoke || (row.direction === 'outbound' && (colleague || isStaffPersonalMail(row) || row.channel === 'whatsapp' || row.channel === 'messenger'))) t.ours = Math.max(t.ours, at)
+    if (spoke || (row.direction === 'outbound' && (colleague || isStaffPersonalMail(row) || row.channel === 'whatsapp' || row.channel === 'messenger'))) { oursBefore = t.ours; t.ours = at }
   }
   return t
 }
@@ -158,8 +171,9 @@ function guestWords(record: string, notes: boolean): string[] {
   return record.split('\n').flatMap((l) => {
     const line = l.replace(/^\[[^\]]*\] /, '')
     if (line.startsWith('CALL ')) return [...line.matchAll(/guest said "([^"]*)"/g)].map((m) => flat(m[1]))
-    const own = /^GUEST mail, subject "(.*?)": (.*)$/.exec(line) ?? /^GUEST [^:]*(): (.*)$/.exec(line) ?? (notes ? /^STAFF NOTE[^:]*(): (.*)$/.exec(line) : null)
-    return own ? [flat(own[1]), flat(own[2])] : []
+    const own = /^GUEST mail, subject ".*?": (.*)$/.exec(line) ?? /^GUEST [^:]*: (.*)$/.exec(line) ?? (notes ? /^STAFF NOTE[^:]*: (.*)$/.exec(line) : null)
+    // Our own labels stand in brackets behind the words.
+    return own && !own[1].startsWith('(') ? [flat(own[1].split(/ \[(?:the rest is|only the start|typed between|result:|call-back date)/)[0])] : []
   })
 }
 
@@ -180,7 +194,9 @@ export function combineReadings(ask: 'handback' | 'waiting', a: Reading, b: Read
   if (ask === 'waiting') {
     if (either((r) => r.we_owe)) return says('we_owe', a.we_owe ? a : b)
     if (either((r) => r.said_no)) return says('declined', a.said_no ? a : b)
-    return both((r) => r.who === 'staff' && !r.quoted) ? says('staff') : says('not_waiting')
+    // Somebody should look (a complaint, an illness …): never filed under "not waiting".
+    const person = [a, b].find((r) => r.who === 'staff')
+    return person ? says(either((r) => r.quoted) ? 'quoted' : 'staff', person) : says('not_waiting')
   }
   if (either((r) => r.quoted)) return says('quoted', a.quoted ? a : b)
   if (either((r) => r.said_no)) return says('declined', a.said_no ? a : b)

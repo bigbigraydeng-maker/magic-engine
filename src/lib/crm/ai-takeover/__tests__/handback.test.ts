@@ -63,6 +63,20 @@ describe('gateHandback', () => {
     expect(gate([guestMail(12), staffMail(10), colleague(1, 'Undeliverable: Trip')])).toBe('handback')
     expect(gate([guestMail(12), staffMail(10), touch(1, { direction: 'outbound', metadata: { subject: 'Mail delivery failed: returning message' } })])).toBe('handback')
   })
+  it('a guest\'s mail is the guest\'s whatever its subject; an answer to an auto-reply was typed; a bounced answer answered nobody', () => {
+    for (const subject of ['Re: Automatic reply: China tour', 'Mail delivery of the brochure please', 'Returned mail - new address', 'Out of office in May, can we travel then?']) {
+      const m = touch(4, { raw: 'Can you ring me about May?', metadata: { subject } })
+      expect(gate([staffMail(9), m])).toBe('waiting'); expect(record([m])).toContain('GUEST mail')
+    }
+    const answer = touch(3, { direction: 'outbound', raw: 'Yes', metadata: { counterparty: 'g@x.co', subject: 'Re: Automatic reply: China tour' } })
+    const bounce = touch(2.9, { direction: 'outbound', metadata: { automated: true, staff_sender: 'postmaster@x.co', subject: 'Undeliverable: Trip' } })
+    expect(gate([staffMail(9), guestMail(4), answer], { qualifiedStage: true })).toBe('quoted')
+    expect(gate([bounce, staffMail(9), guestMail(4), answer], { qualifiedStage: true })).toBe('waiting')
+    expect(gate([staffMail(9), guestMail(4), touch(3, { ...answer, id: 'z', occurred_at: ago(3.95) }), bounce], { qualifiedStage: true })).toBe('quoted')
+  })
+  it('a call-back booked on the site waits even without a text', () => {
+    expect(gate([staffMail(20), touch(10, { channel: 'web_form', source: 'site_callback_request' })], { qualifiedStage: true })).toBe('waiting')
+  })
   it('a message in the web form waits like a mail; a call nobody analysed answers nothing', () => {
     const form = (d: number, raw: string | null) => touch(d, { channel: 'web_form', source: 'web_form', raw })
     expect(gate([staffMail(9), form(3, 'Can you ring me about May?')])).toBe('waiting')
@@ -121,12 +135,13 @@ describe('combineReadings', () => {
     expect(one({ we_owe: true }, 'waiting')).toEqual(['we_owe', 'we_owe'])
     expect(one({ said_no: true }, 'waiting')).toEqual(['declined', 'declined'])
     expect(both({ who: 'staff' }, 'waiting')).toBe('staff')
-    expect(both({ who: 'staff', quoted: true }, 'waiting')).toBe('not_waiting')
+    expect(both({ who: 'staff', quoted: true }, 'waiting')).toBe('quoted')
+    expect(one({ who: 'staff' }, 'waiting')).toEqual(['staff', 'staff'])
   })
   it('a quote must be the guest\'s own words: not ours, not a label, not a scrap', () => {
-    const rec = '[d] GUEST mail, subject "Re: Trip": Thanks, in March\n[d] STAFF mail, subject "Trip": I will call you in March\n[d] CALL (we rang): 摘要 guest said "ring me after Easter" (x: y); staff said "we ring you soon" (x: y)\n[d] STAFF NOTE: wants a call in autumn'
+    const rec = '[d] GUEST mail, subject "Re: Trip": Thanks, in March\n[d] STAFF mail, subject "Trip": I will call you in March\n[d] CALL (we rang): 摘要 guest said "ring me after Easter" (x: y); staff said "we ring you soon" (x: y)\n[d] STAFF NOTE: wants a call in autumn [call-back date taken from this note by a machine, may be wrong: 2027-03-01]\n[d] GUEST mail, subject "Re: Our best price": (no text kept)'
     const ok = (quote: string, o: Partial<Reading>) => combineReadings('handback', reading({ ...o, quote }), reading({ ...o, quote }), rec, '2026-12-24').outcome !== 'unsure'
-    for (const q of ['call you in March', 'in', 'GUEST mail', 'we ring you soon']) { expect(ok(q, { who: 'later' })).toBe(false); expect(ok(q, { guest_waiting: true })).toBe(false) }
+    for (const q of ['call you in March', 'in', 'GUEST mail', 'we ring you soon', 'Our best price', 'may be wrong: 2027-03-01', '(no text kept)']) { expect(ok(q, { who: 'later' })).toBe(false); expect(ok(q, { guest_waiting: true })).toBe(false) }
     for (const q of ['Thanks, in March', 'Ring me after Easter']) expect(ok(q, { guest_waiting: true })).toBe(true)
     expect(ok('a call in autumn', { who: 'later' })).toBe(true); expect(ok('a call in autumn', { guest_waiting: true })).toBe(false)
     expect(both({ later_until: '2027-02-01' })).toBe('unsure')

@@ -59,9 +59,13 @@ const MEMORY_DAYS = 14
 const SPEND_WINDOW_MS = 23 * 3_600_000
 /** "Later" without a date: after this much silence somebody should look again. */
 const LATER_DAYS = 30
+/** A date further away than this is a slip of the reader ("9999-12-31"), not a plan: treated as no date. */
+const LATER_MAX_DAYS = 550
 /** The mailbox syncs every hour; older than this and "quiet" cannot be trusted. */
 const MAIL_SYNC_MAX_AGE_MS = 3 * 3_600_000
-const CHANNELS = ['email', 'whatsapp', 'messenger', 'phone']
+const CHANNELS = ['email', 'whatsapp', 'messenger', 'phone', 'web_form']
+/** Mail reads at the same time, all guests together: one mailbox serves them all. */
+const MAIL_READS = 3
 
 /** One guest's verdict. `key` = a fingerprint of what it was judged on: same key, same verdict, no second reading. */
 export interface JudgedGuest { contact_id: string; key: string; outcome: Outcome; reason: string; until: string | null; last_activity_at: string; guest_last_at: string | null }
@@ -114,13 +118,29 @@ function group<T>(rows: readonly T[], key: (r: T) => string): Map<string, T[]> {
   return m
 }
 
-/** Guests with any mail, chat or call in the window; the rule itself sorts out who counts. */
-async function recentGuests(sb: SupabaseClient, clientId: string, now: Date): Promise<string[]> {
+/** Guests with any mail, chat, call or web form in the window, and those we wait for (`later`); the rule itself sorts out who counts. */
+async function recentGuests(sb: SupabaseClient, clientId: string, now: Date, later: readonly string[]): Promise<string[]> {
   const since = new Date(now.getTime() - WINDOW_DAYS * 86_400_000).toISOString()
   const rows = await fetchAll<{ contact_id: string; source: string | null }>((from, to) =>
     sb.from('contact_touchpoints').select('contact_id, source').eq('client_id', clientId).in('channel', CHANNELS)
       .gte('occurred_at', since).order('id', { ascending: true }).range(from, to))
-  return [...new Set(rows.filter((r) => r.source !== 'mailchimp').map((r) => r.contact_id))]
+  return [...new Set(rows.filter((r) => r.source !== 'mailchimp').map((r) => r.contact_id).concat(later))]
+}
+
+/** Messenger / WhatsApp messages per guest: their touch rows do not keep the text. */
+async function loadChats(sb: SupabaseClient, clientId: string, ids: readonly string[]): Promise<Map<string, ChatLine[]>> {
+  const convos = await inChunks(ids, (part) => fetchAll<{ id: string; contact_id: string; channel: string }>((from, to) =>
+    sb.from('conversations').select('id, contact_id, channel').eq('client_id', clientId).in('contact_id', part).in('channel', ['messenger', 'whatsapp'])
+      .order('id', { ascending: true }).range(from, to)))
+  const rows = await inChunks(convos.map((c) => c.id), (part) => fetchAll<{ id: string; conversation_id: string; direction: string; body: string | null; sent_at: string | null; created_at: string }>((from, to) =>
+    sb.from('conversation_messages').select('id, conversation_id, direction, body, sent_at, created_at').in('conversation_id', part).order('id', { ascending: true }).range(from, to)))
+  const byConvo = new Map(convos.map((c) => [c.id, c]))
+  const out = new Map<string, ChatLine[]>()
+  for (const m of rows) {
+    const c = byConvo.get(m.conversation_id)
+    if (c) out.set(c.contact_id, [...(out.get(c.contact_id) ?? []), { at: m.sent_at ?? m.created_at, from: m.direction === 'inbound' ? 'guest' : 'us', channel: c.channel, text: m.body ?? '' }])
+  }
+  return out
 }
 
 async function loadGuests(sb: SupabaseClient, clientId: string, ids: readonly string[]) {
@@ -128,7 +148,7 @@ async function loadGuests(sb: SupabaseClient, clientId: string, ids: readonly st
     sb.from('contacts').select('id, display_name, primary_email, primary_phone, do_not_contact, stage, snooze_until, ai_takeover_since')
       .eq('client_id', clientId).in('id', part).order('id', { ascending: true }).range(from, to)))).filter((c) => c.ai_takeover_since === null)
   const own = contacts.map((c) => c.id)
-  const [touches, events, emails, bookings, sendTimes] = await Promise.all([
+  const [touches, events, emails, bookings, sendTimes, chatOf] = await Promise.all([
     inChunks(own, (part) => fetchAll<TouchRow>((from, to) =>
       sb.from('contact_touchpoints').select('id, contact_id, channel, direction, occurred_at, summary, raw, metadata, source, source_ref')
         .eq('client_id', clientId).in('contact_id', part).order('occurred_at', { ascending: true }).order('id', { ascending: true }).range(from, to))),
@@ -142,6 +162,7 @@ async function loadGuests(sb: SupabaseClient, clientId: string, ids: readonly st
       sb.from('crm_bookings').select('contact_id').eq('client_id', clientId).eq('status', 'active').in('contact_id', part)
         .order('id', { ascending: true }).range(from, to))),
     loadSendTimesFromLog(sb, clientId, own),
+    loadChats(sb, clientId, own),
   ])
   const callIds = touches.map((t) => t.metadata?.call_analysis_id).filter((v): v is string => typeof v === 'string' && v !== '')
   const analyses = await inChunks([...new Set(callIds)], (part) => fetchAll<{ id: string; summary: string | null; facts: unknown }>((from, to) =>
@@ -153,6 +174,7 @@ async function loadGuests(sb: SupabaseClient, clientId: string, ids: readonly st
     emailsOf: group(emails, (e) => e.contact_id),
     booked: new Set(bookings.map((b) => b.contact_id)),
     sendTimes,
+    chatOf,
     analysisOf: new Map<string, CallAnalysis>(analyses.map((a) => [a.id, a])),
   }
 }
@@ -220,20 +242,6 @@ function gateOne(c: ContactRow, g: Guests, f: ClientFacts, now: Date, s: Handbac
   }, { quietDays: s.quietDays, waitingHours: s.waitingHours })
 }
 
-/** The guest's Messenger / WhatsApp messages; [] when they have none. */
-async function loadChat(sb: SupabaseClient, clientId: string, contactId: string): Promise<ChatLine[]> {
-  const convos = await fetchAll<{ id: string; channel: string }>((from, to) =>
-    sb.from('conversations').select('id, channel').eq('client_id', clientId).eq('contact_id', contactId).in('channel', ['messenger', 'whatsapp'])
-      .order('id', { ascending: true }).range(from, to))
-  const out: ChatLine[] = []
-  for (const c of convos) {
-    const rows = await fetchAll<{ id: string; direction: string; body: string | null; sent_at: string | null; created_at: string }>((from, to) =>
-      sb.from('conversation_messages').select('id, direction, body, sent_at, created_at').eq('conversation_id', c.id).order('id', { ascending: true }).range(from, to))
-    out.push(...rows.map((m) => ({ at: m.sent_at ?? m.created_at, from: m.direction === 'inbound' ? 'guest' as const : 'us' as const, channel: c.channel, text: m.body ?? '' })))
-  }
-  return out
-}
-
 /** null when it fails or takes too long; the reader is then told the text is cut. */
 async function inTime(read: Promise<string | null>): Promise<string | null> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -241,16 +249,28 @@ async function inTime(read: Promise<string | null>): Promise<string | null> {
   return Promise.race([read.catch(() => null), late]).finally(() => clearTimeout(timer))
 }
 
-async function recordOf(sb: SupabaseClient, clientId: string, c: ContactRow, g: Guests, readMail: ReadMail): Promise<string> {
+/** At most MAIL_READS at a time; the time limit starts when a read does. */
+function fewAtATime(read: ReadMail): ReadMail {
+  let running = 0
+  const queue: Array<() => void> = []
+  return async (clientId, messageId) => {
+    if (running >= MAIL_READS) await new Promise<void>((go) => { queue.push(go) })
+    else running++
+    try { return await inTime(read(clientId, messageId)) } finally { const next = queue.shift(); if (next) next(); else running-- }
+  }
+}
+
+/** `whole` = every mail text we asked for came back; otherwise the verdict is good for this run only. */
+async function recordOf(clientId: string, c: ContactRow, g: Guests, readMail: ReadMail): Promise<{ text: string; whole: boolean }> {
   const touches = g.touchesOf.get(c.id) ?? []
   const cut = touches.filter((t) => isCutMail(t) && t.source_ref).slice(-MAX_FULL_READS)
   const fullText = new Map<string, string>()
-  const texts = await Promise.all(cut.map((t) => inTime(readMail(clientId, t.source_ref as string))))
+  const texts = await Promise.all(cut.map((t) => readMail(clientId, t.source_ref as string)))
   cut.forEach((t, i) => {
     if (texts[i] !== null && texts[i]?.trim() !== '') fullText.set(t.id, texts[i] as string)
   })
   const calls = new Map(touches.flatMap((t) => { const a = g.analysisOf.get(String(t.metadata?.call_analysis_id ?? '')); return a ? [[t.id, a] as const] : [] }))
-  return renderRecord({ touches, fullText, calls, chat: await loadChat(sb, clientId, c.id), crmSendTimes: g.sendTimes.get(c.id) ?? [] })
+  return { text: renderRecord({ touches, fullText, calls, chat: g.chatOf.get(c.id) ?? [], crmSendTimes: g.sendTimes.get(c.id) ?? [] }), whole: fullText.size === cut.length }
 }
 
 interface PastReceipt { judged?: JudgedGuest[]; ai?: { usd?: unknown }; client_id?: string }
@@ -274,29 +294,31 @@ async function loadMemory(sb: SupabaseClient, clientId: string, limitUsd: number
   return { judged, spent }
 }
 
+type Memory = Awaited<ReturnType<typeof loadMemory>>
 type Asked = Extract<HandbackGate, { ask: string }>
 
-/** Changes when anything the verdict rests on changes: a late mail, an edited note, a call analysis that came in. Not with newsletters. */
+/** Changes when anything the verdict rests on changes: a late mail, an edited note, a chat message, a call analysis that came in. Not with newsletters. */
 function keyOf(a: Asked, contactId: string, g: Guests): string {
   const seen = (g.touchesOf.get(contactId) ?? []).filter((t) => t.source !== 'mailchimp' && engagementFromMetadata(t.metadata) === null).map((t) => {
     const m = t.metadata ?? {}
-    return [t.id, t.occurred_at, t.direction, t.raw, t.summary, m.outcome, m.callback_at, m.customer_spoke, m.automated, m.staff_sender, g.analysisOf.get(String(m.call_analysis_id ?? '')) ?? null]
+    return [t.id, t.occurred_at, t.direction, t.raw, t.summary, m.subject, m.outcome, m.callback_at, m.customer_spoke, m.automated, m.staff_sender, g.analysisOf.get(String(m.call_analysis_id ?? '')) ?? null]
   })
-  return `${JUDGE_VERSION}:${a.ask}:${createHash('sha256').update(JSON.stringify(seen)).digest('hex').slice(0, 20)}`
+  return `${JUDGE_VERSION}:${a.ask}:${createHash('sha256').update(JSON.stringify([seen, g.chatOf.get(contactId) ?? []])).digest('hex').slice(0, 20)}`
 }
 
 /** "Later" is over: the date has come, or no date was given and it has been quiet for a month. */
 function laterIsOver(j: JudgedGuest, now: Date, today: string): JudgedGuest {
   if (j.outcome !== 'later') return j
-  if (j.until !== null) return j.until > today ? j : { ...j, outcome: 'staff', reason: `和客人说好的时间（${j.until}）已经到了，该联系了。` }
+  const farthest = new Date(now.getTime() + LATER_MAX_DAYS * DAY_MS).toISOString().slice(0, 10)
+  if (j.until !== null && j.until <= farthest) return j.until > today ? j : { ...j, outcome: 'staff', reason: `和客人说好的时间（${j.until}）已经到了，该联系了。` }
   return now.getTime() - Date.parse(j.last_activity_at) < LATER_DAYS * DAY_MS ? j
     : { ...j, outcome: 'staff', reason: '客人说以后再联系，没说时间，已经一个多月没有动静，该问一声了。' }
 }
 
 /** The reason is kept in the receipt: no mail address, phone number or name of the guest, whatever the model wrote. */
 function withoutPerson(reason: string, name: string | null): string {
-  const names = (name ?? '').split(/\s+/).filter((w) => w.length >= 3 || /^[\u4e00-\u9fff]{2,}$/.test(w))
-  return names.reduce((s, w) => s.split(w).join('客人'), reason
+  const names = (name ?? '').split(/\s+/).filter((w) => w.length >= 2 && !/^[a-z]+$/.test(w) || /^[\u4e00-\u9fff]{2,}$/.test(w))
+  return names.reduce((s, w) => s.replace(new RegExp(`(?<![A-Za-z])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z])`, 'gi'), '客人'), reason
     .replace(/[^\s@，。]+@[^\s@，。]+/g, '[邮箱]')
     .replace(/\+?\d[\d\s()-]{6,}\d/g, (d) => (/^\d{4}-\d{2}-\d{2}$/.test(d) ? d : '[电话]')))
 }
@@ -348,8 +370,7 @@ async function pool<T>(items: readonly T[], work: (item: T) => Promise<void>): P
 interface RunDeps { now: Date; store: TakeoverStoreDeps; readMail: ReadMail; askModel?: AskModel; runId: string | null; startedMs: number }
 
 /** Read everyone the fixed facts leave open: guests waiting for us first, then the most recently active. */
-async function judgeAll(sb: SupabaseClient, clientId: string, open: ReadonlyArray<{ c: ContactRow; a: Asked }>, g: Guests, s: HandbackSettings, o: RunDeps) {
-  const memory = await loadMemory(sb, clientId, s.aiDailyUsd, o.now, o.runId)
+async function judgeAll(clientId: string, open: ReadonlyArray<{ c: ContactRow; a: Asked }>, g: Guests, memory: Memory, s: HandbackSettings, o: RunDeps) {
   const budget = new Budget(s.aiDailyUsd - memory.spent)
   const judged: JudgedGuest[] = []
   const today = dayIn(s.timeZone, o.now)
@@ -364,11 +385,9 @@ async function judgeAll(sb: SupabaseClient, clientId: string, open: ReadonlyArra
   fresh.sort((p, q) => waits(p.a) - waits(q.a) || Date.parse(q.a.lastActivityAt) - Date.parse(p.a.lastActivityAt))
   await pool(fresh.slice(0, MAX_JUDGED_PER_RUN), async ({ c, a }) => {
     if (Date.now() - o.startedMs > JUDGE_MS) return
-    let v: Verdict | null = null
-    try {
-      v = await judgeRecord({ ask: a.ask, record: await recordOf(sb, clientId, c, g, o.readMail), today }, budget, o.askModel)
-    } catch { /* this guest's record could not be read: not judged, tried again next run */ }
-    if (v !== null) judged.push(laterIsOver({ contact_id: c.id, key: keyOf(a, c.id, g), outcome: v.outcome, reason: withoutPerson(v.reason, c.display_name), until: v.until, last_activity_at: a.lastActivityAt, guest_last_at: a.guestLastAt }, o.now, today))
+    const record = await recordOf(clientId, c, g, o.readMail)
+    const v: Verdict | null = await judgeRecord({ ask: a.ask, record: record.text, today }, budget, o.askModel)
+    if (v !== null) judged.push(laterIsOver({ contact_id: c.id, key: `${keyOf(a, c.id, g)}${record.whole ? '' : ':cut'}`, outcome: v.outcome, reason: withoutPerson(v.reason, c.display_name), until: v.until, last_activity_at: a.lastActivityAt, guest_last_at: a.guestLastAt }, o.now, today))
   })
   return { judged, ai: { calls: budget.calls, usd: Number(budget.usd.toFixed(6)), limit_usd: s.aiDailyUsd, reused, not_judged: open.length - judged.length } }
 }
@@ -378,8 +397,9 @@ async function checkClient(sb: SupabaseClient, clientId: string, leadsConfig: un
   let done: Awaited<ReturnType<typeof judgeAll>> = { judged: [], ai: { calls: 0, usd: 0, limit_usd: s.aiDailyUsd, reused: 0, not_judged: 0 } }
   try {
     await assertMailFresh(sb, clientId, o.now)
+    const memory = await loadMemory(sb, clientId, s.aiDailyUsd, o.now, o.runId)
     const f = await loadClient(sb, clientId, leadsConfig)
-    const g = await loadGuests(sb, clientId, await recentGuests(sb, clientId, o.now))
+    const g = await loadGuests(sb, clientId, await recentGuests(sb, clientId, o.now, [...memory.judged.values()].filter((j) => j.outcome === 'later').map((j) => j.contact_id)))
     const held: Partial<Record<HandbackHold, number>> = {}
     const open: Array<{ c: ContactRow; a: Asked }> = []
     for (const c of g.contacts) {
@@ -387,7 +407,7 @@ async function checkClient(sb: SupabaseClient, clientId: string, leadsConfig: un
       if ('ask' in a) open.push({ c, a })
       else held[a.hold] = (held[a.hold] ?? 0) + 1
     }
-    done = await judgeAll(sb, clientId, open, g, s, o)
+    done = await judgeAll(clientId, open, g, memory, s, o)
     const due = done.judged.filter((j) => j.outcome === 'ai').sort((a, b) => Date.parse(a.last_activity_at) - Date.parse(b.last_activity_at))
     const handed: HandbackGuestResult[] = []
     let marked = s.mode === 'live' ? await markedToday(sb, clientId, o.now) : 0
@@ -413,7 +433,7 @@ export async function runAiHandback(
   const startedMs = Date.now()
   const now = opts.now ?? new Date()
   const store = opts.store ?? createTakeoverStore(sb)
-  const readMail = opts.readMail ?? fetchFullEmailBody
+  const readMail = fewAtATime(opts.readMail ?? fetchFullEmailBody)
   const rows = await fetchAll<{ id: string; leads_config: unknown }>((from, to) =>
     sb.from('clients').select('id, leads_config').not('leads_config->ai_handback', 'is', null).order('id', { ascending: true }).range(from, to))
   const clients: HandbackClientReceipt[] = []
