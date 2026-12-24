@@ -1,15 +1,20 @@
 /**
- * Daily staff → AI hand-back: read the guests staff has talked with lately, decide (handback.ts), and mark the AI
- * takeover on for those the AI should follow up again. Knocked by the dispatcher after the stop line
+ * Daily "who follows this guest up now": read the guests we lately had contact with, let the fixed facts decide
+ * (handback.ts), have a small model read the whole record of the rest (handback-record.ts, handback-judge.ts), and mark
+ * the AI takeover on for those the AI should follow up again. Knocked by the dispatcher after the stop line
  * (app/api/cron/crm-ai-handback/route.ts).
  *
  * Switch, per client: leads_config.ai_handback (handback-config.ts). Env CRM_AI_HANDBACK=off stops every client.
  * Nobody is judged while the client's mailbox has not synced lately: silence would only mean we did not look. A reply
  * that lands after the mark but was written before it is caught by the stop line (it also reads by arrival time).
  *
+ * Every verdict with its one-sentence reason goes into the receipt (`judged`), which is the list staff reads, and the
+ * next run's memory: a guest is only read again after something new happened. Money: at most `ai_daily_usd` per client
+ * in 20 hours, counted from the receipts; a run that left no receipt counts as having spent all of it.
+ *
  * The only write is the takeover event log + its mirror (store.ts), actor `system:ai-handback`, one event per silence
- * (source_ref = guest + last activity + last take-back). Just before writing, the guest is read again and must get the same verdict.
- * No email, no stage change. Whole mails are read from the mailbox only for guests held back by a cut-off copy.
+ * (source_ref = guest + last activity + last take-back). Just before writing, the guest is read again and nothing may
+ * have changed. No email, no stage change.
  */
 
 import { randomUUID } from 'node:crypto'
@@ -18,14 +23,16 @@ import { fetchAll } from '@/lib/supabase-paginate'
 import { isDoNotContact } from '@/lib/crm/dnc'
 import { judgeEligibility } from '@/lib/crm/catalogue-line/eligibility'
 import { contactKindOf, readDomainRules } from '@/lib/crm/contact-kind'
-import { fetchFullEmailBody, mayBeTruncatedPreview } from '@/lib/crm/email-full-body'
+import { fetchFullEmailBody } from '@/lib/crm/email-full-body'
 import { sameAsBookedGuest, type PersonRow } from '@/lib/crm/followup-progress/booked-identity'
 import { MICROSOFT_MAIL_PROVIDER } from '@/lib/microsoft/mail-oauth'
 import type { MailSyncResult } from '@/lib/microsoft/mail-ingest'
 import { CONNECTION_STATUS } from '@/lib/platform-oauth/vocabulary'
 import { loadBookedPeople, loadSendTimesFromLog } from '@/lib/crm/followup-progress/letter-list-prod'
 import { HANDBACK_ACTOR, readHandbackSettings, type HandbackSettings } from './handback-config'
-import { decideHandback, type HandbackDecision, type HandbackHold, type HandbackRule, type HandbackTouch } from './handback'
+import { gateHandback, type HandbackGate, type HandbackHold, type HandbackTouch, type Outcome, type Verdict } from './handback'
+import { Budget, JUDGE_VERSION, judgeRecord, type AskModel } from './handback-judge'
+import { isCutMail, renderRecord, type CallAnalysis, type ChatLine } from './handback-record'
 import { clientFacts } from './pickup-run'
 import { createTakeoverStore } from './prod'
 import { takeoverState, type TakeoverEvent } from './state'
@@ -36,18 +43,26 @@ export const HANDBACK_JOB = 'crm-ai-handback'
 const MAIL_SYNC_JOB = 'messenger-sync-hourly'
 const WINDOW_DAYS = 60
 const CHUNK = 100
-/** A guest with more cut-off mails than this stays with staff instead of costing that many mailbox reads. */
-const MAX_FULL_READS = 12
-/** …and one run reads at most this many mails and starts no new read after this long: marks must still get written. */
-const RUN_MAX_READS = 80
-const RUN_READ_MS = 120_000
+/** Whole texts are fetched for this many of a guest's latest personal mails; the reader is told about the others. */
+const MAX_FULL_READS = 6
+/** Guests read by the model in one run (the rest wait for the next one) and at the same time. */
+const MAX_JUDGED_PER_RUN = 150
+const PARALLEL = 6
+/** No new guest is started after this long: the receipt must still get written. */
+const JUDGE_MS = 220_000
+const DAY_MS = 86_400_000
+/** Receipts this old can still save reading a guest again. */
+const MEMORY_DAYS = 14
+const SPEND_WINDOW_MS = 20 * 3_600_000
 /** The mailbox syncs every hour; older than this and "quiet" cannot be trusted. */
 const MAIL_SYNC_MAX_AGE_MS = 3 * 3_600_000
 const CHANNELS = ['email', 'whatsapp', 'messenger', 'phone']
 
+/** One guest's verdict. `key` = what it was judged on: same key, same verdict, no second reading. */
+export interface JudgedGuest { contact_id: string; key: string; outcome: Outcome; reason: string; until: string | null; last_activity_at: string; guest_last_at: string | null }
+
 export interface HandbackGuestResult {
   contact_id: string
-  rule: HandbackRule
   last_activity_at: string
   /** would = dry run; waiting = over today's cap; skipped = something changed since the read; failed = not written. */
   write: 'written' | 'already' | 'would' | 'waiting' | 'skipped' | 'failed'
@@ -60,8 +75,11 @@ export interface HandbackClientReceipt {
   read: number
   window_days: number
   handed: HandbackGuestResult[]
-  /** Why the others stay with staff, in guests. */
+  /** Why the others stay with staff without being read, in guests. */
   held: Partial<Record<HandbackHold, number>>
+  judged: JudgedGuest[]
+  /** `not_judged`: guests left for the next run (budget, time, or no usable answer). */
+  ai: { calls: number; usd: number; limit_usd: number; reused: number; not_judged: number }
   error: string | null
 }
 
@@ -74,18 +92,6 @@ export interface HandbackReceipt {
 }
 
 export type ReadMail = (clientId: string, messageId: string) => Promise<string | null>
-
-interface Reader { allows(n: number): boolean; read: ReadMail }
-
-/** The mailbox reads of one run, within its budget. The same mail is fetched once per run except just before a write. */
-function budgeted(readMail: ReadMail): Reader {
-  const started = Date.now()
-  let used = 0
-  return {
-    allows: (n) => used + n <= RUN_MAX_READS && Date.now() - started < RUN_READ_MS,
-    read: (clientId, id) => { used++; return readMail(clientId, id) },
-  }
-}
 
 interface ContactRow extends PersonRow { do_not_contact: boolean | null; stage: string | null; snooze_until: string | null; ai_takeover_since: string | null }
 interface TouchRow extends HandbackTouch { contact_id: string; source_ref: string | null }
@@ -133,8 +139,8 @@ async function loadGuests(sb: SupabaseClient, clientId: string, ids: readonly st
     loadSendTimesFromLog(sb, clientId, own),
   ])
   const callIds = touches.map((t) => t.metadata?.call_analysis_id).filter((v): v is string => typeof v === 'string' && v !== '')
-  const analyses = await inChunks([...new Set(callIds)], (part) => fetchAll<{ id: string; summary: string | null }>((from, to) =>
-    sb.from('telephony_call_analyses').select('id, summary').eq('client_id', clientId).neq('review_status', 'rejected').in('id', part).order('id', { ascending: true }).range(from, to)))
+  const analyses = await inChunks([...new Set(callIds)], (part) => fetchAll<{ id: string; summary: string | null; facts: unknown }>((from, to) =>
+    sb.from('telephony_call_analyses').select('id, summary, facts').eq('client_id', clientId).neq('review_status', 'rejected').in('id', part).order('id', { ascending: true }).range(from, to)))
   return {
     contacts,
     touchesOf: group(touches, (t) => t.contact_id),
@@ -142,7 +148,7 @@ async function loadGuests(sb: SupabaseClient, clientId: string, ids: readonly st
     emailsOf: group(emails, (e) => e.contact_id),
     booked: new Set(bookings.map((b) => b.contact_id)),
     sendTimes,
-    summaryOf: new Map(analyses.map((a) => [a.id, a.summary ?? ''])),
+    analysisOf: new Map<string, CallAnalysis>(analyses.map((a) => [a.id, a])),
   }
 }
 
@@ -189,7 +195,7 @@ function tookBackAt(events: readonly EventRow[]): string | null {
   return !s.on && s.actor !== null && !s.actor.startsWith('system:') ? s.offAt : null
 }
 
-function decideOne(c: ContactRow, g: Guests, f: ClientFacts, now: Date, s: HandbackSettings, fullText?: ReadonlyMap<string, string>): HandbackDecision {
+function gateOne(c: ContactRow, g: Guests, f: ClientFacts, now: Date, s: HandbackSettings): HandbackGate {
   const touches = g.touchesOf.get(c.id) ?? []
   const emails = [c.primary_email, ...(g.emailsOf.get(c.id) ?? []).map((e) => e.value)].filter((e): e is string => typeof e === 'string' && e.trim() !== '')
   const doNotContact = isDoNotContact(c.do_not_contact === true, touches.map((t) => ({
@@ -197,41 +203,72 @@ function decideOne(c: ContactRow, g: Guests, f: ClientFacts, now: Date, s: Handb
     flagged: t.metadata?.do_not_contact === true,
     occurredAt: t.occurred_at,
   })))
-  return decideHandback({
-    now,
+  return gateHandback({
+    now, doNotContact,
     eligible: judgeEligibility({ doNotContact, stage: c.stage, snoozeUntil: c.snooze_until }, f.stages, now).ok,
     booked: g.booked.has(c.id) || sameAsBookedGuest(c, f.bookedPeople),
     qualifiedStage: c.stage !== null && f.qualifiedKeys.has(c.stage),
     retail: contactKindOf(emails, f.rules) === 'retail',
-    emails: emails.map((e) => e.trim().toLowerCase()),
-    names: [c.display_name ?? '', ...s.staffNames],
-    offers: s.offers,
+    hasEmail: emails.length > 0,
     staffTookBackAt: tookBackAt(g.eventsOf.get(c.id) ?? []),
     touches,
-    crmSendTimes: g.sendTimes.get(c.id) ?? [],
-    callSummaries: new Map(touches.flatMap((t) => { const x = g.summaryOf.get(String(t.metadata?.call_analysis_id ?? '')); return x ? [[t.id, x] as const] : [] })),
-    fullText,
-  }, { quietDays: s.quietDays })
+  }, { quietDays: s.quietDays, waitingHours: s.waitingHours })
 }
 
-/** The verdict, reading whole mails from the mailbox when only a cut-off copy stands in the way. */
-async function verdict(clientId: string, c: ContactRow, g: Guests, f: ClientFacts, now: Date, s: HandbackSettings, reader: Reader): Promise<HandbackDecision> {
-  const first = decideOne(c, g, f, now, s)
-  if (first.to === 'ai' || first.hold !== 'mail_unread') return first
-  const cut = (g.touchesOf.get(c.id) ?? []).filter((t) => t.channel === 'email' && t.source !== 'mailchimp' && mayBeTruncatedPreview(t.raw))
-  if (cut.length > MAX_FULL_READS || !reader.allows(cut.length)) return first
-  const full = new Map<string, string>()
-  for (const t of cut) {
-    const text = t.source_ref ? await reader.read(clientId, t.source_ref).catch(() => null) : null
-    if (text !== null && text.trim() !== '') full.set(t.id, text)
+/** The guest's Messenger / WhatsApp messages; [] when they have none. */
+async function loadChat(sb: SupabaseClient, clientId: string, contactId: string): Promise<ChatLine[]> {
+  const convos = await fetchAll<{ id: string; channel: string }>((from, to) =>
+    sb.from('conversations').select('id, channel').eq('client_id', clientId).eq('contact_id', contactId).in('channel', ['messenger', 'whatsapp'])
+      .order('id', { ascending: true }).range(from, to))
+  const out: ChatLine[] = []
+  for (const c of convos) {
+    const rows = await fetchAll<{ id: string; direction: string; body: string | null; sent_at: string | null; created_at: string }>((from, to) =>
+      sb.from('conversation_messages').select('id, direction, body, sent_at, created_at').eq('conversation_id', c.id).order('id', { ascending: true }).range(from, to))
+    out.push(...rows.map((m) => ({ at: m.sent_at ?? m.created_at, from: m.direction === 'inbound' ? 'guest' as const : 'us' as const, channel: c.channel, text: m.body ?? '' })))
   }
-  return decideOne(c, g, f, now, s, full)
+  return out
 }
+
+async function recordOf(sb: SupabaseClient, clientId: string, c: ContactRow, g: Guests, readMail: ReadMail): Promise<string> {
+  const touches = g.touchesOf.get(c.id) ?? []
+  const cut = touches.filter((t) => isCutMail(t) && t.source_ref).slice(-MAX_FULL_READS)
+  const fullText = new Map<string, string>()
+  for (const t of cut) {
+    const text = await readMail(clientId, t.source_ref as string).catch(() => null)
+    if (text !== null && text.trim() !== '') fullText.set(t.id, text)
+  }
+  const calls = new Map(touches.flatMap((t) => { const a = g.analysisOf.get(String(t.metadata?.call_analysis_id ?? '')); return a ? [[t.id, a] as const] : [] }))
+  return renderRecord({ touches, fullText, calls, chat: await loadChat(sb, clientId, c.id), crmSendTimes: g.sendTimes.get(c.id) ?? [] })
+}
+
+interface PastReceipt { judged?: JudgedGuest[]; ai?: { usd?: number }; client_id?: string }
+
+/** What earlier runs of this job judged, and what they spent in the last 20 hours. `runId` = this run's own log row. */
+async function loadMemory(sb: SupabaseClient, clientId: string, limitUsd: number, now: Date, runId: string | null) {
+  const rows = (await fetchAll<{ id: string; started_at: string; summary: { status?: string; clients?: PastReceipt[] } | null }>((from, to) =>
+    sb.from('cron_run_logs').select('id, started_at, summary').eq('job_name', HANDBACK_JOB)
+      .gte('started_at', new Date(now.getTime() - MEMORY_DAYS * DAY_MS).toISOString()).order('id', { ascending: true }).range(from, to)))
+    .filter((r) => r.id !== runId).sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at))
+  const judged = new Map<string, JudgedGuest>()
+  let spent = 0
+  for (const r of rows) {
+    const mine = (r.summary?.clients ?? []).filter((c) => c.client_id === clientId)
+    for (const j of mine.flatMap((c) => c.judged ?? [])) judged.set(j.contact_id, j)
+    if (now.getTime() - Date.parse(r.started_at) >= SPEND_WINDOW_MS) continue
+    // Still running, or it died without a receipt: nobody knows what it spent.
+    spent += r.summary === null ? limitUsd : mine.reduce((n, c) => n + (c.ai?.usd ?? 0), 0)
+  }
+  return { judged, spent }
+}
+
+type Asked = Extract<HandbackGate, { ask: string }>
+const keyOf = (a: Asked) => `${JUDGE_VERSION}:${a.ask}:${Date.parse(a.lastActivityAt)}`
 
 async function markOne(
-  sb: SupabaseClient, clientId: string, contactId: string, d: Extract<HandbackDecision, { to: 'ai' }>, f: ClientFacts,
-  o: { now: Date; s: HandbackSettings; store: TakeoverStoreDeps; readMail: ReadMail },
+  sb: SupabaseClient, clientId: string, j: JudgedGuest, f: ClientFacts,
+  o: { now: Date; s: HandbackSettings; store: TakeoverStoreDeps },
 ): Promise<HandbackGuestResult['write']> {
+  const contactId = j.contact_id
   let offAt = 0
   try {
     const state = takeoverState(await o.store.loadEvents(clientId, contactId))
@@ -244,14 +281,14 @@ async function markOne(
     const again = await loadGuests(sb, clientId, [contactId])
     const c = again.contacts[0]
     if (c === undefined) return 'skipped'
-    const v = await verdict(clientId, c, again, f, o.now, o.s, budgeted(o.readMail))
-    if (v.to !== 'ai' || v.rule !== d.rule || v.lastActivityAt !== d.lastActivityAt) return 'skipped'
+    const now = gateOne(c, again, f, o.now, o.s)
+    if (!('ask' in now) || keyOf(now) !== j.key) return 'skipped'
   } catch {
     return 'failed'
   }
   const res = await recordTakeover({
-    clientId, contactId, kind: 'ai_takeover_on', actor: HANDBACK_ACTOR, reason: d.why, catalogVersion: null,
-    sourceRef: `handback:${contactId}:${Date.parse(d.lastActivityAt)}:${offAt}`,
+    clientId, contactId, kind: 'ai_takeover_on', actor: HANDBACK_ACTOR, reason: j.reason, catalogVersion: null,
+    sourceRef: `handback:${contactId}:${Date.parse(j.last_activity_at)}:${offAt}`,
   }, o.store)
   if (!res.ok || res.since === null) return 'failed'
   return res.inserted ? 'written' : 'already'
@@ -265,43 +302,76 @@ async function markedToday(sb: SupabaseClient, clientId: string, now: Date): Pro
   return rows.length
 }
 
-async function checkClient(
-  sb: SupabaseClient, clientId: string, leadsConfig: unknown, s: HandbackSettings,
-  o: { now: Date; store: TakeoverStoreDeps; readMail: ReadMail },
-): Promise<HandbackClientReceipt> {
+/** Run `work` over the items, a few at a time, in order. */
+async function pool<T>(items: readonly T[], work: (item: T) => Promise<void>): Promise<void> {
+  let next = 0
+  await Promise.all(Array.from({ length: PARALLEL }, async () => { while (next < items.length) await work(items[next++]) }))
+}
+
+interface RunDeps { now: Date; store: TakeoverStoreDeps; readMail: ReadMail; askModel?: AskModel; runId: string | null }
+
+/** Read everyone the fixed facts leave open: guests waiting for us first, then the most recently active. */
+async function judgeAll(sb: SupabaseClient, clientId: string, open: ReadonlyArray<{ c: ContactRow; a: Asked }>, g: Guests, s: HandbackSettings, o: RunDeps) {
+  const memory = await loadMemory(sb, clientId, s.aiDailyUsd, o.now, o.runId)
+  const budget = new Budget(s.aiDailyUsd - memory.spent)
+  const judged: JudgedGuest[] = []
+  const fresh: Array<{ c: ContactRow; a: Asked }> = []
+  for (const x of open) {
+    const known = memory.judged.get(x.c.id)
+    if (known !== undefined && known.key === keyOf(x.a)) judged.push(known)
+    else fresh.push(x)
+  }
+  const reused = judged.length
+  const waits = (a: Asked) => (a.guestLastAt !== null && a.guestLastAt === a.lastActivityAt ? 0 : 1)
+  fresh.sort((p, q) => waits(p.a) - waits(q.a) || Date.parse(q.a.lastActivityAt) - Date.parse(p.a.lastActivityAt))
+  const started = Date.now()
+  await pool(fresh.slice(0, MAX_JUDGED_PER_RUN), async ({ c, a }) => {
+    if (Date.now() - started > JUDGE_MS) return
+    let v: Verdict | null = null
+    try {
+      v = await judgeRecord({ ask: a.ask, record: await recordOf(sb, clientId, c, g, o.readMail), today: o.now.toISOString().slice(0, 10) }, budget, o.askModel)
+    } catch { /* this guest's record could not be read: not judged, tried again next run */ }
+    if (v !== null) judged.push({ contact_id: c.id, key: keyOf(a), outcome: v.outcome, reason: v.reason, until: v.until, last_activity_at: a.lastActivityAt, guest_last_at: a.guestLastAt })
+  })
+  return { judged, ai: { calls: budget.calls, usd: Number(budget.usd.toFixed(6)), limit_usd: s.aiDailyUsd, reused, not_judged: open.length - judged.length } }
+}
+
+async function checkClient(sb: SupabaseClient, clientId: string, leadsConfig: unknown, s: HandbackSettings, o: RunDeps): Promise<HandbackClientReceipt> {
   const base = { client_id: clientId, dry_run: s.mode !== 'live', window_days: WINDOW_DAYS }
-  const reader = budgeted(o.readMail)
+  let done: Awaited<ReturnType<typeof judgeAll>> = { judged: [], ai: { calls: 0, usd: 0, limit_usd: s.aiDailyUsd, reused: 0, not_judged: 0 } }
   try {
     await assertMailFresh(sb, clientId, o.now)
     const f = await loadClient(sb, clientId, leadsConfig)
     const g = await loadGuests(sb, clientId, await recentGuests(sb, clientId, o.now))
     const held: Partial<Record<HandbackHold, number>> = {}
-    const due: Array<{ id: string; d: Extract<HandbackDecision, { to: 'ai' }> }> = []
+    const open: Array<{ c: ContactRow; a: Asked }> = []
     for (const c of g.contacts) {
-      const d = await verdict(clientId, c, g, f, o.now, s, reader)
-      if (d.to === 'ai') due.push({ id: c.id, d })
-      else held[d.hold] = (held[d.hold] ?? 0) + 1
+      const a = gateOne(c, g, f, o.now, s)
+      if ('ask' in a) open.push({ c, a })
+      else held[a.hold] = (held[a.hold] ?? 0) + 1
     }
-    due.sort((a, b) => Date.parse(a.d.lastActivityAt) - Date.parse(b.d.lastActivityAt))
+    done = await judgeAll(sb, clientId, open, g, s, o)
+    const due = done.judged.filter((j) => j.outcome === 'ai').sort((a, b) => Date.parse(a.last_activity_at) - Date.parse(b.last_activity_at))
     const handed: HandbackGuestResult[] = []
     let marked = s.mode === 'live' ? await markedToday(sb, clientId, o.now) : 0
-    for (const { id, d } of due) {
-      const row = { contact_id: id, rule: d.rule, last_activity_at: d.lastActivityAt }
+    for (const j of due) {
+      const row = { contact_id: j.contact_id, last_activity_at: j.last_activity_at }
       if (s.mode === 'live' && marked >= s.dailyMax) { handed.push({ ...row, write: 'waiting' }); continue }
-      const write = s.mode === 'live' ? await markOne(sb, clientId, id, d, f, { ...o, s }) : 'would'
+      const write = s.mode === 'live' ? await markOne(sb, clientId, j, f, { ...o, s }) : 'would'
       if (write === 'written' || write === 'already') marked++
       handed.push({ ...row, write })
     }
-    return { ...base, read: g.contacts.length, handed, held, error: null }
+    return { ...base, read: g.contacts.length, handed, held, ...done, error: null }
   } catch (err) {
-    return { ...base, read: 0, handed: [], held: {}, error: err instanceof Error ? err.message : String(err) }
+    // Whatever was judged is kept: it has been paid for.
+    return { ...base, read: 0, handed: [], held: {}, ...done, error: err instanceof Error ? err.message : String(err) }
   }
 }
 
 /** `forceDryRun` decides only, whatever the client's switch says. */
 export async function runAiHandback(
   sb: SupabaseClient,
-  opts: { forceDryRun?: boolean; now?: Date; store?: TakeoverStoreDeps; readMail?: ReadMail } = {},
+  opts: { forceDryRun?: boolean; now?: Date; store?: TakeoverStoreDeps; readMail?: ReadMail; askModel?: AskModel; runId?: string } = {},
 ): Promise<HandbackReceipt> {
   const now = opts.now ?? new Date()
   const store = opts.store ?? createTakeoverStore(sb)
@@ -312,10 +382,10 @@ export async function runAiHandback(
   for (const r of rows) {
     const s = readHandbackSettings(r.leads_config)
     if (s === null) {
-      clients.push({ client_id: r.id, dry_run: true, window_days: WINDOW_DAYS, read: 0, handed: [], held: {}, error: '「转回 AI」的开关写得不对，这个客户没有处理' })
+      clients.push({ client_id: r.id, dry_run: true, window_days: WINDOW_DAYS, read: 0, handed: [], held: {}, judged: [], ai: { calls: 0, usd: 0, limit_usd: 0, reused: 0, not_judged: 0 }, error: '「转回 AI」的开关写得不对，这个客户没有处理' })
       continue
     }
-    clients.push(await checkClient(sb, r.id, r.leads_config, opts.forceDryRun ? { ...s, mode: 'dry_run' } : s, { now, store, readMail }))
+    clients.push(await checkClient(sb, r.id, r.leads_config, opts.forceDryRun ? { ...s, mode: 'dry_run' } : s, { now, store, readMail, askModel: opts.askModel, runId: opts.runId ?? null }))
   }
   const bad = clients.some((c) => c.error !== null || c.handed.some((h) => h.write === 'failed'))
   return { request_id: randomUUID(), checked_at: now.toISOString(), no_publish: true, status: bad ? 'partial' : 'ok', clients }
