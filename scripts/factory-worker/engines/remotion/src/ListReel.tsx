@@ -3,7 +3,7 @@ import { AbsoluteFill, Audio, interpolate, Sequence, spring, staticFile, useCurr
 import { CutFlash, Footage, Logo, Reveal } from './components'
 import { FrameOverlay } from './FrameOverlay'
 import { templateProps } from './aspect'
-import { brandColorOf, overlayWindows, resolveFramePlan, type ResolvedHook } from './frame'
+import { brandColorOf, LIST_END_WINDOW_FRAMES, overlayWindows, resolveFramePlan, type ResolvedHook } from './frame'
 import { OpeningHook } from './OpeningHook'
 import { PriceScene } from './PriceScene'
 import { parseListReelProps, type ListReelProps } from './schema'
@@ -76,8 +76,9 @@ export const ListReel: React.FC<Record<string, unknown>> = (rawProps) => {
   const stage = useStage()
   const title = stage.place({ left: 90, top: 556, width: 900, fontSize: props.revealTitleSize ?? 60, lines: 1, lineHeight: 1.2 })
   const vol = interpolate(frame, [0, 8, timing.totalFrames - 36, timing.totalFrames - 4], [0, 1, 1, 0], { extrapolateRight: 'clamp' })
-  const endFrames = plan.endCard ? overlayWindows(timing.totalFrames).endFrames : 0
-  const logoUntil = timing.totalFrames - endFrames
+  const endFrames = plan.endCard ? overlayWindows(timing.totalFrames, LIST_END_WINDOW_FRAMES).endFrames : 0
+  const endFrom = timing.totalFrames - endFrames
+  const logoUntil = endFrom
   return (
     <AbsoluteFill style={{ background: '#000' }}>
       <Sequence from={0} durationInFrames={timing.hookFrames}><Hook props={props} shared={plan.hook} /></Sequence>
@@ -85,12 +86,14 @@ export const ListReel: React.FC<Record<string, unknown>> = (rawProps) => {
         <Sequence key={i} from={timing.itemFrom[i]} durationInFrames={timing.itemDur[i]}><Item props={props} index={i} dur={timing.itemDur[i]} />{flash ? <CutFlash /> : null}</Sequence>
       ))}
       <Sequence from={timing.revealFrom} durationInFrames={timing.totalFrames - timing.revealFrom}>
-        <PriceScene backdrop={props.price.backdropClip} brandColor={props.brandColor} fromLabel={props.price.fromLabel} currencyPrefix={props.price.currencyPrefix} amount={props.price.amount} qualifier={props.price.qualifier} dateLine={props.price.dateLine} footnote={props.price.footnote ?? ''} footnoteSize={props.price.footnoteSize ?? 40} fastReveal top={660} scrim={props.footageScrim} layout={props.price.layout} qualifierSize={props.price.qualifierSize} footnoteBackdrop={props.price.footnoteBackdrop} left={90} />
-        <div style={{ position: 'absolute', left: title.left, top: title.top, width: title.width, fontFamily, color: '#fff', fontSize: stage.fit(props.revealTitleSize ?? 60, title, props.revealTitleSize ?? 60), fontWeight: 900, textShadow: '0 4px 24px rgba(0,0,0,0.6)' }}><Reveal delay={0}><div>{props.revealTitle}</div></Reveal></div>
+        <PriceScene backdrop={props.price.backdropClip} brandColor={props.brandColor} fromLabel={props.price.fromLabel} currencyPrefix={props.price.currencyPrefix} amount={props.price.amount} qualifier={props.price.qualifier} dateLine={props.price.dateLine} footnote={props.price.footnote ?? ''} footnoteSize={props.price.footnoteSize ?? 40} fastReveal top={740} scrim={props.footageScrim} layout={props.price.layout ?? 'corner'} priceBand="sideSky" cornerSide="right" qualifierSize={props.price.qualifierSize} footnoteBackdrop={props.price.footnoteBackdrop} zoomTo={1.22} showContent={frame < endFrom} />
+        {frame < endFrom ? (
+          <div style={{ position: 'absolute', left: title.left, top: title.top, width: title.width, fontFamily, color: '#fff', fontSize: stage.fit(props.revealTitleSize ?? 60, title, props.revealTitleSize ?? 60), fontWeight: 900, textShadow: '0 4px 24px rgba(0,0,0,0.6)' }}><Reveal delay={0}><div>{props.revealTitle}</div></Reveal></div>
+        ) : null}
         {flash ? <CutFlash /> : null}
       </Sequence>
       {logoUntil > timing.logoFrom ? <Sequence from={timing.logoFrom} durationInFrames={logoUntil - timing.logoFrom}><Logo file={props.logoFile} /></Sequence> : null}
-      <FrameOverlay totalFrames={timing.totalFrames} hook={null} endCard={plan.endCard} brandColor={brandColorOf(props)} />
+      <FrameOverlay totalFrames={timing.totalFrames} hook={null} endCard={plan.endCard} brandColor={brandColorOf(props)} endWindowFrames={plan.endCard ? LIST_END_WINDOW_FRAMES : undefined} endCardSolid={false} />
       {props.musicFile !== null ? <Audio src={staticFile(props.musicFile)} volume={vol * 0.9 * (props.musicGain ?? 1)} startFrom={Math.round((props.musicStartSec ?? 0) * FPS)} /> : null}
     </AbsoluteFill>
   )

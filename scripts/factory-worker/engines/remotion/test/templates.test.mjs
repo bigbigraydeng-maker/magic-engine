@@ -75,7 +75,7 @@ test('isTemplateId accepts known ids and rejects others', () => {
 test('loadTemplate list returns ListReel metadata', () => {
   const loaded = loadTemplate('list', listProps())
   assert.equal(loaded.compositionId, 'ListReel')
-  assert.equal(loaded.totalFrames, 307)
+  assert.equal(loaded.totalFrames, 277)
   assert.ok(loaded.assetFiles.includes('logo.png'))
 })
 
