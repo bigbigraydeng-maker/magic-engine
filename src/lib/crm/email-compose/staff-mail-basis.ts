@@ -211,7 +211,7 @@ const OUR_MOVE = /(?:\b(?:will|shall|going to)|['’]ll)\s+(?:\w+\s+){0,2}?(?:fo
 /** The talk is (also) happening where the CRM cannot see it. */
 const OTHER_CHANNEL = /\b(whats\s?app|wechat|weixin|viber|telegram|imessage|text message)\b|微信/i
 const CURRENCY = '(?:NZD|AUD|USD|SGD|EUR|GBP|RMB|CNY)'
-const QUOTE = new RegExp(`(?:\\$|€|£|¥)\\s?\\d|\\b${CURRENCY}\\s?\\$?\\d|\\b\\d[\\d,.]*\\s?${CURRENCY}\\b|\\b\\d[\\d,]{2,}\\s*(?:per person|twin share|dollars?)`, 'i')
+export const QUOTE = new RegExp(`(?:\\$|€|£|¥)\\s?\\d|\\b${CURRENCY}\\s?\\$?\\d|\\b\\d[\\d,.]*\\s?${CURRENCY}\\b|\\b\\d[\\d,]{2,}\\s*(?:per person|twin share|dollars?)`, 'i')
 /** A price cut or a campaign in the mail: it may have ended by the time we follow up. */
 const PROMO = /\b(black friday|cyber monday|boxing day|early[- ]bird|special offer|sale ends|promotions?|promo code|discount(?:s|ed)?|deals?(?!\s+with)|deduction|save \$?\d+|\$\s?\d+ off)\b/i
 /** The same, in the letter being written. */
@@ -240,7 +240,7 @@ function sentencesOf(text: string): string[] {
 }
 
 /** "We will come back to you", said without a condition on the guest's side ("once you send the form we will…"). */
-function ourMove(mail: string): string | null {
+export function ourMovePromised(mail: string): string | null {
   for (const sentence of sentencesOf(mail)) {
     const hit = OUR_MOVE.exec(sentence)
     if (hit && !OUR_MOVE_CONDITIONAL.test(sentence.slice(0, hit.index))) return hit[0]
@@ -299,7 +299,7 @@ function mailChecks(basis: StaffMailBasis, now: Date): CheckLine[] {
   const mail = `${basis.subject ?? ''}\n${basis.text}`
   const around = `${mail}\n${basis.guestBefore ?? ''}`
   const sensitive = SENSITIVE.exec(around)
-  const ours = ourMove(basis.text)
+  const ours = ourMovePromised(basis.text)
   const promo = PROMO.exec(basis.text)
   const channel = OTHER_CHANNEL.exec(around)
   const quote = QUOTE.exec(basis.text)
