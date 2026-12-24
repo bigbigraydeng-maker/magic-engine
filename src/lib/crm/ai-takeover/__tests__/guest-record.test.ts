@@ -19,6 +19,12 @@ describe('loadGuestRecord', () => {
     const r = await loadGuestRecord(db(tables, []), CLIENT, 'a', read)
     for (const x of ['An easy pace please', 'The whole text', '客人会看邮件。', 'Hello from chat']) expect(r).toContain(x)
     expect(r).not.toContain('SECRET'); expect(read).toHaveBeenCalledTimes(1)
+    // Nobody checked that call yet; and mail to somebody else is not for the letter writer.
+    expect(r).toContain('UNCONFIRMED')
+    tables.telephony_call_analyses[0].review_status = 'confirmed'
+    tables.contact_touchpoints.push({ ...mail('7', 'a', 'outbound', 'She is difficult'), direction: 'outbound', metadata: { counterparty: 'other@x.co', subject: 'FW: Trip' } })
+    const again = await loadGuestRecord(db(tables, []), CLIENT, 'a', read)
+    expect(again).not.toContain('UNCONFIRMED'); expect(again).not.toContain('She is difficult')
     expect(await loadGuestRecord(db(tables, []), CLIENT, 'a', async () => { throw new Error('down') })).toContain('[only the start was kept]')
   })
 })

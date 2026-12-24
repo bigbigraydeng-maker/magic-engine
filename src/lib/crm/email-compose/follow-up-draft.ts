@@ -37,7 +37,7 @@ import {
   type MessageRow,
 } from './ai-draft'
 import { inPersonalVoice, readFollowUpWriterConfig, type FollowUpWriterConfig } from './follow-up-config'
-import { askForLetter, buildPersonalSystemPrompt, personalChecks, renderPersonalUser, tourList, type AskLetter } from './personal-letter'
+import { askForLetter, buildPersonalSystemPrompt, personalChecks, renderPersonalUser, tourList, withoutOwnName, type AskLetter } from './personal-letter'
 import { loadGuestRecord } from '@/lib/crm/ai-takeover/guest-record'
 import { runFollowUpChecks, type CheckLine } from './follow-up-checks'
 import { namesTour, shortTourName } from './tour-name'
@@ -712,7 +712,8 @@ async function personalLetter(clientId: string, contactId: string, ctx: WriterCo
     deps.askLetter,
   )
   if (!draft) return fail('no_ai', 'AI 暂时写不出来，请自己写或稍后再试。')
-  const framing = stripFraming(draft.body)
+  const stripped = stripFraming(draft.body)
+  const framing = { ...stripped, body: withoutOwnName(stripped.body, signer) }
   const letter = composeFollowUpLetter({ firstName: resolveFirstName(ctx.person.display_name), config: ctx.config, aiBody: framing.body, links: [] })
   const read: ReadLine[] = [
     { kind: 'customer', text: `读了整段往来（邮件、电话、聊天、表单、备注，共 ${record.split('\n').length} 行），只接客人自己说过的话` },
@@ -818,11 +819,14 @@ export async function checkFollowUpLetter(clientId: string, contactId: string, t
   const j = await judgeRelease(clientId, contactId, ctx.touches, now, text, deps)
   if (j.kind === 'unreadable') return { ok: false, reason: 'facts_unreadable', message: '暂时读不到这位客人的发信记录，没法检查这封信。稍后再试。' }
   const strict = j.kind === 'staff' && j.unchanged
-  const picks = strict ? [] : picksFor(ctx, catalogue.tours, (ctx.settings.providers.publishedTours ?? null) !== null)
-  const systemUrls = strict ? [] : systemUrlsFor(ctx, catalogue.tours)
+  // The personal voice carries no price and no link: nothing from the catalogue backs one here either.
+  const personal = ctx.config.personal !== null && j.kind !== 'staff'
+  const bare = strict || personal
+  const picks = bare ? [] : picksFor(ctx, catalogue.tours, (ctx.settings.providers.publishedTours ?? null) !== null)
+  const systemUrls = bare ? [] : systemUrlsFor(ctx, catalogue.tours)
   // The body checks (spelling, length, "we spoke", off-sale tours…) read what was written, not what the system put
   // around it: a guest's name in the greeting may be in any script, and the sign-off is the client's own.
   const aiBody = withoutSystemFraming(text.body, { firstName: resolveFirstName(ctx.person.display_name), config: ctx.config, systemUrls })
   const extra = j.kind === 'staff' ? compactStaffMailChecks(staffMailChecks({ aiBody, subject: text.subject, basis: j.basis, tourNames: catalogue.tours.map((t) => t.name), business: ctx.identity.name, now, recheck: !j.unchanged, aiText: j.aiText })) : j.stale ? [STALE_STAFF_DRAFT] : []
-  return { ok: true, checks: [...checksForLetter(ctx, catalogue, picks, { subject: text.subject, aiBody, letter: text.body, strippedFraming: false, systemUrls }), ...extra] }
+  return { ok: true, checks: [...checksForLetter(ctx, catalogue, picks, { subject: text.subject, aiBody, letter: text.body, strippedFraming: false, systemUrls }), ...(personal ? personalChecks({ subject: text.subject, aiBody, tours: catalogue.tours, today: ctx.today }) : []), ...extra] }
 }

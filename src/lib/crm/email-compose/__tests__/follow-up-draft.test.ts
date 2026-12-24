@@ -384,6 +384,19 @@ describe('generateFollowUpDraft', () => {
       const again = await checkFollowUpLetter('c1', 'p1', { subject: r.draft.subject, body: r.draft.body }, { now })
       expect(again.ok && again.checks.filter((c) => c.status === 'fail')).toEqual([])
     })
+    it('the release check holds the same rules, whoever typed the words; the letter after a call is not held to them', async () => {
+      tables.clients = { leads_config: voiced, country: 'NZ' }
+      const check = async (line: string, id: string, postCall = false) => {
+        const r = await checkFollowUpLetter('c1', 'p1', { subject: 'Your trip', body: `Kia ora Nerita,\n\n${line}\n\nAlex` }, { now, postCall })
+        if (!r.ok) throw new Error(r.message)
+        return statusOf(r.checks, id)
+      }
+      expect(await check('What time of year suits you?', 'personal_voice')).toBe('pass')
+      for (const bad of ['There are limited seats, so book now.', 'I noticed you opened our email.', 'Best of China is $4,080 per person twin share.']) expect(await check(bad, 'personal_voice')).toBe('fail')
+      expect(await check('Best of China leaves in October.', 'personal_months')).toBe('warn')
+      expect(await check('All our tours: https://www.example.com/tours/china', 'links')).toBe('fail')
+      expect(await check('There are limited seats.', 'personal_voice', true)).toBeUndefined()
+    })
     it('a price in the draft fails, half a record or no answer writes no letter', async () => {
       tables.clients = { leads_config: voiced, country: 'NZ' }
       const bad = await generateFollowUpDraft('c1', 'p1', { now, askLetter: answer('It is $3,880 each. Shall I hold it?'), loadRecord: async () => 'r' })

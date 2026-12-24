@@ -11,6 +11,8 @@ import type { HandbackTouch } from './handback'
 import { isCutMail, renderRecord, type CallAnalysis, type ChatLine } from './handback-record'
 
 const CHUNK = 100
+/** A person is waiting for this letter: a mail not read by then counts as cut, and the text says so. */
+const READ_MAILS_MS = 15_000
 /** Whole texts are fetched for this many of the latest cut mails; the reader is told about the others. */
 export const MAX_FULL_READS = 6
 
@@ -45,15 +47,17 @@ export async function loadGuestRecord(sb: SupabaseClient, clientId: string, cont
   ])
   const callIds = [...new Set(touches.map((t) => t.metadata?.call_analysis_id).filter((v): v is string => typeof v === 'string' && v !== ''))]
   const analyses = callIds.length === 0 ? [] : await fetchAll<CallAnalysis & { id: string }>((from, to) =>
-    sb.from('telephony_call_analyses').select('id, summary, facts').eq('client_id', clientId).neq('review_status', 'rejected').in('id', callIds).order('id', { ascending: true }).range(from, to))
+    sb.from('telephony_call_analyses').select('id, summary, facts, review_status').eq('client_id', clientId).neq('review_status', 'rejected').in('id', callIds).order('id', { ascending: true }).range(from, to))
   const byId = new Map(analyses.map((a) => [a.id, a]))
   const fullText = new Map<string, string>()
-  for (const t of touches.filter((x) => isCutMail(x) && x.source_ref).slice(-MAX_FULL_READS)) {
+  const reads = touches.filter((x) => isCutMail(x) && x.source_ref).slice(-MAX_FULL_READS).map(async (t) => {
     const text = await readMail(clientId, t.source_ref as string).catch(() => null)
     if (text !== null && text.trim() !== '') fullText.set(t.id, text)
-  }
+  })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([Promise.all(reads), new Promise<void>((done) => { timer = setTimeout(done, READ_MAILS_MS) })]).finally(() => clearTimeout(timer))
   return renderRecord({
-    touches, fullText, chat: chats.get(contactId) ?? [], crmSendTimes: sends.get(contactId) ?? [],
+    forLetter: true, touches, fullText, chat: chats.get(contactId) ?? [], crmSendTimes: sends.get(contactId) ?? [],
     calls: new Map(touches.flatMap((t) => { const a = byId.get(String(t.metadata?.call_analysis_id ?? '')); return a ? [[t.id, a] as const] : [] })),
   })
 }

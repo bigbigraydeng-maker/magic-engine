@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
 import { tour } from '@/lib/crm/email-templates/__tests__/fixtures'
-import { askForLetter, buildPersonalSystemPrompt, personalChecks, renderPersonalUser, tourList } from '../personal-letter'
+import { askForLetter, buildPersonalSystemPrompt, personalChecks, renderPersonalUser, tourList, withoutOwnName } from '../personal-letter'
 
 const best = tour() // Best of China, leaves 11 March 2027
 const gone = tour({ id: 'x', slug: 'x', name: 'China Discovery — Golden China', isActive: false })
@@ -33,6 +33,24 @@ describe('personal letter', () => {
     expect(status('Best of China leaves in October.')[1]).toBe('warn')
     expect(status('Best of China may suit you. You may ask me anything.')[1]).toBe('pass')
     expect(status('Would October suit you?')[1]).toBe('pass')
+  })
+  it('money, pressure and "I saw you" in plain words', () => {
+    for (const bad of ['It is NZD 6,999.', 'About 6,999 each.', 'Around 6999 dollars.', 'It is seven thousand each.', 'We can do 10% off.', 'There is a discount.',
+      'Only a few places left.', 'Places are filling up quickly.', 'There are three seats left.', 'Hurry.', 'Please book soon.',
+      'I know you have been reading our emails.', 'I saw that you had clicked the link.', 'You did not reply to my last email.', "You haven't replied yet."]) expect([bad, status(bad)[0]]).toEqual([bad, 'fail'])
+    for (const fine of ['No hurry, take your time.', 'There is no deadline on our side.', 'There is no rush at all.', 'We would love to see you visit in spring.', 'A wall two thousand years old.', 'It is 2,000 years old.',
+      'I know you wanted an easy pace.', 'Which places would you most like to see?', 'You did not mention who is coming.', 'Did my last email reach you?']) expect([fine, status(fine)[0]]).toEqual([fine, 'pass'])
+  })
+  it('a wrong month in short, in the subject, or next to a tour in small letters', () => {
+    expect(status('Best of China leaves in Oct.')[1]).toBe('warn')
+    expect(status('best of china leaves in October.')[1]).toBe('warn')
+    expect(status('Best of China could suit you.', 'China in October')[1]).toBe('warn')
+    const one = tour({ name: 'China Discovery — Highlights' })
+    const months = (aiBody: string) => personalChecks({ subject: 'x', aiBody, tours: [one], today: TODAY })[1].status
+    expect(months('The Highlights leaves in October.')).toBe('warn'); expect(months('Highlights like October light.')).toBe('pass')
+  })
+  it('a name the model signed itself is taken off once', () => {
+    expect(withoutOwnName('Hello there.\n\nAlex', 'Alex')).toBe('Hello there.'); expect(withoutOwnName('Ask for Alex', 'Alex')).toBe('Ask for Alex')
   })
   it('one call; an answer that cannot be read, or an error, is no letter', async () => {
     const ask = vi.fn(async () => '{"subject":" Hello ","body":" Text "}')
