@@ -9,13 +9,32 @@ import {
   type AccessTier,
 } from '@/lib/auth/access-types'
 
+const CLOUD_MARKETING_HOSTS = new Set(['magicengine.cloud', 'www.magicengine.cloud'])
+const OFFICIAL_MARKETING_SITE = 'https://magicengine.co.nz/'
+
+function hostWithoutPort(request: NextRequest): string {
+  const raw = request.headers.get('host') ?? request.nextUrl.host
+  return raw.split(':')[0].toLowerCase()
+}
+
 export async function middleware(request: NextRequest) {
+  const path = request.nextUrl.pathname
+  const hostname = hostWithoutPort(request)
+
+  if (CLOUD_MARKETING_HOSTS.has(hostname) && path === '/') {
+    return NextResponse.redirect(new URL(OFFICIAL_MARKETING_SITE), 301)
+  }
+
+  // App home and other public pages on `/` must not enter dashboard auth below.
+  if (path === '/') {
+    return NextResponse.next()
+  }
+
   const requestHeaders = new Headers(request.headers)
   const response = NextResponse.next({ request: { headers: requestHeaders } })
   const supabase = createMiddlewareSupabaseClient(request, response)
 
   const { data: { user } } = await supabase.auth.getUser()
-  const path = request.nextUrl.pathname
 
   // ── Prospect routes (/prospect/*) ────────────────────────────────────────
   // Any authenticated Supabase user (no role requirement) can access /prospect.
@@ -235,5 +254,11 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/dashboard/:path*', '/portal/:path*', '/prospect/:path*', '/prospect'],
+  matcher: [
+    '/',
+    '/dashboard/:path*',
+    '/portal/:path*',
+    '/prospect/:path*',
+    '/prospect',
+  ],
 }

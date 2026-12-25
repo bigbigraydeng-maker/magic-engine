@@ -74,13 +74,51 @@ import { middleware } from '../middleware'
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
-function buildRequest(pathname: string): NextRequest {
-  return new NextRequestCtor(new URL(`http://localhost:3001${pathname}`))
+function buildRequest(pathname: string, host = 'localhost:3001'): NextRequest {
+  return new NextRequestCtor(new URL(`http://${host}${pathname}`))
 }
 
 const KEYS = ['ADMIN_EMAILS', 'ADMIN_EMAIL_DOMAIN', 'CLIENT_VIEWERS'] as const
 
 // ─── Tests ──────────────────────────────────────────────────────────────────
+
+describe('magicengine.cloud root redirect', () => {
+  beforeEach(() => {
+    getUserMock.mockReset()
+  })
+
+  it('301s magicengine.cloud/ to the official NZ marketing site', async () => {
+    const res = await middleware(buildRequest('/', 'magicengine.cloud'))
+
+    expect(res.status).toBe(301)
+    expect(res.headers.get('location')).toBe('https://magicengine.co.nz/')
+    expect(getUserMock).not.toHaveBeenCalled()
+  })
+
+  it('301s www.magicengine.cloud/ regardless of host casing or port', async () => {
+    const res = await middleware(buildRequest('/', 'WWW.MagicEngine.Cloud:443'))
+
+    expect(res.status).toBe(301)
+    expect(res.headers.get('location')).toBe('https://magicengine.co.nz/')
+  })
+
+  it('does not redirect magicengine.cloud/login or other paths', async () => {
+    getUserMock.mockResolvedValue({ data: { user: null } })
+
+    const res = await middleware(buildRequest('/login', 'magicengine.cloud'))
+
+    expect(res.status).not.toBe(301)
+    expect(res.headers.get('location')).not.toBe('https://magicengine.co.nz/')
+  })
+
+  it('leaves app.magicengine.com.au/ on the app home without auth redirect', async () => {
+    const res = await middleware(buildRequest('/', 'app.magicengine.com.au'))
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('location')).toBeNull()
+    expect(getUserMock).not.toHaveBeenCalled()
+  })
+})
 
 describe('dashboard auth middleware', () => {
   const saved: Record<string, string | undefined> = {}
