@@ -86,7 +86,7 @@ describe('runPause', () => {
     }
     return { posts, mc: { apiKey: 'k-us19', audienceId: 'a', fetchImpl }, list: Object.entries(members).map(([email, tags]) => ({ email, status: 'subscribed', tags })) }
   }
-  const settings = { mode: 'live' as const, tag: TAG, quietDays: 30 }
+  const settings = { mode: 'live' as const, tag: TAG, quietDays: 30, releaseOld: [] as string[] }
 
   it('dry run writes nothing and keeps addresses out of the receipt', async () => {
     const f = fake({ 'jane@example.com': [] })
@@ -116,12 +116,25 @@ describe('runPause', () => {
     expect(r.foreign_quiet).toEqual(['g1'])
     expect(f.posts).toEqual([])
   })
+  it('takes an old tag off only for the guests named, and not if they are talking, booked or refused', async () => {
+    const named = { ...settings, releaseOld: ['g1'] }
+    const quiet = touch({ occurred_at: ago(90) })
+    const f = fake({ 'jane@example.com': [TAG] })
+    const r = await runPause([guest({ touches: [quiet] })], f.list, named, f.mc, { now: NOW, dryRun: false })
+    expect(r.released).toMatchObject([{ contact_id: 'g1', write: 'written' }])
+    expect(f.posts).toHaveLength(1)
+    for (const g of [guest({ contactId: 'g9', touches: [quiet] }), guest({ touches: [touch({})] }), guest({ touches: [quiet], booked: true }), guest({ touches: [quiet], doNotContact: true })]) {
+      const k = fake({ 'jane@example.com': [TAG] })
+      expect((await runPause([g], k.list, named, k.mc, { now: NOW, dryRun: false })).released).toEqual([])
+      expect(k.posts).toEqual([])
+    }
+  })
 })
 
 describe('settings and the list read', () => {
   it('anything incomplete in the switch means untouched', () => {
-    expect(readPauseSettings({ newsletter_pause: { mode: 'dry_run', tag: TAG, quiet_days: 30 } })).toEqual({ mode: 'dry_run', tag: TAG, quietDays: 30 })
-    for (const bad of [null, {}, { newsletter_pause: { mode: 'on', tag: TAG, quiet_days: 30 } }, { newsletter_pause: { mode: 'live', tag: ' ', quiet_days: 30 } }, { newsletter_pause: { mode: 'live', tag: TAG } }]) {
+    expect(readPauseSettings({ newsletter_pause: { mode: 'dry_run', tag: TAG, quiet_days: 30 } })).toEqual({ mode: 'dry_run', tag: TAG, quietDays: 30, releaseOld: [] })
+    for (const bad of [null, {}, { newsletter_pause: { mode: 'on', tag: TAG, quiet_days: 30 } }, { newsletter_pause: { mode: 'live', tag: ' ', quiet_days: 30 } }, { newsletter_pause: { mode: 'live', tag: TAG } }, { newsletter_pause: { mode: 'live', tag: TAG, quiet_days: 30, release_old: 'g1' } }]) {
       expect(readPauseSettings(bad)).toBeNull()
     }
   })

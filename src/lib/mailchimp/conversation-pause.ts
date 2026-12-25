@@ -11,6 +11,8 @@
  * Marker without the tag = a person took the pause off by hand: left alone until the pause would have ended anyway.
  *
  * Switch, per client: leads_config.newsletter_pause = { "mode": "dry_run" | "live", "tag": "<their tag>", "quiet_days": 30 }.
+ * Optional "release_old": [contact ids] = tags somebody else put on that the client has asked us to take off. Only while
+ * the guest is quiet. Empty it after the run: left in, it would also undo a tag put back by hand.
  * No entry, or anything unreadable in it = this client is not touched.
  */
 
@@ -30,7 +32,7 @@ const FUTURE_SLACK_MS = 5 * 60_000
 const LATER_MAX_DAYS = 550
 const CHAT_CHANNELS: ReadonlySet<string> = new Set(['whatsapp', 'messenger'])
 
-export interface PauseSettings { mode: 'dry_run' | 'live'; tag: string; quietDays: number }
+export interface PauseSettings { mode: 'dry_run' | 'live'; tag: string; quietDays: number; releaseOld: readonly string[] }
 
 export function readPauseSettings(leadsConfig: unknown): PauseSettings | null {
   const raw = (leadsConfig as { newsletter_pause?: unknown } | null)?.newsletter_pause as Record<string, unknown> | null | undefined
@@ -38,7 +40,9 @@ export function readPauseSettings(leadsConfig: unknown): PauseSettings | null {
   const tag = typeof raw.tag === 'string' ? raw.tag.trim() : ''
   const days = raw.quiet_days
   if (tag === '' || typeof days !== 'number' || !Number.isInteger(days) || days < 7 || days > 180) return null
-  return { mode: raw.mode, tag, quietDays: days }
+  const old = raw.release_old ?? []
+  if (!Array.isArray(old) || !old.every((id): id is string => typeof id === 'string')) return null
+  return { mode: raw.mode, tag, quietDays: days, releaseOld: old }
 }
 
 export const markerTag = (tag: string): string => `me_auto_${tag}`
@@ -105,13 +109,13 @@ export type PauseAction = 'add' | 'release' | 'keep' | 'foreign' | 'none'
 /** What to do with one list member, from the guest's state and the tags on them now. Pure. */
 export function decideMember(
   m: Pick<AudienceMember, 'status' | 'tags'>,
-  g: { paused: boolean; booked: boolean; blocked: boolean },
+  g: { paused: boolean; booked: boolean; blocked: boolean; releaseOld?: boolean },
   tag: string,
 ): PauseAction {
   const has = m.tags.includes(tag)
   const mine = m.tags.includes(markerTag(tag))
   if (mine) return g.paused || g.booked || g.blocked ? 'keep' : 'release'
-  if (has) return 'foreign'
+  if (has) return g.releaseOld === true && !g.paused && !g.booked && !g.blocked ? 'release' : 'foreign'
   // Not subscribed = gets nothing anyway. Do-not-contact has its own permanent tag.
   return g.paused && !g.blocked && m.status === 'subscribed' ? 'add' : 'none'
 }
@@ -162,7 +166,7 @@ export async function runPause(
     const ends = guests.map((g) => pauseUntil(g, opts.now, settings.quietDays)?.getTime() ?? -Infinity)
     const end = Math.max(...ends)
     const paused = end > opts.now.getTime()
-    const action = decideMember(m, { paused, booked: guests.some((g) => g.booked), blocked: guests.some((g) => g.doNotContact) }, settings.tag)
+    const action = decideMember(m, { paused, booked: guests.some((g) => g.booked), blocked: guests.some((g) => g.doNotContact), releaseOld: guests.some((g) => settings.releaseOld.includes(g.contactId)) }, settings.tag)
     const id = guests[Math.max(0, ends.indexOf(end))].contactId
     if (action === 'keep') out.kept++
     else if (action === 'foreign') { if (paused) out.foreign_active++; else out.foreign_quiet.push(id) }
