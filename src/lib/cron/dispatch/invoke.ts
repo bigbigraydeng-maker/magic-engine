@@ -60,6 +60,7 @@ const LOADERS: Record<string, () => Promise<RouteModule>> = {
   'mailchimp-activity-sync': () => import('@/app/api/cron/mailchimp-activity-sync/route'),
   'mailchimp-paid-tagging': () => import('@/app/api/cron/mailchimp-paid-tagging/route'),
   'mailchimp-suppression-sync': () => import('@/app/api/cron/mailchimp-suppression-sync/route'),
+  'mailchimp-conversation-pause': () => import('@/app/api/cron/mailchimp-conversation-pause/route'),
   'market-intel-daily': () => import('@/app/api/cron/market-intel-daily/route'),
   'cron-run-logs-cleanup': () => import('@/app/api/cron/cron-run-logs-cleanup/route'),
   'baseline-domains-monthly': () => import('@/app/api/cron/baseline-domains-monthly/route'),

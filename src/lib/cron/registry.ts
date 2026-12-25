@@ -204,6 +204,8 @@ const CRON_REGISTRY_ENTRIES = [
   { service: 'mailchimp-activity-daily', jobName: 'mailchimp-activity-sync', schedule: '40 4 * * *', logsRuns: true },
   { service: 'mailchimp-paid-tagging-daily', jobName: 'mailchimp-paid-tagging', schedule: '10 5 * * *', logsRuns: true, addedAt: '2026-09-02' },
   { service: 'mailchimp-suppression-sync-daily', jobName: 'mailchimp-suppression-sync', schedule: '20 5 * * *', logsRuns: true, addedAt: '2026-09-09' },
+  // 洽谈中的客人暂停收群发，30 天没往来放回（PM 12-25）。按客户开关 leads_config.newsletter_pause，没开 = 不处理。
+  { service: 'mailchimp-conversation-pause', jobName: 'mailchimp-conversation-pause', schedule: '50 18 * * *', logsRuns: true, addedAt: '2026-12-25' },
   // 补登记（2026-09-05 对账测试抓出）：Magic Insight 每日资讯管道，2026-08-20 就进了 render.yaml，
   // 清单里一直没有。老任务不补 addedAt（理由同上面 ad-readback-sweep-daily 那条）。
   { service: 'market-intel-daily', jobName: 'market-intel-daily', schedule: '0 18 * * *', logsRuns: true },
