@@ -63,6 +63,8 @@ export const DISPATCH_CATALOG: readonly DispatchJob[] = [
   { service: 'mailchimp-activity-daily', route: 'mailchimp-activity-sync', method: 'GET', auth: 'bearer', schedule: '40 4 * * *' },
   { service: 'mailchimp-paid-tagging-daily', route: 'mailchimp-paid-tagging', method: 'GET', auth: 'bearer', schedule: '10 5 * * *' },
   { service: 'mailchimp-suppression-sync-daily', route: 'mailchimp-suppression-sync', method: 'GET', auth: 'bearer', schedule: '20 5 * * *' },
+  // 07:50 NZDT: after the 18:10 mailbox sync, before the morning sends. Switch: leads_config.newsletter_pause.
+  { service: 'mailchimp-conversation-pause', route: 'mailchimp-conversation-pause', method: 'GET', auth: 'bearer', schedule: '50 18 * * *' },
   { service: 'market-intel-daily', route: 'market-intel-daily', method: 'GET', auth: 'bearer', schedule: '0 18 * * *' },
   { service: 'cron-run-logs-cleanup', route: 'cron-run-logs-cleanup', method: 'GET', auth: 'bearer', schedule: '50 16 * * *' },
   // 2026-11-16: Inngest monthly quota ran out. These two keep phone calls → CRM and leads → sheets running in-process.

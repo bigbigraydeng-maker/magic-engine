@@ -40,6 +40,7 @@ export const JOB_MAX_DURATION_SEC: Readonly<Record<string, number>> = {
   'mailchimp-activity-sync': 600,
   'mailchimp-paid-tagging': 600,
   'mailchimp-suppression-sync': 300,
+  'mailchimp-conversation-pause': 300,
   'memory-extractor': 300,
   'messenger-sync-hourly': 600,
   'meta-leads-sync': 600,

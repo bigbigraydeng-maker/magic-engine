@@ -254,7 +254,7 @@
 | 变量 | 用途 | 配在哪 |
 |---|---|---|
 | `JINA_API_KEY` | Site Analyzer 抓取客户官网（`src/lib/brief/jina.ts`） | Render-web |
-| `MAILCHIMP_API_KEY` | 营销计划生成读 Mailchimp + `/api/cron/mailchimp-suppression-sync` 同步退订名单 | Render-web |
+| `MAILCHIMP_API_KEY` | 营销计划生成读 Mailchimp + `/api/cron/mailchimp-suppression-sync` 同步退订名单 + `/api/cron/mailchimp-conversation-pause` 洽谈中客人暂停收群发 | Render-web |
 | `DEMO_ADMINS` | 演示管理员白名单，格式 `邮箱:客户ID`，限定只能看指定客户（`src/lib/auth/whitelist.ts`） | Render-web |
 | `NEXT_PUBLIC_GA_MEASUREMENT_ID` / `NEXT_PUBLIC_META_PIXEL_ID` | ME 自家营销页的 GA4 / Meta 像素 | Render-web |
 | `META_CAPI_VERSION` | Meta 转化回传用的 Graph 版本，默认 `v19.0` | Render-web（可不配） |
