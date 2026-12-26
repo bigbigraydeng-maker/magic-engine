@@ -62,6 +62,7 @@ jobs:
       huatuo: ${{ steps.huatuo.outcome }}
       fix_scope: ${{ steps.fix_scope.outcome }}
       crm: ${{ steps.crm.outcome }}
+      me_guardrails: ${{ steps.me_guardrails.outcome }}
       publisher: ${{ steps.publisher_tests.outcome }}
       clean: ${{ steps.clean.outcome }}
       tree_dirty: ${{ steps.clean.outputs.dirty }}
@@ -274,6 +275,16 @@ jobs:
             echo "::notice::#1009 CRM focused tests are not present on PR head ${PR_HEAD_SHA}; check is not applicable."
           fi
 
+      # Offline: reads only `git diff` added lines. No network, no provider key.
+      - name: ME guardrails
+        id: me_guardrails
+        if: ${{ !cancelled() && !startsWith(github.head_ref, 'dependabot/') }}
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/ci/check-me-guardrails.mjs
+
       - name: CI publisher unit tests
         id: publisher_tests
         if: steps.install.outcome == 'success'
@@ -316,6 +327,7 @@ jobs:
           OUTCOME_HUATUO: ${{ steps.huatuo.outcome }}
           OUTCOME_FIX_SCOPE: ${{ steps.fix_scope.outcome }}
           OUTCOME_CRM: ${{ steps.crm.outcome }}
+          OUTCOME_ME_GUARDRAILS: ${{ steps.me_guardrails.outcome }}
           OUTCOME_PUBLISHER: ${{ steps.publisher_tests.outcome }}
           OUTCOME_CLEAN: ${{ steps.clean.outcome }}
           TREE_DIRTY: ${{ steps.clean.outputs.dirty }}
@@ -369,6 +381,7 @@ jobs:
           OUTCOME_HUATUO: ${{ needs.tests.outputs.huatuo }}
           OUTCOME_FIX_SCOPE: ${{ needs.tests.outputs.fix_scope }}
           OUTCOME_CRM: ${{ needs.tests.outputs.crm }}
+          OUTCOME_ME_GUARDRAILS: ${{ needs.tests.outputs.me_guardrails }}
           OUTCOME_PUBLISHER: ${{ needs.tests.outputs.publisher }}
           OUTCOME_CLEAN: ${{ needs.tests.outputs.clean }}
           TREE_DIRTY: ${{ needs.tests.outputs.tree_dirty }}

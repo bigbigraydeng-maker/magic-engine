@@ -30,6 +30,7 @@ export const CHECKS = [
   { name: 'huatuo-tests', outcomeEnv: 'OUTCOME_HUATUO', needsInstall: true },
   { name: 'fix-scope', outcomeEnv: 'OUTCOME_FIX_SCOPE' },
   { name: 'CRM focused tests', outcomeEnv: 'OUTCOME_CRM', needsInstall: true },
+  { name: 'ME guardrails', outcomeEnv: 'OUTCOME_ME_GUARDRAILS', allowSkip: true },
   {
     name: 'Ledger verify branch shape',
     outcomeEnv: 'OUTCOME_LEDGER_VERIFY',
