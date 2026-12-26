@@ -286,6 +286,8 @@ const CRON_REGISTRY_ENTRIES = [
   { service: 'seo-weekly-list', jobName: 'seo-weekly-list', schedule: '30 4 * * 1', logsRuns: true, addedAt: '2026-10-04' },
   { service: 'site-audit-cron', jobName: 'site-audit-cron', schedule: '0 2 * * *', logsRuns: true },
   { service: 'site-audit-weekly', jobName: 'site-audit-weekly', schedule: '0 1 * * 0', logsRuns: true },
+  // Daily knock via dispatcher; real work only on NZ day 1-5 and only when MONTHLY_DECK_DRAFTS=on (default off). Draft rows only.
+  { service: 'monthly-deck-drafts', jobName: 'monthly-deck-drafts', schedule: '0 18 * * *', logsRuns: true, addedAt: '2026-12-24' },
   // 2026-09-16 降频（commit 2a17a85f2）：每小时整点；此前登记的是每 30 分钟。
   { service: 'social-comment-autoreply', jobName: 'social-comment-autoreply', schedule: '0 * * * *', logsRuns: true },
   { service: 'social-engagement-pullback', jobName: 'social-engagement-pullback', schedule: '0 4 * * *', logsRuns: true },

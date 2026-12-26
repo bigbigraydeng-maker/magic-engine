@@ -1,0 +1,115 @@
+import type { MonthlyReportData } from '@/lib/reports/monthly-aggregator'
+
+/** Test fixture: a full MonthlyReportData that includes internal-only fields (usage, directive_id). */
+export function makeReport(overrides: Partial<MonthlyReportData> = {}): MonthlyReportData {
+  return {
+    client_id: 'c-test',
+    client_name: 'Acme Tours',
+    period_label: 'May 2026',
+    period_from: '2026-05-01',
+    period_to: '2026-05-31',
+    period_scope_note: '统计范围示例',
+    overview: {
+      this_month_avg_rank: 4,
+      last_month_avg_rank: 6,
+      rank_change: -2,
+      this_month_mentions: 12,
+      last_month_mentions: 9,
+      mention_change: 3,
+      queries_tracked: 25,
+      engines_used: ['openai', 'perplexity'],
+    },
+    trend: [
+      { week_of: '2026-05-05', avg_rank: 6, mentions_count: 2 },
+      { week_of: '2026-05-12', avg_rank: 5, mentions_count: 3 },
+      { week_of: '2026-05-19', avg_rank: 4.5, mentions_count: 4 },
+      { week_of: '2026-05-26', avg_rank: 4, mentions_count: 3 },
+    ],
+    geo: {
+      active_version: 2,
+      directive_id: 'secret-directive-uuid',
+      deployed_pages: ['/tours/auckland-day-trip'],
+      deployed_pages_count: 1,
+      published_blogs_this_month: 2,
+    },
+    competitive: [
+      {
+        question: 'best tours in Auckland',
+        query_id: 'q1',
+        client_rank: 2,
+        competitors: [{ brand: 'Rival Co', rank: 1 }],
+        engine: 'openai',
+        run_at: '2026-05-20T00:00:00Z',
+        measured: true,
+      },
+    ],
+    links: {
+      total_backlinks: 100,
+      new_backlinks: 5,
+      lost_backlinks: 1,
+      referring_domains: 40,
+      avg_domain_rank: 55,
+      total_backlinks_delta: 4,
+    },
+    search: {
+      tracked_keywords: 50,
+      avg_rank: 12.3,
+      top10_count: 8,
+      top3_count: 2,
+      improved_count: 3,
+      top_movers: [],
+    },
+    local: {
+      total_cities: 2,
+      cities: [{ city: 'Auckland', avg_rank: 8, top3_count: 1, tracked_keywords: 10 }],
+      top_opportunity_city: 'Wellington',
+    },
+    market: {
+      total_keywords_compared: 20,
+      keywords_competitor_wins: 5,
+      avg_gap: 2.1,
+      top_opportunities: [
+        {
+          keyword: 'nz coach hire',
+          client_rank: 12,
+          competitor_rank: 4,
+          competitor_domain: 'rival.example',
+          opportunity_score: 0.8,
+        },
+      ],
+    },
+    usage: {
+      total_cost_usd: 42.5,
+      total_calls: 99,
+      services: [{ service: 'dataforseo_internal_key', api_calls: 10, cost_usd: 12 }],
+    },
+    ads: {
+      currency: 'NZD',
+      primaryResultLabel: '留资',
+      spend: 800,
+      results: 30,
+      costPerResult: 26.67,
+      targetCostPerResult: 35,
+      vsTarget: 'at_or_below',
+      qualifiedLeads: 6,
+      qualifiedStagesLabel: 'quoted',
+      topAdSets: [{ name: 'Set A', spend: 400, results: 15, costPerResult: 26.67 }],
+      bottomAdSets: [],
+      topCreatives: [],
+      bottomCreatives: [],
+      ledger: [
+        {
+          executedAt: '2026-05-10',
+          actionLabel: '调整预算',
+          entityName: 'Campaign 1',
+          beforeText: '100',
+          afterText: '120',
+          observedResult: 'stable',
+        },
+      ],
+      gaps: ['CRM 回传延迟 48h'],
+    },
+    generated_at: '2026-06-01T00:00:00Z',
+    ...overrides,
+  }
+}
