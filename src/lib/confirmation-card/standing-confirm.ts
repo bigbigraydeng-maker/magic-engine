@@ -12,7 +12,10 @@
  * frame agent entry may be confirmed by `confirmGoLiveByReviewReceipt`, and only
  * when an independent review receipt for that exact draft content says PASS, is
  * fresh, and the client's frame and review rules are both still auto_approve.
- * Every other card (budget, pause, creative, other go-live cards) still needs a person.
+ *
+ * PM 2026-12-27「不需要我再点头确认，AI Agent 负责」: any other go-live card may be confirmed by the
+ * AI operator through `confirmGoLiveByAgent`, one draft at a time, after `agentGoLiveBlock` clears it.
+ * Every other card (budget, pause, creative) still needs a person.
  */
 
 import type { KernelDeps } from '@/lib/kernel/deps'
@@ -21,6 +24,7 @@ import { approveRun } from '@/lib/kernel/human-approval'
 import { CONFIRMATION_ACTION_KEY } from '@/lib/kernel/registry-confirmation'
 import { PAUSED_DRAFT_SUBJECT_PREFIX } from '@/lib/ads-strategy/paused-draft-facts'
 import { goLiveSubjectKey } from '@/lib/ads-go-live/draft'
+import { agentGoLiveBlock, type FetchPage } from '@/lib/ads-go-live/agent-gate'
 import { reviewedLaunchBlock } from '@/lib/ads-strategy/frame-launch/launch-gate'
 import type { ActionRun } from '@/lib/kernel/types'
 import { presentSettled } from './decide'
@@ -122,4 +126,30 @@ export async function confirmGoLiveByReviewReceipt(
   if (block) throw new ConfirmationCardError('forbidden', block)
   const note = `框内起草的草稿，独立审核回执 ${args.receiptId} 全部通过（PM 2026-12-10「直接投」）`
   return approveUnderStanding(deps, run, args.expectedDecisionId, note, now)
+}
+
+/**
+ * The AI operator confirms one go-live card. The client's rules and the draft are re-read here.
+ * `note` says whose instruction and which creative sign-off this rests on; it is stored with the approval.
+ */
+export async function confirmGoLiveByAgent(
+  deps: KernelDeps,
+  args: StandingArgs & { draftActionId: string; note: string; fetchPage: FetchPage },
+): Promise<ConfirmationCardView> {
+  const now = args.now ?? deps.now()
+  const note = args.note.trim()
+  if (!note) throw new ConfirmationCardError('invalid', 'AI 开投要写明依据，没有开。')
+  const { run, stored } = await waitingCard(deps, args, now)
+  const subject = goLiveSubjectKey(args.draftActionId)
+  if (!subject || stored.subjectKey !== subject) {
+    throw new ConfirmationCardError('forbidden', '这张卡不是这条草稿的开投卡，没有自动确认。')
+  }
+  const block = await agentGoLiveBlock(deps.supabase, {
+    clientId: args.clientId,
+    draftId: args.draftActionId,
+    now,
+    fetchPage: args.fetchPage,
+  })
+  if (block) throw new ConfirmationCardError('forbidden', block)
+  return approveUnderStanding(deps, run, args.expectedDecisionId, `AI 负责开投（PM 2026-12-27）。依据：${note}`, now)
 }

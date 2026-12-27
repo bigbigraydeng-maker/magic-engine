@@ -254,7 +254,7 @@ async function reusedSpendDrift(
 
 function allowed(authority: SpendActivationAuthority): boolean {
   if (authority.actorEmail.trim().length === 0 || !authority.cardRunId) return false
-  if (authority.basis === 'go_live_card') return true
+  if (authority.basis === 'go_live_card' || authority.basis === 'agent_go_live') return true
   return authority.basis === 'frame_review_pass' && !!authority.reviewReceiptId
 }
 
