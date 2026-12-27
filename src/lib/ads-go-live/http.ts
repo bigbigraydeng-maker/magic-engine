@@ -32,20 +32,32 @@ export function parseGoLiveIssue(value: unknown): string {
   return row.draftId.trim()
 }
 
+/** What an AI launch rests on. Kept as an audit note; it never counts as a click by itself. */
+function agentNoteOf(value: unknown): string | null {
+  if (value === undefined) return null
+  const note = typeof value === 'string' ? value.trim() : ''
+  if (note.length < 10 || note.length > 500) {
+    throw new ConfirmationCardError('invalid', 'AI 开投的依据要写 10 到 500 个字。')
+  }
+  return note
+}
+
 export function parseGoLiveDecision(value: unknown): {
   resolution: 'confirm' | 'decline'
   expectedDecisionId: string
   fingerprint: string
   runId: string
+  agentNote: string | null
 } {
   const row = asRecord(value)
-  rejectExtra(row, ['resolution', 'expectedDecisionId', 'fingerprint', 'runId'])
+  rejectExtra(row, ['resolution', 'expectedDecisionId', 'fingerprint', 'runId', 'agentNote'])
   const runId = row.runId
   const rest = { ...row }
   delete rest.runId
+  delete rest.agentNote
   const body = parseDecisionBody(rest)
   if (typeof runId !== 'string' || !isUuid(runId)) {
     throw new ConfirmationCardError('invalid', '这张卡的编号对不上，请刷新后再点。')
   }
-  return { ...body, runId: runId.toLowerCase() }
+  return { ...body, runId: runId.toLowerCase(), agentNote: agentNoteOf(row.agentNote) }
 }

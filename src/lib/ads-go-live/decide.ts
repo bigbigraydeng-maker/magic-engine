@@ -119,11 +119,14 @@ export async function decideGoLive(args: {
   runId: string
   now?: Date
   settle: () => Promise<ExecutionOutcome>
+  /** Only for the AI operator: confirms under the client's rule. Absent = an agent is refused. */
+  agentConfirm?: () => Promise<ConfirmationCardView>
 }): Promise<GoLiveBody> {
   if (args.fingerprint !== cardFingerprint(args.facts)) return refreshCard(args)
   const run = await loadRun(args.kernel, args.runId)
   assertThisCard(run, args.clientId, args.draftId)
-  const card = await decideConfirmationCard(args.kernel, {
+  const byAgent = args.clicker.kind === 'agent' && args.resolution === 'confirm' ? args.agentConfirm : undefined
+  const card = byAgent ? await byAgent() : await decideConfirmationCard(args.kernel, {
     clientId: args.clientId,
     runId: args.runId,
     clicker: args.clicker,
@@ -132,7 +135,7 @@ export async function decideGoLive(args: {
     fingerprint: args.fingerprint,
     now: args.now,
   })
-  const who = clickerEmail(args.clicker)
+  const who = byAgent ? 'AI 按客户授权' : clickerEmail(args.clicker)
   if (args.resolution !== 'confirm' || card.status !== 'confirmed') {
     const outcome = card.status === 'declined' ? 'declined' : 'waiting'
     return { card, outcome, resultLine: resultLineFor(who, null, card.status) }

@@ -20,6 +20,9 @@
  * `frame_review_pass` (PM 2026-12-10 23:58 NZDT「直接投」): a go-live card for a draft built through
  * the frame agent entry, confirmed by the client's standing rule only after an independent review
  * receipt said PASS. It carries both the card run and the review receipt. This module does not grant it.
+ *
+ * `agent_go_live` (PM 2026-12-27「AI Agent 负责」): the AI operator confirmed one go-live card under the
+ * client's standing rule (confirmGoLiveByAgent). It carries the card run. This module does not grant it.
  */
 import { requireGlobalAdmin } from '@/lib/auth/require-admin'
 import { isSpendApproverEmail } from '@/lib/auth/whitelist'
@@ -32,13 +35,13 @@ export interface SpendActivationAuthority {
   readonly actorUserId: string
   readonly actorEmail: string
   readonly basis: SpendActivationBasis
-  /** Set for `go_live_card` and `frame_review_pass`: the confirmation-card run that was confirmed. */
+  /** Set for every basis except `global_admin`: the confirmation-card run that was confirmed. */
   readonly cardRunId?: string
   /** Set only for `frame_review_pass`: the PASS review receipt that allowed the launch. */
   readonly reviewReceiptId?: string
 }
 
-export type SpendActivationBasis = 'global_admin' | 'go_live_card' | 'frame_review_pass'
+export type SpendActivationBasis = 'global_admin' | 'go_live_card' | 'frame_review_pass' | 'agent_go_live'
 
 export type SpendActivationAuthorityResult =
   | ({ ok: true } & SpendActivationAuthority)
