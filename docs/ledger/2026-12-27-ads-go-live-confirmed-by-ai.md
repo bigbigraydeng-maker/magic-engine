@@ -4,7 +4,7 @@ title: 广告开投不再要 PM 点确认，检查全过后由 AI 负责开
 status: decided
 owner: pm
 decided_on: 2026-12-27
-source: doc:docs/ledger/2026-12-11-cts-ads-frame-auto-launch.md
+source: pr:4422
 verify_by: 2026-12-31
 verify_how: 查第一条由 AI 开的广告，确认审批人是「客户框常设授权」、理由里写了依据、开投回执 basis=agent_go_live，且广告平台读回只开了这一份；任何一项对不上就把客户的 client_frame.ads_review 改回 require_approval；读不到 = cannot_check
 ---
