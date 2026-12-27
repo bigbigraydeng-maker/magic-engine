@@ -79,3 +79,38 @@ describe('loadGoLive · empty-account budget yellow', () => {
     expect(budgetCheck(out.facts).some((row) => row.state === 'red')).toBe(true)
   })
 })
+
+describe('loadGoLive · website form match score', () => {
+  function scoreReceipt(status: string) {
+    return {
+      receipt: {
+        checked_at: '2026-11-25T00:30:00.000Z',
+        gates: PREFLIGHT_GATE_KEYS.map((key) => ({
+          key, status: key === 'tracking.lead_event_quality' ? status : 'green', reason: '记下了', na: false, evidence: {},
+        })),
+      },
+    }
+  }
+
+  async function passes(draft: Record<string, unknown>): Promise<boolean> {
+    receipt.current = scoreReceipt('gray')
+    const out = await loadGoLive(fakeSb({ ...PAYLOAD, draft: { ...PAYLOAD.draft, ...draft } }), CLIENT, 'draft-1', NOW)
+    if (!out.ok) throw new Error(out.error)
+    return out.facts.hardChecks.every((row) => row.state === 'green')
+  }
+
+  it('does not hold back an ad that uses only a Meta instant form', async () => {
+    expect(await passes({ leadFormId: 'form-1' })).toBe(true)
+    expect(await passes({ kind: 'partner_page', leadFormId: 'form-1' })).toBe(true)
+  })
+
+  it('still holds back a draft with no form, another kind, or a reused ad set', async () => {
+    expect(await passes({})).toBe(false)
+    expect(await passes({ kind: 'video_thruplay', leadFormId: 'form-1' })).toBe(false)
+    expect(await passes({ kind: 'messenger_conversation', leadFormId: 'form-1' })).toBe(false)
+    expect(await passes({ kind: 'made_up', leadFormId: 'form-1' })).toBe(false)
+    expect(await passes({
+      leadFormId: 'form-1', existingAdSetId: 's1', inheritedSpend: { dailyBudget: 20, durationDays: 5 },
+    })).toBe(false)
+  })
+})

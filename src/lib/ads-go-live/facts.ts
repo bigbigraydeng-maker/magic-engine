@@ -94,7 +94,9 @@ export function buildGoLiveFacts(input: {
     amount: money.text,
     date: date.text,
     scope: scopeLine(input.view),
-    hardChecks: hardChecksForGoLive(input.gates, extraProblems(input.view, accountProblem)),
+    hardChecks: hardChecksForGoLive(input.gates, extraProblems(input.view, accountProblem), {
+      instantFormOnly: input.view.instantFormOnly === true,
+    }),
   })
 }
 

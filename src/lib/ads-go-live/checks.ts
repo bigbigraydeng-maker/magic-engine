@@ -16,6 +16,7 @@ import type { HardCheck } from '@/lib/confirmation-card'
 import { plainClip } from './text'
 
 const BUDGET_KEY: PreflightGateKey = 'env.account_billing'
+const WEB_FORM_MATCH_KEY: PreflightGateKey = 'tracking.lead_event_quality'
 const LIGHTS = new Set(['green', 'yellow', 'red', 'gray'])
 
 export interface GoLiveGate {
@@ -90,11 +91,23 @@ function pack(problems: readonly HardCheck[]): HardCheck[] {
   ]
 }
 
+/**
+ * The match score rates website form events. An ad whose leads come only from a Meta
+ * instant form does not use it (PM 2026-12-27). Only a fresh, readable result is set aside;
+ * missing, stale and red still block, and so does every other gate.
+ */
+function setAsideForInstantForm(gate: GoLiveGate): boolean {
+  return gate.key === WEB_FORM_MATCH_KEY && !gate.stale && gate.status !== 'missing' && gate.status !== 'red'
+}
+
 export function hardChecksForGoLive(
   gates: readonly GoLiveGate[],
   extras: readonly HardCheck[],
+  options: { readonly instantFormOnly?: boolean } = {},
 ): HardCheck[] {
-  const rows = gates.map(oneGate).filter((row): row is HardCheck => row !== null)
+  const applicable = options.instantFormOnly ? gates.filter((gate) => !setAsideForInstantForm(gate)) : gates
+  const setAside = applicable.length < gates.length
+  const rows = applicable.map(oneGate).filter((row): row is HardCheck => row !== null)
   const problems = [...rows.filter((row) => row.state !== 'green'), ...extras]
   if (rows.length === 0) {
     return pack([
@@ -107,7 +120,9 @@ export function hardChecksForGoLive(
     return [{
       label: '开投前十道检查',
       state: 'green',
-      reason: allTen ? '十道都是绿灯' : '适用的检查都是绿灯',
+      reason: setAside
+        ? '适用的检查都是绿灯；官网表单匹配分与这条广告无关，没算在内'
+        : allTen ? '十道都是绿灯' : '适用的检查都是绿灯',
     }]
   }
   return pack(problems)

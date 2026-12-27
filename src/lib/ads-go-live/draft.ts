@@ -4,7 +4,7 @@
  * Optional `accountLabel` on the payload is the seam for that draft's account name.
  */
 
-import { inheritedSpendOf, type AdDraft, type InheritedAdSetSpend } from '@/lib/ads-strategy/ad-draft'
+import { inheritedSpendOf, isKnownDraftKind, metaTripletFor, type AdDraft, type InheritedAdSetSpend } from '@/lib/ads-strategy/ad-draft'
 
 const DRAFT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,64}$/
 
@@ -32,6 +32,8 @@ export interface PausedDraftView {
   readonly inheritedSchedule?: boolean
   /** Absolute end time copied from the ad set. Null means that ad set has no end. */
   readonly endTime?: string | null
+  /** New ad set whose leads are captured by a Meta instant form, never by the website form. */
+  readonly instantFormOnly?: boolean
 }
 
 export function goLiveSubjectKey(draftId: string): string | null {
@@ -52,6 +54,16 @@ function idList(value: unknown): string[] | null {
   if (!Array.isArray(value) || value.length === 0) return null
   const ids = value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
   return ids.length === value.length ? ids : null
+}
+
+/**
+ * True only when the draft names its instant form and this draft created the ad set.
+ * A reused ad set may optimise for something else, so it never qualifies.
+ */
+function usesInstantFormOnly(body: Record<string, unknown> | null, reusedAdSet: boolean): boolean {
+  const kind = body ? text(body.kind) : null
+  if (!body || !kind || reusedAdSet || !text(body.leadFormId) || !isKnownDraftKind(kind)) return false
+  return metaTripletFor(kind).destinationType === 'ON_AD'
 }
 
 export function parsePausedDraft(payload: unknown): PausedDraftView | null {
@@ -80,6 +92,7 @@ export function parsePausedDraft(payload: unknown): PausedDraftView | null {
     accountLabel: text(row.accountLabel),
     inheritedSchedule: Boolean(spend),
     ...(spend && spend.endTime !== undefined ? { endTime: spend.endTime } : {}),
+    ...(usesInstantFormOnly(body, reusedAdSet) ? { instantFormOnly: true } : {}),
     ids: !multiSet && campaignId && adSetId && adIds
       ? {
           campaignId,

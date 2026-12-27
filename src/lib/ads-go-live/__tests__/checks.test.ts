@@ -149,6 +149,45 @@ describe('go-live hard checks', () => {
     expect(checks[7]?.state).toBe('red')
   })
 
+  describe('website form match score on an instant-form ad', () => {
+    const KEY = 'tracking.lead_event_quality'
+    const withScore = (status: string, checkedAt = hoursAgo(1), other: Record<string, string> = {}) => gatesFromReceipt({
+      receipt: {
+        checkedAt,
+        gates: PREFLIGHT_GATE_KEYS.map((key) => ({
+          key, status: key === KEY ? status : other[key] ?? 'green', reason: '记下了',
+        })),
+      },
+      now: NOW,
+    })
+    const FORM = { instantFormOnly: true }
+
+    it.each(['green', 'yellow', 'gray'])('does not block on a fresh %s score and says it was left out', (status) => {
+      const checks = hardChecksForGoLive(withScore(status), [], FORM)
+      expect(checks).toHaveLength(1)
+      expect(checks[0]?.state).toBe('green')
+      expect(checks[0]?.reason).toContain('没算在内')
+    })
+
+    it.each(['yellow', 'gray'])('still blocks every other ad on a %s score', (status) => {
+      expect(hardChecksForGoLive(withScore(status), [])[0]?.state).not.toBe('green')
+    })
+
+    it('still blocks when the score is red, missing, or stale', () => {
+      expect(hardChecksForGoLive(withScore('red'), [], FORM)[0]?.state).toBe('red')
+      const absent = withScore('green').map((gate) => gate.key === KEY ? { ...gate, status: 'missing' as const } : gate)
+      expect(hardChecksForGoLive(absent, [], FORM)[0]?.state).toBe('unread')
+      const stale = withScore('gray').map((gate) => gate.key === KEY ? { ...gate, stale: true } : gate)
+      expect(hardChecksForGoLive(stale, [], FORM)[0]?.state).toBe('unread')
+    })
+
+    it.each(PREFLIGHT_GATE_KEYS.filter((key) => key !== KEY))('still blocks when %s is gray', (key) => {
+      const checks = hardChecksForGoLive(withScore('gray', hoursAgo(1), { [key]: 'gray' }), [], FORM)
+      expect(checks).toHaveLength(1)
+      expect(checks[0]?.state).toBe('unread')
+    })
+  })
+
   it('does not name a client', () => {
     const text = JSON.stringify(hardChecksForGoLive(
       gatesFromReceipt({ receipt: receipt('red', hoursAgo(1)), now: NOW }),
