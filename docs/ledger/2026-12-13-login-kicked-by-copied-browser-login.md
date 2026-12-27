@@ -9,6 +9,8 @@ done_ref: pr:4232
 source: session:2567514d
 verify_by: 2026-12-27
 verify_how: 查老版 ME 正式库 12-13 之后的登录日志（auth_logs），数 error_code 是 refresh_token_already_used 的条数。一条都没有 = 结论站得住，翻 verified。有的话，按日志里的凭证编号查它和当时有效那张差几代：隔了很多代 = 又是两个浏览器共用登录，结论仍成立；只差一到两代 = 可能是中间件缺陷造成的，翻 failed 并开改动单修 src/middleware.ts。日志只留几天，过期读不到就写「读不到」，不当成没有。
+last_checked: 2026-12-27
+check_note: 判不了：老版 ME 正式库 auth.audit_log_entries 12-13 起 0 行（整张表空，refresh_token_already_used 的 0 条不能当「没有」），日志接口只能看最近 24 小时。需要另一种读认证日志的办法或延期
 ---
 起因：统筹 169 让查 src/middleware.ts 的管理员等 4 条放行分支：换出来的新登录凭证没带给浏览器，会不会让人掉登录。
 缺陷是真的：本机跑中间件，管理员分支换新凭证那一刻，带给浏览器的新凭证是 0 张。但它自己不会让人掉登录：Supabase 文档写明，拿「当前有效那张的上一张」来换，会把有效的那张再给一次。代价只是多换几次。
