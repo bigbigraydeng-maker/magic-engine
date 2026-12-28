@@ -202,3 +202,17 @@
 - 证据：`src/lib/seo-meta/cycle/gate.ts` 的 `deriveTopicMatchedKeyword`（先按命中词数、再按曝光排序，只取第一个）；生产库 `gsc_query_page_daily`，该页、`day` 2026-11-22～12-19 按词汇总；`cron_run_logs` `job_name='seo-meta-cycle-step3-prescribed'` 11-30、12-07、12-21 的 `failures[]` / `passed[].evidence`（2026-12-22 取数）。
 - 建议的规则或检查：选中的词查不到数据时，按顺序试同页下一个主题词（最多 2 到 3 个，控制付费查询次数），或在排序里加曝光下限；回归测试用这组真实数字（321 对 11）。
 - 与现有手册关系：印证本候选区 12-15 第 2 条（长尾词压过大词；新后果：不只是盯错词，而是整页放弃）；补充 playbook-seo-general.md 第九节。
+
+## 2026-12-29 · 周循环第 2 周回到零：W53 九个候选 0 过闸，其中 4 页和上周一模一样、本来就改不了
+- 层级：客户·CTS（单客户候选；周循环和回执代码是所有客户共用的）
+- 发生了什么：W53（12-28）第 3 步 9 个候选过闸 0 个，第 4 步 `proposals=[]`、`applied=[]`，`seo_meta_log` 过去 7 天新增 0 行。9 个失败原因：被「另一个自家页面在排」拦 3、受保护页 2（`china-visa-guide-for-new-zealanders`、`china-tours-from-new-zealand`）、数据文件里找不到 2（`visa-requirements`、`xian-city-wall-travel-guide`）、没有本页专属关键词 2（`sichuan-hot-pot-tradition`、`hongyadong-chongqing`）。受保护页 + 找不到文件的 4 页，和 W52 失败清单里的同名页完全重复（受保护页 W52 还多一个 `china-tours`），连续两周白占名额。W51 过闸 2 页、上线 1 页之后，W52、W53 连续 2 周回到 0 过闸。
+- 证据：生产库 `cron_run_logs`，`job_name='seo-meta-cycle-step3-prescribed'` 与 `'seo-meta-cycle-step4-applied'`，`started_at` 2026-12-21 / 2026-12-28 的 `summary.failures[]`、`proposals[]`；`seo_meta_log` `created_at > now()-7 days` 计数 0（2026-12-29 取数）。
+- 建议的规则或检查：「受保护页」「数据文件里找不到」在选候选那一步就当黑名单排除（这两类不需要任何付费查询就能判定），名额留给能过闸的页；候选里同一个页面连续 2 周因「改不了」类原因失败，自动从下周候选里剔除并写进回执。
+- 与现有手册关系：印证本候选区 12-22 第 1 条建议（新数字：W53 受保护 + 找不到文件共 4/9，其中 4 页与 W52 同名重复）。
+
+## 2026-12-29 · 「另一个自家页面在排」拦截从每周 ≤1 页涨到 3 页，排的都是首页：新一类连锁拦截
+- 层级：客户·CTS（单客户候选；目前只在 CTS 看到，是否通用未验证）
+- 发生了什么：第 3 步原因 `serp_shows_different_own_page_ranking` 在 W45–W52 每周最多 1 页（W45 `how-many-days-in-chongqing`、W51 `forbidden-city-travel-guide`）；W53 一周就 3 页：`liziba-monorail-chongqing-guide`（词 `chongqing liziba monorail station`）、`liziba-station-chongqing-guide`（`liziba station chongqing`）、`forbidden-city-travel-guide`（`forbidden city guide`），回执详情里在排的「另一个自家页面」都是首页 `https://www.ctstours.co.nz/`。故宫页在 W50 用 `forbidden city` 过了闸，W51、W53 换成 `forbidden city guide` 都被首页拦下。首页排在这些长尾词上，意味着改博客页标题的好处很可能被首页分走；也可能是目标词选得太宽，本次没有查实。
+- 证据：生产库 `cron_run_logs`，`job_name='seo-meta-cycle-step3-prescribed'`，2026-11-02 至 2026-12-28 共 7 条记录中含该原因的 `failures[]`（2026-12-29 取数）；W45、W51 为 1 页，W53 为 3 页。
+- 建议的规则或检查：选词时若 SERP 里排在前面的是首页，直接换同页下一个主题词（与 12-22 第 2 条「选词查不到数据就换词」做成同一个换词循环），首页占位的页另列为「要先看首页是否该让位」，不当成改标题失败；回归测试用 W53 这 3 页的真实词。
+- 与现有手册关系：补充本候选区 11-03 第 3 条（李子坝三页互相拦；这次拦的是首页）；与 12-22 第 2 条共用换词建议。
