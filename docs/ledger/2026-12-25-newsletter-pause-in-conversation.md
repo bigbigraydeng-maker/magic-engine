@@ -2,15 +2,15 @@
 id: 2026-12-25-newsletter-pause-in-conversation
 title: 客人正在和我们书面往来时暂停收群发信，30 天没往来自动放回；先只列名单，PM 点头才真的打标记
 status: done
-owner: agent
+owner: pm
 decided_on: 2026-12-25
 source: session:f36a1196
 verify_by: 2026-12-26
 verify_how: 只读查 cron_run_logs 里 mailchimp-conversation-pause 的回执：开了试跑后每天一条、dry_run 为 true、write 全是 would，抽 5 位核对往来记录没有把退信、自动回复或我们单方面发信算成往来；没开开关就写明，不算失败
 done_on: 2026-12-25
 done_ref: pr:4395
-last_checked: 2026-12-27
-check_note: 12-25 试跑一条（dry_run=true，47 条 would）、12-26 已转正式运行（失败 0，见 12-26 卡）；每天一条只满两天、抽 5 位核往来记录仍没做，判不了，不算不成
+last_checked: 2026-12-28
+check_note: 第二次判不了：夜巡连不上老版 ME 正式库里的 cron_run_logs（ChinaTravel 库无此表），抽 5 位核往来记录没做；需要有库权限的窗口核，或 PM 定延期
 ---
 PM 12-25 在卡片上选「做，30 天没往来放回」，并要求先看名单、点头后才真的打标记。
 代码 src/lib/mailchimp/conversation-pause.ts；开关 leads_config.newsletter_pause，没开就不碰这个客户。
