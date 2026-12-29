@@ -13,5 +13,5 @@ done_ref: pr:4431
 PM 12-29 点名三家归档，并说「CTS 留在老版 ME 不要动」。
 归档沿用客户状态 churned，不改数据库结构；资料全留，可恢复。功能已上线（platform 359）。
 三家当天都已归档。PM 回「开始搬」后，Roman Hu 与 Oztop 的历史资料经 platform 362 的程序搬入，线上内容与演练逐条一致；老版资料没删，老版 Roman Hu 也改成已归档。
-到期核 Roman Hu、Oztop 与 CYHB 同一判据。归档时一起停广告另见 platform 363，还没上线。
+到期核 Roman Hu、Oztop 与 CYHB 同一判据。归档时可一起停广告（platform 363，394378bc）同日经 PM 同意上线，还没在真实账户上停过广告，第一次用要在旁边核对。
 EV Expo 等其他已停客户没被点名，不擅自处理。
