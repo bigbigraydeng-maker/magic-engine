@@ -42,6 +42,7 @@ import type { LeadFollowupItemKind } from './lead-followup-items'
 import type { CatalogueFollowupItemKind } from './catalogue-followup-items'
 import type { CatalogueAskItemKind } from './catalogue-ask-items'
 import type { AiPickupWaitingItemKind } from './ai-pickup-waiting-items'
+import type { CrmWaitingItemKind } from './crm-waiting-items'
 import type { TriggeredSendItemKind } from './triggered-send-items'
 import type { AdsAutonomyItemKind } from './ads-autonomy-items'
 import type { AdsRuleFindingItemKind } from './ads-rule-finding-items'
@@ -104,6 +105,9 @@ export const NEVER_DROP_KINDS = new Set<ManualItemKind>([
   // lead_followup_due：链接是登录后台页，探活易判成坏链接；这条丢了 = 有人填了表没人知道。
   'lead_followup_due',
   'lead_followup_check_failed',
+  // crm_guest_waiting：同上，登录后台页；丢了 = 客人等了两天没人知道。
+  'crm_guest_waiting',
+  'crm_guest_waiting_check_failed',
   // ME 自己发出的信（triggered-send-items.ts）：链接都是要登录的 CRM 页，探活多半判成坏链接。
   //   投诉、结果不明、系统停了自动发信都是不能静默消失的事；「没算出来」那条正是防静默的。
   'triggered_send_unknown_outcome',
@@ -456,6 +460,7 @@ export type ManualItemKind =
   | CatalogueAskItemKind
   /** 有客人符合「交给 AI」的规则在等放行、最近几天没人放行 / 这一栏没算出来 */
   | AiPickupWaitingItemKind
+  | CrmWaitingItemKind
   /** ME 自己发出的信：结果不明 / 硬退信 / 投诉 / 回执没回来 / 钥匙出错 / 系统自动停了授权 / 这一栏没算出来 */
   | TriggeredSendItemKind
   /** Magic Bridge 全平台免费额度用到 80% 以上 —— 要不要加额度由 PM 定 */

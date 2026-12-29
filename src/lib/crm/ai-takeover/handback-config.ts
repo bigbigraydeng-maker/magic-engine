@@ -40,3 +40,8 @@ export function readHandbackSettings(leadsConfig: unknown): HandbackSettings | n
   if (quietDays === null || waitingHours === null || dailyMax === null || timeZone === null) return null
   return { mode: raw.mode, aiDailyUsd: usd, quietDays, waitingHours, dailyMax, timeZone }
 }
+
+/** Does this client also want "waiting longer than `waiting_hours`" in the PM's daily to-do? Off unless written as true. */
+export function reportsWaiting(leadsConfig: unknown): boolean {
+  return (leadsConfig as { ai_handback?: { report_waiting?: unknown } | null } | null)?.ai_handback?.report_waiting === true
+}
