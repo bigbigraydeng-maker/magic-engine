@@ -384,6 +384,16 @@ describe('generateFollowUpDraft', () => {
       const again = await checkFollowUpLetter('c1', 'p1', { subject: r.draft.subject, body: r.draft.body }, { now })
       expect(again.ok && again.checks.filter((c) => c.status === 'fail')).toEqual([])
     })
+    it('a letter step adds its purpose; without the personal voice the step is refused before the AI runs', async () => {
+      tables.clients = { leads_config: voiced, country: 'NZ' }
+      const askLetter = answer('You asked about an easy pace.\n\nIs it the walking, or the language?')
+      const r = await generateFollowUpDraft('c1', 'p1', { now, askLetter, step: 'day21', loadRecord: async () => 'GUEST mail: an easy pace please' })
+      expect(r.ok).toBe(true)
+      expect(askLetter.mock.calls[0][0]).toContain('deal with what holds them back')
+      tables.clients = { leads_config: leads, country: 'NZ' }
+      expect(await generateFollowUpDraft('c1', 'p1', { now, askLetter, step: 'day7' })).toMatchObject({ ok: false, reason: 'not_configured' })
+      expect(askLetter).toHaveBeenCalledTimes(1)
+    })
     it('the release check holds the same rules, whoever typed the words; the letter after a call is not held to them', async () => {
       tables.clients = { leads_config: voiced, country: 'NZ' }
       const check = async (line: string, id: string, postCall = false) => {

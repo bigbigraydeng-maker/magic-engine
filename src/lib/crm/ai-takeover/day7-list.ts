@@ -13,14 +13,18 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { fetchAll } from '@/lib/supabase-paginate'
 import { uuidFromSeed } from '@/lib/crm/stable-uuid'
 import type { ComposePreview } from '@/lib/microsoft/mail-send-new'
-import { day7Status, type Day7Status } from './day7'
+import type { LetterStep } from '@/lib/crm/email-compose/personal-letter'
+import { day7Status, handedBackStatus, type Day7Status } from './day7'
+import { lastContactAt } from './handback'
 import { loadClientInputs, stopDecisionFor, stopLineContext } from './stop-line-run'
 
 export interface Day7Row {
   contactId: string
   name: string
-  /** Client-local calendar days since the catalogue went out. */
+  /** Client-local calendar days since the catalogue went out, or since the last contact with a handed-back guest. */
   day: number
+  /** Set for guests handed back from staff: which of their two letters. Missing = follows up the catalogue. */
+  step?: LetterStep
   status: 'ready' | 'cannot_send'
   recipient: string | null
   sentLast7Days: number | null
@@ -39,8 +43,10 @@ export interface Day7ListDeps {
   timeZone: string
   /** contactId → latest human click on a link in a mail we sent (60 days). Throws on a read error. */
   loadLastClicks(): Promise<Map<string, string>>
-  /** contactId → latest send of ours in the send log (pending or sent) for these guests. Throws on a read error. */
-  loadLastSends(contactIds: readonly string[]): Promise<Map<string, string>>
+  /** contactId → every send of ours in the send log (pending or sent) for these guests. Throws on a read error. */
+  loadSendTimes(contactIds: readonly string[]): Promise<Map<string, string[]>>
+  /** contactId → request ids of the AI letters released to them. Throws on a read error. */
+  loadReleasedLetters(contactIds: readonly string[]): Promise<Map<string, Set<string>>>
   loadNames(ids: string[]): Promise<Map<string, string>>
   compose(contactId: string): Promise<ComposePreview>
 }
@@ -52,8 +58,17 @@ export function day7RequestId(contactId: string, since: string): string {
   return uuidFromSeed(`day7-followup:${contactId}:${Date.parse(since)}`)
 }
 
+/** The second letter to a handed-back guest is another letter: its own id, just as fixed. */
+export function day21RequestId(contactId: string, since: string): string {
+  return uuidFromSeed(`day21-followup:${contactId}:${Date.parse(since)}`)
+}
+
+function latest(times: readonly string[]): string | null {
+  return times.reduce<string | null>((best, t) => (best === null || Date.parse(t) > Date.parse(best) ? t : best), null)
+}
+
 function emptyCounts(): Record<Day7Status, number> {
-  return { due: 0, not_yet: 0, past_30: 0, stopped: 0, clicked: 0, already_written: 0 }
+  return { due: 0, waiting_second: 0, not_yet: 0, past_30: 0, stopped: 0, clicked: 0, already_written: 0 }
 }
 
 async function checkMail(rows: Day7Row[], deps: Day7ListDeps): Promise<void> {
@@ -73,27 +88,33 @@ export async function loadDay7List(sb: SupabaseClient, clientId: string, deps: D
   const inputs = await loadClientInputs(sb, clientId)
   const ctx = stopLineContext(inputs)
   const ids = inputs.guests.map((g) => g.id)
-  const [clicks, sends] = await Promise.all([deps.loadLastClicks(), deps.loadLastSends(ids)])
+  const [clicks, sends, released] = await Promise.all([deps.loadLastClicks(), deps.loadSendTimes(ids), deps.loadReleasedLetters(ids)])
   const counts = emptyCounts()
-  const due: Array<{ contactId: string; day: number; since: string }> = []
+  const due: Array<{ contactId: string; day: number; since: string; step?: LetterStep }> = []
   for (const g of inputs.guests) {
-    const v = day7Status({
+    const touches = ctx.touchesOf.get(g.id) ?? []
+    const sendTimes = sends.get(g.id) ?? []
+    const facts = {
       since: g.ai_takeover_since,
-      touches: ctx.touchesOf.get(g.id) ?? [],
+      touches,
       lastClickAt: clicks.get(g.id) ?? null,
-      lastSendAt: sends.get(g.id) ?? null,
       // A stage missing from the client's stage list cannot be judged: leave the guest to staff (魏征 R2 P2).
       stopped: stopDecisionFor(g, ctx, now) !== null || (g.stage !== null && g.stage !== '' && !ctx.stageOf.has(g.stage)),
       timeZone: deps.timeZone,
-    }, now)
+    }
+    const handedBack = (ctx.handedBack.get(g.id) ?? []).includes(Date.parse(g.ai_takeover_since))
+    const v = handedBack
+      ? handedBackStatus({ ...facts, sendTimes, lastContactAt: lastContactAt(touches, g.ai_takeover_since), firstReleased: released.get(g.id)?.has(day7RequestId(g.id, g.ai_takeover_since)) === true }, now)
+      : day7Status({ ...facts, lastSendAt: latest(sendTimes) }, now)
     counts[v.status] += 1
-    if (v.status === 'due') due.push({ contactId: g.id, day: v.day, since: g.ai_takeover_since })
+    if (v.status === 'due') due.push({ contactId: g.id, day: v.day, since: g.ai_takeover_since, ...(v.step ? { step: v.step } : {}) })
   }
   due.sort((a, b) => Date.parse(a.since) - Date.parse(b.since))
   const names = await deps.loadNames(due.map((d) => d.contactId))
   const rows: Day7Row[] = due.map((d) => ({
-    contactId: d.contactId, name: names.get(d.contactId) || '（没名字）', day: d.day,
-    status: 'cannot_send', recipient: null, sentLast7Days: null, message: null, requestId: day7RequestId(d.contactId, d.since),
+    contactId: d.contactId, name: names.get(d.contactId) || '（没名字）', day: d.day, ...(d.step ? { step: d.step } : {}),
+    status: 'cannot_send', recipient: null, sentLast7Days: null, message: null,
+    requestId: d.step === 'day21' ? day21RequestId(d.contactId, d.since) : day7RequestId(d.contactId, d.since),
   }))
   await checkMail(rows, deps)
   return { rows, counts }
@@ -101,28 +122,15 @@ export async function loadDay7List(sb: SupabaseClient, clientId: string, deps: D
 
 const ID_CHUNK = 100
 
-/** contactId → latest pending / sent e-mail of ours in the send log (`conversation_outbound_log`), for these guests. */
-export async function loadLastSendsFromLog(sb: SupabaseClient, clientId: string, contactIds: readonly string[]): Promise<Map<string, string>> {
-  const out = new Map<string, string>()
+/** contactId → the request ids of the AI letters released to these guests (`crm_ai_letters`, written before each send). */
+export async function loadReleasedLetterIds(sb: SupabaseClient, clientId: string, contactIds: readonly string[]): Promise<Map<string, Set<string>>> {
+  const out = new Map<string, Set<string>>()
   for (let i = 0; i < contactIds.length; i += ID_CHUNK) {
-    const convos = await fetchAll<{ id: string; contact_id: string }>((from, to) =>
-      sb.from('conversations').select('id, contact_id').eq('client_id', clientId).eq('channel', 'email')
+    const rows = await fetchAll<{ id: string; contact_id: string; request_id: string }>((from, to) =>
+      sb.from('crm_ai_letters').select('id, contact_id, request_id').eq('client_id', clientId).not('request_id', 'is', null)
         .in('contact_id', contactIds.slice(i, i + ID_CHUNK)).order('id', { ascending: true }).range(from, to),
     )
-    const owner = new Map(convos.map((c) => [c.id, c.contact_id]))
-    for (let j = 0; j < convos.length; j += ID_CHUNK) {
-      const logs = await fetchAll<{ id: string; conversation_id: string; created_at: string }>((from, to) =>
-        sb.from('conversation_outbound_log').select('id, conversation_id, created_at').eq('client_id', clientId)
-          .in('conversation_id', convos.slice(j, j + ID_CHUNK).map((c) => c.id)).in('status', ['pending', 'sent'])
-          .order('id', { ascending: true }).range(from, to),
-      )
-      for (const l of logs) {
-        const contact = owner.get(l.conversation_id)
-        if (contact === undefined) continue
-        const prev = out.get(contact)
-        if (prev === undefined || Date.parse(l.created_at) > Date.parse(prev)) out.set(contact, l.created_at)
-      }
-    }
+    for (const r of rows) out.set(r.contact_id, (out.get(r.contact_id) ?? new Set<string>()).add(r.request_id))
   }
   return out
 }

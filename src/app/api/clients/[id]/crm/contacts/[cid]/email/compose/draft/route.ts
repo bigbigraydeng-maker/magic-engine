@@ -5,6 +5,7 @@
  * 只有「这个人现在能在这里写邮件」（previewCompose 通过）才起草 —— 开关没开、没咨询过、别再联系的人不烧 AI。
  *
  * Body（可选）：{ kind?: 'first' | 'follow_up', surface?: 'drawer' | 'letters_page' | 'day7_page' }。
+ * 'follow_up' 可再带 step?: 'day7' | 'day21'：转回 AI 的客人的两封信（personal-letter.ts）。
  * 不带 kind = 'first'（第一封，原来的行为）；不带 surface = 'drawer'（客人抽屉）。
  * 'follow_up' = 跟进信：多返回「我读了什么」(read) 和写完当场跑的检查 (checks)。
  *
@@ -21,6 +22,7 @@ import { previewCompose } from '@/lib/microsoft/mail-send-new'
 import { createMailNewDeps } from '@/lib/microsoft/mail-send-new-prod'
 import { claimDraftSlot, generateFirstEmailDraft } from '@/lib/crm/email-compose/ai-draft'
 import { generateFollowUpDraft, type FollowUpFailure } from '@/lib/crm/email-compose/follow-up-draft'
+import { isLetterStep, type LetterStep } from '@/lib/crm/email-compose/personal-letter'
 import { parseSurface, recordAiDraft, type AiDraftKind, type AiDraftRecord, type AiLetterSurface } from '@/lib/crm/email-compose/ai-letter-record'
 import { supabaseAdmin } from '@/lib/supabase'
 
@@ -30,7 +32,7 @@ interface RouteParams {
 
 type DraftKind = AiDraftKind
 
-async function readRequest(req: NextRequest): Promise<{ kind: DraftKind; surface: AiLetterSurface } | null> {
+async function readRequest(req: NextRequest): Promise<{ kind: DraftKind; surface: AiLetterSurface; step?: LetterStep } | null> {
   let raw: string
   try {
     raw = await req.text()
@@ -41,11 +43,12 @@ async function readRequest(req: NextRequest): Promise<{ kind: DraftKind; surface
   try {
     const parsed: unknown = JSON.parse(raw)
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
-    const { kind, surface } = parsed as { kind?: unknown; surface?: unknown }
+    const { kind, surface, step } = parsed as { kind?: unknown; surface?: unknown; step?: unknown }
     const where = parseSurface(surface)
     if (where === null) return null
+    if (step !== undefined && (!isLetterStep(step) || kind !== 'follow_up')) return null
     if (kind === undefined || kind === 'first') return { kind: 'first', surface: where }
-    if (kind === 'follow_up') return { kind: 'follow_up', surface: where }
+    if (kind === 'follow_up') return { kind: 'follow_up', surface: where, ...(isLetterStep(step) ? { step } : {}) }
     return null
   } catch {
     return null
@@ -101,7 +104,7 @@ export async function POST(req: NextRequest, { params }: RouteParams): Promise<N
   }
 
   if (asked.kind === 'follow_up') {
-    const result = await generateFollowUpDraft(params.id, params.cid)
+    const result = await (asked.step ? generateFollowUpDraft(params.id, params.cid, { step: asked.step }) : generateFollowUpDraft(params.id, params.cid))
     if (!result.ok) {
       return NextResponse.json({ error: result.message, reason: result.reason }, { status: FOLLOW_UP_STATUS[result.reason] })
     }

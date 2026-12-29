@@ -111,6 +111,13 @@ function readTimes(input: HandbackInput): Times | null {
   return t
 }
 
+/** The last real contact with the guest, on either side, up to `untilIso` (newsletters and machine mail are not contact). */
+export function lastContactAt(touches: readonly HandbackTouch[], untilIso: string): string | null {
+  const until = new Date(untilIso)
+  const t = readTimes({ now: until, doNotContact: false, eligible: true, booked: false, qualifiedStage: false, retail: true, hasEmail: true, staffTookBackAt: null, touches: touches.filter((x) => Date.parse(x.occurred_at) <= until.getTime()) })
+  return t !== null && Number.isFinite(t.activity) ? new Date(t.activity).toISOString() : null
+}
+
 export function gateHandback(input: HandbackInput, cfg: HandbackConfig = DEFAULT_HANDBACK_CONFIG): HandbackGate {
   if (!input.retail) return { hold: 'not_retail' }
   if (input.doNotContact) return { hold: 'not_eligible' }

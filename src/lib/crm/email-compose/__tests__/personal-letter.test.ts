@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
 import { tour } from '@/lib/crm/email-templates/__tests__/fixtures'
-import { askForLetter, buildPersonalSystemPrompt, personalChecks, renderPersonalUser, tourList, withoutOwnName } from '../personal-letter'
+import { askForLetter, buildPersonalSystemPrompt, personalChecks, renderPersonalUser, stepPurpose, tourList, withoutOwnName } from '../personal-letter'
 
 const best = tour() // Best of China, leaves 11 March 2027
 const gone = tour({ id: 'x', slug: 'x', name: 'China Discovery — Golden China', isActive: false })
@@ -17,6 +17,12 @@ describe('personal letter', () => {
   it('the prompt carries the client, the signer and the length; no client name is written into it', () => {
     const p = buildPersonalSystemPrompt({ business: 'Acme', signer: 'Alex', maxWords: 80 })
     expect(p).toContain('from Alex at Acme'); expect(p).toContain('40 to 80 words'); expect(p).not.toMatch(/CTS|Baker|China/)
+  })
+  it('the two letters PM approved on 12-29 pass our own checks, and each step asks its own question', () => {
+    expect(status('It was good to talk the other week. You mentioned you were still weighing up how long to be away.\n\nDo you have a rough idea: about 10 days, about 15, or 17 and more? Just reply with a number and I’ll tell you which trip I’d look at first.')).toEqual(['pass', 'pass'])
+    expect(status('A quick one from me. Most people who are thinking about China have one thing holding them back: the visa, the language, how much walking there is, or going on their own.\n\nIs it one of those for you? Tell me which and I’ll give you a straight answer.')).toEqual(['pass', 'pass'])
+    expect(stepPurpose('day7', 'FACTS')).toContain('about 10 days, about 15, or 17 and more'); expect(stepPurpose('day7', 'FACTS')).not.toContain('FACTS')
+    expect(stepPurpose('day21', 'CLIENT FACTS: x')).toContain('CLIENT FACTS: x'); expect(stepPurpose('day21', '')).toContain('none on record')
   })
   it('says so when nobody spoke with the guest', () => {
     const u = (spoke: boolean) => renderPersonalUser({ record: 'r', tours: '', today: TODAY, spoke })

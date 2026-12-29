@@ -3,7 +3,8 @@
  * #3965 审查（子牙、魏征）第一轮的修改各有一条测试。
  */
 import { describe, expect, it } from 'vitest'
-import { calendarDays, day7Status, type Day7Input } from '../day7'
+import { calendarDays, day7Status, handedBackStatus, type Day7Input, type HandedBackInput } from '../day7'
+import { lastContactAt } from '../handback'
 import { day7RequestId } from '../day7-list'
 import type { CameBackRow } from '../came-back'
 
@@ -62,5 +63,41 @@ describe('day7RequestId', () => {
     expect(a).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
     expect(day7RequestId('c1', '2026-11-20T01:00:00.000Z')).not.toBe(a)
     expect(day7RequestId('c2', '2026-11-10T01:00:00.000Z')).not.toBe(a)
+  })
+})
+
+describe('handedBackStatus: staff talked with them, then quiet, no catalogue (PM 12-29)', () => {
+  const row = (at: string, p: Partial<CameBackRow> = {}) => ({ ...sent(at), id: at, metadata: { counterparty: 'g@example.com' }, ...p })
+  const h = (p: Partial<HandedBackInput> = {}) => handedBackStatus({
+    since: ago(D), lastContactAt: ago(8 * D), touches: [], lastClickAt: null, sendTimes: [], firstReleased: false, stopped: false, timeZone: TZ, ...p,
+  }, NOW)
+  const first = { since: ago(15 * D), lastContactAt: ago(22 * D), firstReleased: true }
+
+  it('the first letter is due counted from the last contact, not from the mark', () => {
+    expect(h()).toEqual({ status: 'due', day: 8, step: 'day7' })
+    expect(h({ lastContactAt: null }).status).toBe('not_yet')
+    expect(h({ since: ago(31 * D), lastContactAt: ago(40 * D) }).status).toBe('past_30')
+  })
+  it('the second letter: day 21 and 14 days after the first, our own synced copy does not end it', () => {
+    const at = ago(14 * D)
+    expect(h({ ...first, sendTimes: [at], touches: [row(at)] })).toEqual({ status: 'due', day: 22, step: 'day21' })
+    expect(h({ ...first, sendTimes: [ago(13 * D)] }).status).toBe('waiting_second')
+    expect(h({ ...first, lastContactAt: ago(20 * D), sendTimes: [at] }).status).toBe('waiting_second')
+    expect(h({ ...first, since: ago(40 * D), sendTimes: [ago(30 * D)] }).status).toBe('past_30')
+  })
+  it('never a third letter, and none when a person wrote, or when it is not known whether the first went', () => {
+    expect(h({ ...first, sendTimes: [ago(14 * D), ago(D)] }).status).toBe('already_written')
+    expect(h({ ...first, sendTimes: [ago(14 * D)], touches: [row(ago(14 * D)), row(ago(3 * D))] }).status).toBe('already_written')
+    expect(h({ ...first, sendTimes: [ago(14 * D)], firstReleased: false }).status).toBe('already_written')
+    expect(h({ firstReleased: true }).status).toBe('already_written')
+  })
+  it('stopped (they replied, booked …) or opened a letter: back to staff', () => {
+    expect(h({ stopped: true }).status).toBe('stopped')
+    expect(h({ ...first, sendTimes: [ago(14 * D)], lastClickAt: ago(D) }).status).toBe('clicked')
+  })
+  it('the last contact ignores newsletters and whatever came after the mark', () => {
+    const news = row(ago(3 * D), { source: 'mailchimp', metadata: {} })
+    expect(lastContactAt([row(ago(9 * D)), news, row(ago(D / 2))], ago(D))).toBe(ago(9 * D))
+    expect(lastContactAt([news], ago(D))).toBeNull()
   })
 })

@@ -51,7 +51,7 @@ export function buildCrmSectionTabs(clientId: string, section: CrmSectionKey): C
     case 'letters':
       return [
         { key: 'catalogue', label: '发目录', href: `${base}/crm/ai-pickup`, gate: 'templates', title: '发目录', description: '打了没接通、询价 7 天没人打的客人：看一眼，点一次整批发目录交给 AI 跟进。' },
-        { key: 'day7', label: '第 7 天跟进', href: `${base}/crm/day7-followup`, gate: 'templates', title: '第 7 天跟进', description: '发了目录满 7 天还没回应的客人：AI 起草跟进信，你看过再放行。' },
+        { key: 'day7', label: '第 7 天跟进', href: `${base}/crm/day7-followup`, gate: 'templates', title: '第 7 天跟进', description: '发了目录满 7 天还没回应、或从员工转回 AI 的客人：AI 起草跟进信，你看过再放行。' },
         { key: 'quiet', label: '聊过没下文', href: `${base}/crm/followup-letters`, gate: 'templates', title: '聊过没下文', description: '以前联系过、之后没动静的客人：AI 起草跟进信，你看过再放行。' },
         { key: 'auto', label: '自动发的信', href: `${base}/crm/auto-letters`, gate: 'templates', title: '自动发的信', description: '系统自动发给客人的信：看内容、收件人和发送情况（只读，不发信）。' },
         { key: 'postcall', label: '电话后要发的信', href: `${base}/crm/post-call-letters`, gate: 'templates', title: '电话后要发的信', description: '电话里答应了客人下一步：AI 已经按通话写好信，你对着通话要点看过再放行。' },

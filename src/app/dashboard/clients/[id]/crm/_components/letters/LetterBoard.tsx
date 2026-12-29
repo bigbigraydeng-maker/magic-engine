@@ -9,7 +9,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 
 /** One guest on a letter board. `note` is the page's own short line about why this guest is here (shown top right). */
-export interface LetterBoardRow { contactId: string; name: string; note: string; status: 'ready' | 'cannot_send'; recipient: string | null; sentLast7Days: number | null; message: string | null; requestId: string }
+export interface LetterBoardRow { contactId: string; name: string; note: string; status: 'ready' | 'cannot_send'; recipient: string | null; sentLast7Days: number | null; message: string | null; requestId: string; /** Which letter the writer is asked for; missing = the general follow-up. */ step?: 'day7' | 'day21' }
 interface CheckLine { id: string; status: 'pass' | 'warn' | 'fail'; label: string; detail: string }
 interface ReadLine { kind: string; text: string }
 /** `stale` = the person changed the text after the checks ran: the checks no longer describe this text. */
@@ -24,10 +24,10 @@ const CHECK_ICON: Record<CheckLine['status'], string> = { pass: '✓', warn: '�
 const CHECK_TONE: Record<CheckLine['status'], string> = { pass: 'text-green-700', warn: 'text-amber-700', fail: 'text-red-700' }
 
 
-async function requestDraft(clientId: string, contactId: string, surface: LetterBoardSurface): Promise<{ ok: true; draft: Draft } | { ok: false; message: string }> {
+async function requestDraft(clientId: string, contactId: string, surface: LetterBoardSurface, step?: LetterBoardRow['step']): Promise<{ ok: true; draft: Draft } | { ok: false; message: string }> {
   try {
     const res = await fetch(`/api/clients/${clientId}/crm/contacts/${contactId}/email/compose/draft`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'follow_up', surface }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'follow_up', surface, ...(step ? { step } : {}) }),
     })
     const json = (await res.json().catch(() => ({}))) as Partial<Draft> & { error?: string }
     if (!res.ok || !json.subject || !json.body) return { ok: false, message: json.error ?? 'AI 起草失败，稍后再试。' }
@@ -127,7 +127,7 @@ export function LetterBoard({ surface, clientId, listUrl, toBoard, title, intro,
     setBusy(true)
     for (const r of rows.filter((x) => x.status === 'ready' && ['empty', 'draft_failed'].includes(latest(x.contactId).kind))) {
       set(r.contactId, { kind: 'drafting' })
-      const out = await requestDraft(clientId, r.contactId, surface)
+      const out = await requestDraft(clientId, r.contactId, surface, r.step)
       // Never ticked for staff: each letter is read and ticked by a person (PM 11-09, review P1).
       set(r.contactId, out.ok ? { kind: 'drafted', draft: out.draft, ticked: false } : { kind: 'draft_failed', message: out.message })
     }
