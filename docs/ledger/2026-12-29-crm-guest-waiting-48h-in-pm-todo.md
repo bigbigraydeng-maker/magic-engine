@@ -4,7 +4,7 @@ title: 客人在等、满 48 小时没人回，每天在今日待办里报给 PM
 status: decided
 owner: agent
 decided_on: 2026-12-29
-source: session:0196tUC8
+source: pr:4435
 verify_by: 2027-01-08
 verify_how: 只读核：①PR 有没有合并；没合并就写卡在哪，不算失败；②合并后没写 leads_config.ai_handback.report_waiting 的客户，今日待办里没有 crm_guest_waiting；③给 CTS 写成 true 之后的下一个工作日，今日待办有一条，人数和当天 crm-ai-handback 回执里满 48 小时的 waiting、we_owe 对得上（去掉回执之后员工联系过的），抽 5 位对原话确实在等
 ---
