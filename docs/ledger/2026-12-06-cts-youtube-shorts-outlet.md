@@ -2,15 +2,15 @@
 id: 2026-12-06-cts-youtube-shorts-outlet
 title: CTS 工厂片接通 YouTube Shorts——审片通过先私享上传、窗口在工作室挂好纪录片、人点一次「转公开」同时发 Facebook 和 YouTube，七项检查都有证据、读回是公开才算发出
 status: done
-owner: agent
+owner: pm
 decided_on: 2026-12-06
 source: session:2567514d
 verify_by: 2026-12-20
 verify_how: PM 第一次点「公开」后，YouTube 回执是 published，且第二天自测那一行 YouTube 是「通」。查法：youtube_publish_receipts 里 CTS 有 stage=public_step、status=published、no_publish=false 的行，且对应的 staging 行 detail 里有 long_video_link（谁挂的、哪一集、读回文字）；次日社媒自测那一行写「YouTube 通」。到期还没人点过公开 → 只盖章写「还没点过」，不翻 failed
 done_on: 2026-12-07
 done_ref: pr:4101
-last_checked: 2026-12-28
-check_note: 12-27 读到没人点过公开（无 published）；今晚没读到新数据，只盖章不翻 failed
+last_checked: 2026-12-29
+check_note: 12-29 只读查库：还没点过，published 0 条；12-15 起公开步骤 15 次都是定时自动公开（无人点击，按设计不发 YouTube），12-16 起私享上传另有 48 次因固定检查没过被拦。要不要继续追由 PM 定
 ---
 按 §11：频率 中 / IMPACT 高（社媒第 4 站发布）/ 收入 中 → P2。风险 A 级。
 设计说明：docs/specs/2026-12-06-youtube-shorts-outlet.md。
