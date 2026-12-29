@@ -11,4 +11,4 @@ done_on: 2026-12-30
 done_ref: doc:docs/ledger/notes/2026-12-30-me-comment-reply-setup-prompt-merged.md
 ---
 PM 回「要，做」。默认仍不自动回复、投诉转人工、不公开报价；不替客户开开关。
-代码已合进 magic-engine-platform 主干，尚未上线；上线要 PM 本人点头。
+2026-12-30 凌晨已上线（版本 127f74be），真实客户页面还没核。
