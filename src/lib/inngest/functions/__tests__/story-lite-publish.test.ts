@@ -147,6 +147,28 @@ describe('story-lite-publish function', () => {
     expect(out).toEqual({})
   })
 
+  it('🔴 a sweep that breaks half way hands what it already recorded to the run log', async () => {
+    const store = new InMemoryLiteStore()
+    const pack = (id: string) => ({ id, client_id: 'c' }) as never
+    store.listLivePacks = async () => [pack('p1'), pack('p2')]
+    store.getItems = async (packId) => {
+      if (packId === 'p2') throw new Error('db blip')
+      return [{ item_id: 'i1', pack_id: 'p1', client_id: 'c', status: 'PENDING', slot_at: '2099-01-01T00:00:00Z' }] as never
+    }
+    const { fn, finishRun } = build(store)
+    await expect(handlerOf(fn)({ step: fakeStep() })).rejects.toThrow('db blip')
+    expect((finishRun.mock.calls[0][0] as { partialRecords?: unknown[] }).partialRecords).toMatchObject([{ item_id: 'i1' }])
+  })
+
+  it('🔴 a database error with an empty message is still an error, never a completed run', async () => {
+    const store = new InMemoryLiteStore()
+    store.listLivePacks = async () => [{ id: 'p1', client_id: 'c' }] as never
+    store.getItems = async () => { throw { message: '' } }
+    const { fn, finishRun } = build(store)
+    await expect(handlerOf(fn)({ step: fakeStep() })).rejects.toThrow('UNKNOWN_ERROR')
+    expect(finishRun.mock.calls[0][0].error).toBe('UNKNOWN_ERROR')
+  })
+
   it('🔴 a failing sweep closes the run log with the error FIRST, then fails the run loudly', async () => {
     const store = new InMemoryLiteStore()
     store.listLivePacks = async () => {

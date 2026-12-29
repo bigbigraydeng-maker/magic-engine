@@ -14,6 +14,8 @@ export interface GraphErrorBody {
   message?: string
   code?: number
   error_subcode?: number
+  error_user_title?: string
+  error_user_msg?: string
 }
 
 export interface GraphResponseBody {
@@ -120,7 +122,8 @@ export async function requestGraph(input: {
 
   const parsed = (await res.json().catch(() => null)) as GraphResponseBody | null
   if (!res.ok || parsed?.error) {
-    const detail = parsed?.error?.message ?? `HTTP ${res.status}`
+    const explained = [parsed?.error?.error_user_title, parsed?.error?.error_user_msg].filter(Boolean).join(': ')
+    const detail = [parsed?.error?.message ?? `HTTP ${res.status}`, explained].filter(Boolean).join(' | ')
     throw new PagePublishError(`${input.label}: ${redactSecrets(detail, input.secrets)}`, {
       // A 2xx that carries an error body is not a clear refusal — treat as unknown.
       certainty: res.ok ? 'unknown' : classifyPublishFailure(res.status, parsed?.error),

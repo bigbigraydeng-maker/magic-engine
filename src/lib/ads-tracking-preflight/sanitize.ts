@@ -72,8 +72,8 @@ function redactKnown(text: string, secrets: readonly string[]): string {
  * @param secrets 调用方明确知道的密钥值。先精确抹掉它们，再按形状抹，最后才截断——
  *   顺序不能反：先截断的话，密钥可能被拦腰切开，剩下的半截就认不出来了。
  */
-export function sanitizeError(err: unknown, secrets: readonly string[] = []): string {
+export function sanitizeError(err: unknown, secrets: readonly string[] = [], maxChars: number = MAX_ERROR_CHARS): string {
   const text = redactKnown(extractText(err), secrets)
   const cleaned = replaceSecrets(text).replace(CONTROL_RE, ' ').trim()
-  return cleaned.slice(0, MAX_ERROR_CHARS)
+  return cleaned.slice(0, maxChars)
 }
