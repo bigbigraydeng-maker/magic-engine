@@ -14,3 +14,18 @@ test('changed content or scope never overwrites an existing record',()=>{
 test('repeated merging never duplicates a file',()=>{
  const first=mergeCatalog({assets:[]},[record]);const second=mergeCatalog(first.catalog,[record]);assert.equal(second.added,0);assert.equal(second.catalog.assets.length,1);
 });
+test('a provisional bare-file receipt never blocks or downgrades a classified record',()=>{
+ const bare={...record,scope:'unclassified',company:null,source:'unknown',tags:{subject:['unclassified']}};
+ const result=mergeCatalog({assets:[record]},[bare]);
+ assert.equal(result.skipped,1);assert.equal(result.catalog.assets[0].scope,'enterprise');assert.equal(result.catalog.assets[0].company,'cts');
+ const legacy={...record};delete legacy.scope;delete legacy.company;
+ assert.equal(mergeCatalog({assets:[legacy]},[bare]).skipped,1);
+});
+test('a new file seen both bare and classified is added once with its classification',()=>{
+ const bare={...record,scope:'unclassified',company:null,source:'unknown'};
+ const result=mergeCatalog({assets:[]},[bare,record]);
+ assert.equal(result.catalog.assets.length,1);assert.equal(result.catalog.assets[0].scope,'enterprise');
+});
+test('a provisional receipt with different content still fails closed',()=>{
+ assert.throws(()=>mergeCatalog({assets:[record]},[{...record,scope:'unclassified',company:null,source:'unknown',sha256:'other'}]));
+});

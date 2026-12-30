@@ -55,6 +55,6 @@ if(mode==='status'){
  createServer((req,res)=>req.url?.startsWith('/api/inngest')?handler(req,res):(res.statusCode=404,res.end())).listen(8391,'127.0.0.1',()=>console.log('Local Inngest receiver listening on8391'));
 }else if(mode==='watch'||mode==='watch-local'){
  let running=false;
- const tick=async()=>{if(running)return;running=true;try{await scan(mode==='watch');}catch{console.error('Intake scan failed; records retained');}finally{running=false;}};
+ const tick=async()=>{if(running)return;running=true;try{await scan(mode==='watch');}catch(error){console.error(`Intake scan failed; records retained: ${error instanceof Error?error.message:String(error)}`);}finally{running=false;}};
  await tick();setInterval(tick,30000);
 }else await scan(false);
