@@ -106,6 +106,20 @@ export function resolveLocalPackRank(
 }
 
 /**
+ * AI Overview 来源里有没有客户自己的网站。
+ * host 全等或以 ".{clientRoot}" 结尾 —— 裸 includes 会把
+ * "myctstours.co.nz.evil.com" 或路径里提到域名的第三方页当成引用（魏征 🟡3）
+ */
+export function isClientCited(sources: string[], clientDomain: string): boolean {
+  const clientRoot = domainRoot(clientDomain)
+  if (clientRoot.length === 0) return false
+  return sources.some(url => {
+    const host = domainRoot(url)
+    return host === clientRoot || host.endsWith(`.${clientRoot}`)
+  })
+}
+
+/**
  * SERP 结果 → serp_ai_overview_snapshots 一行。
  * snapshot_date 用关键词快照的真实日期（不是"今天"）——步 1 当周瞬时 0 词时
  * 关键词来自上周快照，用今天当键会让 local_pack_rank 回写静默匹配 0 行（魏征 🔴2），
@@ -118,18 +132,11 @@ export function buildSerpSnapshotRow(
   snapshotDate: string,
   measuredAt: Date,
 ): SerpSnapshotRow {
-  const clientRoot = domainRoot(client.domain)
-
   const citedSources = serp.ai_overview_sources.filter(Boolean)
   const hasAiOverview = serp.ai_overview_text !== null || citedSources.length > 0
-  // host 全等或以 ".{clientRoot}" 结尾 —— 裸 includes 会把
-  // "myctstours.co.nz.evil.com" 或路径里提到域名的第三方页当成引用（魏征 🟡3）
-  const clientCited =
-    clientRoot.length > 0 &&
-    citedSources.some(url => {
-      const host = domainRoot(url)
-      return host === clientRoot || host.endsWith(`.${clientRoot}`)
-    })
+  // 来源里还有谷歌跳转链接时，这里的 false 只是"没认出来"，
+  // 由 ai-overview-citations.ts 还原后重算。
+  const clientCited = isClientCited(citedSources, client.domain)
 
   const topOrganicDomains = Array.from(
     new Set(serp.organic_results.map(r => domainRoot(r.url)).filter(Boolean)),

@@ -129,6 +129,23 @@ describe('getSerpPage', () => {
     expect(result.ai_overview_sources).toContain('https://www.nz-tourism.com/when-is-the-best-time-to-visit-new-zealand/')
   })
 
+  it('falls back to per-element references when the top-level list is empty', async () => {
+    mockFetch.mockReturnValue(makeMockResponse([
+      {
+        type: 'ai_overview',
+        references: null,
+        items: [
+          { text: 'A', references: [{ url: 'https://a.com/1' }, { url: 'https://b.com/2' }] },
+          { text: 'B', references: [{ url: 'https://a.com/1' }] },
+        ],
+      },
+    ]))
+
+    const result = await getSerpPage('x', 'nz')
+
+    expect(result.ai_overview_sources).toEqual(['https://a.com/1', 'https://b.com/2'])
+  })
+
   it('reports no AI Overview when the SERP has none', async () => {
     mockFetch.mockReturnValue(makeMockResponse([{ type: 'organic', rank_absolute: 1, url: 'https://a.com' }]))
 
