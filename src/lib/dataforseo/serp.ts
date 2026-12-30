@@ -232,8 +232,12 @@ export async function getSerpPage(
           address?:               string | null
           // type 'ai_overview' (verified against a live response 2026-10-05):
           // text lives in items[].text, sources in top-level references[].
+          // Elements can also carry their own references[], read as a fallback.
           markdown?:              string | null
-          items?:                 Array<{ text?: string | null }> | null
+          items?:                 Array<{
+            text?:       string | null
+            references?: Array<{ url?: string | null }> | null
+          }> | null
           references?:            Array<{ url?: string | null }> | null
         }>
       }>
@@ -278,8 +282,11 @@ export async function getSerpPage(
     .filter(Boolean)
     .join('\n\n')
   const aiOverviewText    = aiItem ? (aiBody || aiItem.markdown || null) : null
+  const aiReferences = aiItem?.references?.length
+    ? aiItem.references
+    : (aiItem?.items ?? []).flatMap(e => e.references ?? [])
   const aiOverviewSources = Array.from(new Set(
-    (aiItem?.references ?? []).map(r => r.url ?? '').filter(Boolean),
+    aiReferences.map(r => r.url ?? '').filter(Boolean),
   ))
 
   const localPack = items

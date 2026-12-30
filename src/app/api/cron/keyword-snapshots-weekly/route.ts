@@ -11,6 +11,10 @@ import {
   type SerpCaptureResult,
 } from '@/lib/seo-intelligence/serp-capture'
 import {
+  repairAiOverviewCitations,
+  type CitationRepairResult,
+} from '@/lib/seo-intelligence/ai-overview-citations'
+import {
   parseWatchKeywords,
   snapshotWatchedKeywordsForClient,
   type WatchSnapshotResult,
@@ -27,6 +31,9 @@ import { startCronRun } from '@/lib/cron/run-logger'
  * Step 2 (DataForSEO 计划 阶段 1): weekly SERP capture per client — writes
  * local_pack_rank onto today's keyword_snapshots rows and AI Overview /
  * top-organic-domain snapshots into serp_ai_overview_snapshots.
+ *
+ * Step 2b: resolve AI Overview sources that arrived as Google redirect links and
+ * recompute client_cited; unreadable sources are reported as unknown, not zero.
  *
  * Auth: Bearer ${CRON_SECRET}
  */
@@ -120,6 +127,8 @@ export async function GET(req: NextRequest) {
     snapshots_written: number
     serp?: SerpCaptureResult
     serp_error?: string
+    citations?: CitationRepairResult
+    citations_error?: string
     watch?: WatchSnapshotResult
     watch_error?: string
     error?: string
@@ -136,6 +145,14 @@ export async function GET(req: NextRequest) {
         entry.serp = await captureSerpForClient(client)
       } catch (serpErr) {
         entry.serp_error = serpErr instanceof Error ? serpErr.message : 'Unknown error'
+      }
+
+      // Step 2b — hidden AI Overview sources. On failure the rows keep the redirect
+      // links, so they still read as "unknown" and the next run retries them.
+      try {
+        entry.citations = await repairAiOverviewCitations(client)
+      } catch (citationErr) {
+        entry.citations_error = citationErr instanceof Error ? citationErr.message : 'Unknown error'
       }
 
       // Step 3 — per-client watch keywords (seo_config.rank_watch_keywords). Runs after
@@ -170,6 +187,16 @@ export async function GET(req: NextRequest) {
   const watchRowsWritten = results.reduce((sum, r) => sum + (r.watch?.rows_written ?? 0), 0)
   const watchFailedCount = results.filter(r => r.watch_error !== undefined).length
 
+  const citationReceipts = results
+    .filter(r => r.citations !== undefined || r.citations_error !== undefined)
+    .map(r => ({
+      client_id: r.client_id,
+      hidden_links: r.citations?.hidden_links ?? null,
+      resolved_links: r.citations?.resolved_links ?? null,
+      latest: r.citations?.by_date[0] ?? null,
+      errors: r.citations_error ? [r.citations_error] : r.citations?.errors ?? [],
+    }))
+
   await cronRun.finish({
     processed: results.length,
     completed: results.length - failedCount,
@@ -179,6 +206,7 @@ export async function GET(req: NextRequest) {
       serp_rows_written: serpRowsWritten,
       local_pack_hits: localPackHits,
       serp_failed_clients: serpFailedCount,
+      ai_overview_citations: citationReceipts,
       watch_rows_written: watchRowsWritten,
       watch_failed_clients: watchFailedCount,
       skipped_by_allowlist: roster.skippedCount,
