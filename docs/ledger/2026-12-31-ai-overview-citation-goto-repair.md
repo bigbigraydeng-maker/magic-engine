@@ -4,7 +4,7 @@ title: 谷歌 AI 摘要「有没有引用客户」改准——来源被谷歌藏
 status: decided
 owner: agent
 decided_on: 2026-12-31
-source: doc:docs/ledger/2026-11-23-dataforseo-serp-real-domain-and-city-code.md
+source: pr:4447
 verify_by: 2027-01-04
 verify_how: 看 2027-01-04 自动跑的 keyword-snapshots-weekly 回执里 ai_overview_citations——resolved_links 大于 0、errors 为空，且最近一期 unknown 少于 with_overview 的一半才算成；再抽 3 个词核对库里来源是真实网址
 ---
