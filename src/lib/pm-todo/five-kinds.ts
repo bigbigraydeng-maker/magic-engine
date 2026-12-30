@@ -183,6 +183,7 @@ export const LANE_OF_KIND: Record<ManualItemKind, TodoLane> = {
   factory_winner_confirm: 'truth', // 这条广告算不算「赢家样板」系统定不了，要人认（认了工厂才照它出片；不发布不花钱）
   factory_winner_pm_only_unsynced: 'dev', // 「只认 PM」已按赢家标记生效，但客户设置里的开关没写上：开发补写，PM 不用动手
   simaqian_review_drafts: 'review',
+  review_reply_pending: 'review', // 谷歌评价的回复写好了，点了才发
   messenger_draft_pending_approval: 'review',
   messenger_draft_escalation: 'review',
   price_claim_unbacked: 'review',
@@ -263,6 +264,7 @@ export const LANE_OF_KIND: Record<ManualItemKind, TodoLane> = {
   libai_prompt_library_stale: 'dev',
   baozheng_run_failed: 'dev', // 包拯周检没跑成：开发查，PM 那一栏留「没查成」
   simaqian_patrol_failed: 'dev',
+  review_reply_failed: 'dev',
   meta_token_check_failed: 'dev',
   deploy_check_failed: 'dev', // 「合了没上线」这个检查自己没跑成 —— how 写「不用你动手 / 回我一句我去修」
   ads_autonomy_sync_failed: 'dev',
@@ -326,6 +328,7 @@ export const BLIND_SPOT_NOTE: Partial<Record<ManualItemKind, string>> = {
   deploy_check_failed: '上线检查今天没跑成 —— 合进去的代码没上线也可能没报出来',
   ledger_unreadable: '台账今天读不出来，「决定了没动 / 验了不成」可能没列出来',
   simaqian_patrol_failed: '口碑周巡没跑成，这周的评价回复草稿可能没出来',
+  review_reply_failed: '谷歌评价今天没回成，新评价可能还没人回',
   todo_items_unreadable: '人工待办今天整个没读出来 —— 下面的清单不全',
   lead_sheet_check_failed: '「线索进客户表格」的检查今天没跑成，表格缺没缺人看不出来',
   ad_signal_window_check_failed: '「线索进展报回 Meta」有没有停的检查今天没跑成，停了可能没报出来',

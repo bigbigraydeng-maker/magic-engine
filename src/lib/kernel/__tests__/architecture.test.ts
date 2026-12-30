@@ -349,6 +349,7 @@ describe('L1 边界：对外写能力只能由 capability 层调用', () => {
     '@/lib/cms/github-page-upgrade-publisher',
     '@/lib/cms/meta-patcher',
     '@/lib/gbp/publisher',
+    '@/lib/gbp/review-replies',
     '@/lib/gsc/indexing-client',
     '@/lib/gsc/sitemap-ping',
     '@/lib/meta/campaign-writes',

@@ -29,6 +29,8 @@ import { ClientStatusPanel } from './_components/ClientStatusPanel'
 import { YoutubePanel } from './_components/YoutubePanel'
 import { GbpPanel } from './_components/GbpPanel'
 import { GbpLocationPanel } from './_components/GbpLocationPanel'
+import { ReviewReplyPanel } from './_components/ReviewReplyPanel'
+import { REVIEW_REPLY_SECTION } from '@/lib/reputation/review-reply/keys'
 import { GscPanel } from './_components/GscPanel'
 import { GscPropertyPanel } from './_components/GscPropertyPanel'
 import { Ga4Panel } from './_components/Ga4Panel'
@@ -132,6 +134,14 @@ function TabBody({
           </SettingsSection>
           <SettingsSection icon="🏪" title="发到哪一家门店" defaultOpen={callbacks.gbp}>
             <GbpLocationPanel clientId={clientId} />
+          </SettingsSection>
+          <SettingsSection
+            icon="⭐"
+            title="谷歌评价自动回复"
+            id={REVIEW_REPLY_SECTION}
+            defaultOpen={focusSection === REVIEW_REPLY_SECTION}
+          >
+            <ReviewReplyPanel clientId={clientId} />
           </SettingsSection>
           <SettingsSection icon="🔎" title="Google Search Console" defaultOpen={callbacks.oauth}>
             <GscPanel clientId={clientId} />

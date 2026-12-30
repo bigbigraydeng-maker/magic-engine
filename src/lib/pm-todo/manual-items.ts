@@ -130,6 +130,7 @@ import { pushLibaiItems } from './libai-items'
 import { pushBaozhengItems } from './baozheng-items'
 import { pushFactoryWinnerItems } from './factory-winner-items'
 import { pushSimaqianReviewItems } from './simaqian-review-items'
+import { pushReviewReplyItems } from './review-reply-items'
 
 /**
  * 每周自动重扫名单里的客户 id —— 与 site-audit-weekly 同一判据：在用 + seo_config.weekly_blog + 有域名。
@@ -451,6 +452,10 @@ function clientPushers(supabase: SupabaseClient, clients: Map<string, ClientRow>
     // 事件送达失败也照样出得来；巡不成的那条进系统欠账栏，不静默
     (b) => pushSimaqianReviewItems(supabase, b, now, nameOf).catch((e) =>
       console.warn('[manual-items] 司马迁口碑周巡待办读取失败（不阻塞其他待办）:', e),
+    ),
+    // 谷歌评价回复：写好等人点的（每客户一条）+ 今天没跑成的
+    (b) => pushReviewReplyItems(supabase, b, now, nameOf).catch((e) =>
+      console.warn('[manual-items] 谷歌评价回复待办读取失败（不阻塞其他待办）:', e),
     ),
     // 执行内核停手的 / 等你点头的 / 被规则挡下的 —— 死信不许只写进库里没人看
     (b) => pushKernelItems(supabase, b, now, nameOf).catch((e) =>

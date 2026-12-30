@@ -14,6 +14,7 @@
 import type { ActionDefinition, ActionKey } from './types'
 import { ADS_ACTION_DEFINITIONS } from './registry-ads'
 import { CONFIRMATION_HOLD_DEFINITION } from './registry-confirmation'
+import { REPUTATION_ACTION_DEFINITIONS } from './registry-reputation'
 
 /**
  * `seo.build_publish_package` —— Kernel v1 的 safe capability。
@@ -320,6 +321,8 @@ const DEFINITIONS: Readonly<Record<ActionKey, ActionDefinition>> = {
   // 广告支柱受限自治六件（spec 2026-09-24 §3 G4/G5）。定义在 registry-ads.ts，避免本文件继续膨胀。
   ...ADS_ACTION_DEFINITIONS,
   'governance.p0_confirmation': CONFIRMATION_HOLD_DEFINITION,
+  // 口碑支柱：回 Google 评价（人批 / 好评自动）。定义在 registry-reputation.ts。
+  ...REPUTATION_ACTION_DEFINITIONS,
 }
 
 export interface ActionRegistry {

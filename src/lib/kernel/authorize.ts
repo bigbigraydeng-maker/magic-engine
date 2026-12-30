@@ -25,7 +25,7 @@ import type {
 import type { KernelDeps } from './deps'
 import { validateAgainstSchema } from './registry'
 import { selectEnvelopeVerdict } from './autonomy-envelope'
-import { outwardBlockReason } from './outward-authorization'
+import { contentRulesBlockReason, outwardBlockReason } from './outward-authorization'
 import { isSpendIncreaseAction, signedBySpendApprover, SPEND_APPROVER_ONLY_REASON } from './spend-approval'
 import {
   getActivePolicy,
@@ -408,6 +408,14 @@ export async function preflight(deps: KernelDeps, run: ActionRun, now: Date): Pr
       )
     }
 
+    // ⑥c-0 声明成 content_rules 的动作：判这一次的内容，不判钱。不过 = 可恢复的拒绝。
+    if (approval.mode === 'content_rules') {
+      const blocked = await contentRulesBlockReason({ run, at: 'authorize', resolveRules: deps.resolveContentRules })
+      return blocked
+        ? bad('outside_autonomy_envelope', `「${definition.title}」这一次不能自动做：${blocked}`, definition, policy, costEstimate)
+        : checkCost(definition, policy, costEstimate, bad)
+    }
+
     // ⑥c 🔴 声明成 bounded 的动作：查**这一次**的具体改动在不在信封内。
     //     事实一律由域层解析器服务端读取（`deps.resolveEnvelopeFacts`），
     //     绝不采信提交方在 input 里报的预算数字——让被约束者自报约束等于没有约束。
@@ -483,7 +491,24 @@ export async function preflight(deps: KernelDeps, run: ActionRun, now: Date): Pr
     }
   }
 
-  // ⑦ 钱。上限没写 = 0，不是「不限」。
+  return checkCost(definition, policy, costEstimate, bad)
+}
+
+type BadPreflight = (
+  code: DenyCode,
+  reason: string,
+  definition?: ActionDefinition | null,
+  policy?: ClientAutomationPolicy | null,
+  costEstimate?: number | null,
+) => PreflightResult
+
+/** ⑦ 钱。上限没写 = 0，不是「不限」。每条放行路径都必须从这里出去。 */
+function checkCost(
+  definition: ActionDefinition,
+  policy: ClientAutomationPolicy,
+  costEstimate: number,
+  bad: BadPreflight,
+): PreflightResult {
   const costCap = policy.spend_cap_per_run_usd ?? 0
 
   // 🔴 T2c：**上限本身**也必须是个真实金额。

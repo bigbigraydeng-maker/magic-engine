@@ -67,6 +67,7 @@ import type { LibaiItemKind } from './libai-items'
 import type { BaozhengItemKind } from './baozheng-items'
 import type { FactoryWinnerItemKind } from './factory-winner-items'
 import type { SimaqianItemKind } from './simaqian-review-items'
+import type { ReviewReplyItemKind } from './review-reply-items'
 import type { ToolLeadItemKind } from './tool-lead-items'
 import type { DistributorApplicationItemKind } from './distributor-application-items'
 import type { PmKind } from './five-kinds'
@@ -450,6 +451,8 @@ export type ManualItemKind =
   | FactoryWinnerItemKind
   /** 司马迁 · 口碑周巡：每周四起草的 Google 评价回复草稿（一律没发）/ 本周没巡成 */
   | SimaqianItemKind
+  /** 谷歌评价回复：写好等人点 / 今天没跑成 */
+  | ReviewReplyItemKind
   /** Facebook 私信 / 表单留资同步连续失败（授权失效时要有主页管理员重新「连接 Meta」） */
   | FacebookSyncItemKind
   /** 客人填了表超过 24 小时没人回 / 这一栏没算出来 */

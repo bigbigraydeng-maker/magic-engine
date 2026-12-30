@@ -66,6 +66,8 @@ export interface KernelDeps {
    *    所以它是可选字段，但 authorize / gateway 在 bounded 路径上缺它就 deny。
    */
   readonly resolveEnvelopeFacts?: EnvelopeFactsResolver
+  /** `content_rules` 动作的判据来源（域层实现）。缺它 = 拒绝，不是跳过检查。 */
+  readonly resolveContentRules?: ContentRulesResolver
   /**
    * 加钱类动作（`ActionDefinition.spendIncrease === true`）的批准人判定（第 3 刀 3a）。
    *
@@ -91,6 +93,8 @@ export interface KernelDepsInit {
   sleep?: (ms: number) => Promise<void>
   /** 见 `KernelDeps.resolveEnvelopeFacts`。不给 = bounded 动作一律拒。 */
   resolveEnvelopeFacts?: EnvelopeFactsResolver
+  /** 见 `KernelDeps.resolveContentRules`。不给 = content_rules 动作一律拒。 */
+  resolveContentRules?: ContentRulesResolver
   /** 见 `KernelDeps.isSpendApprover`。不给 = 加钱类动作一律批不了。 */
   isSpendApprover?: (email: string) => boolean
 }
@@ -111,6 +115,19 @@ export type EnvelopeFactsResolver = (ctx: {
   runId: string
 }) => Promise<
   | { readonly request: EnvelopeRequest; readonly facts: EnvelopeFacts }
+  | { readonly unavailable: string }
+>
+
+/** 判某一次 run 的内容能不能自动发。`{ unavailable }` = 读不到事实 → 调用方拒绝，不得当作通过。 */
+export type ContentRulesResolver = (ctx: {
+  clientId: string
+  actionKey: string
+  input: Record<string, unknown>
+  at: 'authorize' | 'pre_provider'
+  runId: string
+}) => Promise<
+  | { readonly within: true }
+  | { readonly within: false; readonly reasons: readonly string[] }
   | { readonly unavailable: string }
 >
 
@@ -146,6 +163,7 @@ export function createKernelDeps(init: KernelDepsInit): KernelDeps {
      *    架构测试现在盯着「生产 Kernel 工厂产出的 `deps.resolveEnvelopeFacts` 非空」。
      */
     resolveEnvelopeFacts: init.resolveEnvelopeFacts,
+    resolveContentRules: init.resolveContentRules,
     // 🔴 同上一行那类 bug：类型收了它、工厂不转发 = 加钱类全拒。架构测试盯着生产工厂产出非空。
     isSpendApprover: init.isSpendApprover,
     async requireRun(runId: string) {

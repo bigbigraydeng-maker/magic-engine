@@ -31,6 +31,7 @@ export const PROVIDER_WRITE_MODULES = [
   '@/lib/cms/github-page-upgrade-publisher',
   '@/lib/cms/meta-patcher',
   '@/lib/gbp/publisher',
+  '@/lib/gbp/review-replies',
   '@/lib/gsc/indexing-client',
   '@/lib/gsc/sitemap-ping',
 ] as const

@@ -29,6 +29,7 @@ import {
 } from './ads/deferred-to-human'
 import { createUndoAutoActionCapability } from './ads/undo-auto-action'
 import { createConfirmationHoldCapability } from './confirmation-hold'
+import { createReplyReviewCapability } from './reputation/reply-review'
 
 /**
  * 装配这个进程能执行的全部能力。
@@ -61,6 +62,9 @@ export function createCapabilities(
     'ads.undo_auto_action':       createUndoAutoActionCapability(sb),
     // Records a human click only. The step refuses to run.
     'governance.p0_confirmation': createConfirmationHoldCapability(sb),
+    // 回 Google 评价：同一套实现，两个动作只差「谁放行」。
+    'reputation.reply_review': createReplyReviewCapability('reputation.reply_review'),
+    'reputation.reply_review_praise': createReplyReviewCapability('reputation.reply_review_praise'),
   }
 }
 

@@ -22,6 +22,7 @@ import { inngest, CLOUD_FN_PREFIX } from '../client'
 import { supabaseAdmin } from '@/lib/supabase'
 import { cronRunHandle, startCronRunId } from '@/lib/cron/run-logger'
 import { callClaudeChat } from '@/lib/anthropic/client'
+import { listReviewReplyClientIds } from '@/lib/reputation/review-reply/config'
 import { draftForClient, type ClientPatrolReceipt, type DraftLlm, type NewReviewRow } from '@/lib/reputation/simaqian-drafts'
 
 export const SIMAQIAN_JOB = 'simaqian-reputation-weekly'
@@ -78,6 +79,7 @@ export async function patrolOneClient(
   supabase: SupabaseClient,
   client: SimaqianRoster,
   llm: DraftLlm,
+  opts: { readonly repliesHandledElsewhere?: boolean } = {},
 ): Promise<ClientPatrolReceipt> {
   const read = await loadNewReviews(supabase, client.id)
   if (!read.ok) {
@@ -93,7 +95,7 @@ export async function patrolOneClient(
       error: read.reason,
     }
   }
-  return draftForClient({ clientId: client.id, clientName: client.name, reviews: read.rows }, llm)
+  return draftForClient({ clientId: client.id, clientName: client.name, reviews: read.rows, ...opts }, llm)
 }
 
 /** 依赖注入版，便于集成测试注入假 supabase / 假 llm。 */
@@ -143,9 +145,21 @@ export function createSimaqianReputationWeeklyFunction(deps: {
         return { ...base, status: 'roster_empty', clients: [], cost_usd: 0, error: null }
       }
 
+      // 开了「谷歌评价自动回复」的客户，回复由每日任务写，这里只写帖子草稿，免得同一条评价出两份回复。
+      // 读不到名单就照旧起草：多一份草稿没有外发，漏起草才会没人回。
+      const elsewhere = await step.run('load-review-reply-clients', async () => {
+        try {
+          return await listReviewReplyClientIds(deps.supabase)
+        } catch {
+          return []
+        }
+      })
+
       const clients: ClientPatrolReceipt[] = []
       for (const client of roster.entries) {
-        clients.push(await step.run(`patrol-${client.id}`, () => patrolOneClient(deps.supabase, client, deps.llm)))
+        clients.push(await step.run(`patrol-${client.id}`, () => patrolOneClient(deps.supabase, client, deps.llm, {
+          repliesHandledElsewhere: elsewhere.includes(client.id),
+        })))
       }
 
       const cost = clients.reduce((sum, c) => sum + c.cost_usd, 0)

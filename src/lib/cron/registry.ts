@@ -464,6 +464,10 @@ const CRON_REGISTRY_ENTRIES = [
   // 一律不发，只写回执给今日待办拉。周期与 src/lib/inngest/functions/simaqian-reputation-weekly.ts
   // 的 SIMAQIAN_CRON 一致（同目录测试断言两边相等）。避开周五周六。
   { service: 'inngest:cloud-simaqian-reputation-weekly', jobName: 'simaqian-reputation-weekly', schedule: '0 9 * * 4', logsRuns: true, scheduler: 'inngest', addedAt: '2026-09-25' },
+  // 谷歌评价自动回复：每天新西兰 10:20，只跑设置里开了的客户（好评过检查自动发，其余等人点）。
+  // 周期与 src/lib/inngest/functions/review-reply-daily.ts 的 REVIEW_REPLY_CRON 一致（测试断言两边相等）。
+  // 🔴 新增函数，部署后必须去 Inngest 后台 Sync 一次，否则安静地不跑。
+  { service: 'inngest:cloud-review-reply-daily', jobName: 'review-reply-daily', schedule: '20 10 * * *', logsRuns: true, scheduler: 'inngest', addedAt: '2026-12-30' },
   // Per-page daily Google Search Console store (item 4, PR-A): a daily 18:30 UTC fan-out sends one
   // pull order per GSC-connected client (the last 5 days) plus up to 3 backfill months per client.
   // Its output is the receipts table: no new receipt for 26 h means the chain did not run (for

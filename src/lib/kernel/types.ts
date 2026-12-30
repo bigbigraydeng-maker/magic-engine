@@ -51,6 +51,10 @@ export type ActionKey =
    * The capability refuses to run, so a click never spends or publishes.
    */
   | 'governance.p0_confirmation'
+  /** 回一条 Google 评价，只有人点了才发。 */
+  | 'reputation.reply_review'
+  /** 回一条好评，内容规则全过就自动发（客户在设置里选了「好评自动回」才行）。 */
+  | 'reputation.reply_review_praise'
 
 /** 一个 run 为了什么而跑。决定它需不需要挂 Goal。 */
 export type ActionPurpose =
@@ -172,11 +176,20 @@ export interface AutonomyEnvelope {
  *
  * 🔴 `human_only` 是原来 `requiresHumanApproval: true` 的同义改写，行为完全不变。
  *    `bounded` 是 PM 2026-09-24 新开的口子，只对广告支柱、只在信封内成立。
- *    没有第三种写法：新增模式要改这个联合类型，也就要过 review。
+ *    `content_rules` 是 PM 2026-12-30 新开的口子（好评自动回）：动作不花钱、能删，
+ *    放行判据是「客户现在开着 + 线上那条内容还是原样 + 文字规则全过」，由域层解析器给。
+ *    没有第四种写法：新增模式要改这个联合类型，也就要过 review。
  */
 export type OutwardApproval =
   | { readonly mode: 'human_only' }
   | { readonly mode: 'bounded'; readonly envelope: AutonomyEnvelope }
+  | {
+      readonly mode: 'content_rules'
+      /** 这些步骤碰 provider 之前要再判一次。只能是 `steps` 里真有的步骤，至少一个。 */
+      readonly checkBeforeSteps: readonly string[]
+      /** 没注册撤回处理函数就不自动做。 */
+      readonly requiresRollbackHandler: true
+    }
 
 export interface OutwardAuthorization {
   /** 这条许可的出处（spec / issue / PR）。空白不算 —— 要能追到是谁按哪份文件批的。 */
@@ -209,6 +222,8 @@ export type VerificationMethod =
    * 那是 Check 段（T+N 天回读 `ad_daily_insights`）的事。
    */
   | 'ads_readback_integrity'
+  /** 评价回复发出之后，从 Google 读回来逐字对比（只折叠空白）。不判口碑有没有变好。 */
+  | 'review_reply_readback'
 
 export interface VerificationSpec {
   readonly method: VerificationMethod

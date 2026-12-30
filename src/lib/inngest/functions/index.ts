@@ -45,6 +45,7 @@ import { assetDualReview } from './asset-dual-review'
 import { libaiCopyProvenance } from './libai-copy-provenance'
 import { libaiPromptLibraryMonthly } from './libai-prompt-library-monthly'
 import { simaqianReputationWeekly } from './simaqian-reputation-weekly'
+import { reviewReplyDaily } from './review-reply-daily'
 import { gscPageDailyFanOut, gscPageDailyPull } from './gsc-page-daily'
 import { baozhengWeekly } from './baozheng-weekly'
 import { distributorMonthlyStatement } from './distributor-monthly-statement'
@@ -136,6 +137,8 @@ export const cloudFunctions = [
   libaiCopyProvenance,
   libaiPromptLibraryMonthly,
   simaqianReputationWeekly,
+  // 谷歌评价自动回复：每天 10:20 新西兰，只跑设置里开了的客户
+  reviewReplyDaily,
   // 包拯：每周复核 AI 判客人阶段准不准（只读；总开关 BAOZHENG_ENABLED 默认关）
   baozhengWeekly,
   distributorMonthlyStatement,

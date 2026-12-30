@@ -366,7 +366,7 @@ ${logsText}
 
 **按需调用**（FDE 要求时使用）：
 
-- **publish_to_gbp(post_text, ...)** — 向 Google Business Profile 发布贴子；GBP API 写权限未配置时自动降级为草稿 + 人工发布模式，并把草稿写进工作日志。
+- **publish_to_gbp(post_text, ...)** — 写一条 Google Business Profile 贴子草稿，存进工作日志，由人去发布。不会直接发出去，别告诉 FDE 已经发布。
 
 - **discover_local_competitors(industry, location, limit?)** — 从 Yellow Pages AU 和 Localsearch.com.au 抓取本地竞品列表（名称 / 电话 / 地址 / 评分）。何时用：FDE 要了解客户所在地区的竞争格局，或执行项需要竞品调研时。industry 和 location 用英文（如 "travel agent" + "Sydney NSW"）。
 

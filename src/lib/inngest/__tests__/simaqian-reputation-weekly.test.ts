@@ -15,6 +15,8 @@ vi.mock('@/lib/cron/run-logger', () => ({
   startCronRunId: (j: string) => startCronRunId(j),
   cronRunHandle: () => ({ finish }),
   startCronRun: vi.fn(),
+  finishCronRunIfOpen: vi.fn(),
+  failOpenCronRuns: vi.fn(),
 }))
 vi.mock('@/lib/supabase', () => ({ supabaseAdmin: {} }))
 vi.mock('@/lib/anthropic/client', () => ({ callClaudeChat: vi.fn(), MODEL_HAIKU: 'haiku-test' }))
@@ -62,6 +64,7 @@ function fakeQuery(result: { data: unknown; error: { message: string } | null })
   const chain = {
     select: () => chain,
     eq: () => chain,
+    in: () => chain,
     order: () => chain,
     limit: () => chain,
     then: (resolve: (v: typeof result) => unknown) => Promise.resolve(result).then(resolve),
@@ -73,6 +76,7 @@ function fakeQuery(result: { data: unknown; error: { message: string } | null })
 function fakeSupabase(tables: {
   clients?: { data: unknown; error?: { message: string } | null }
   review_items?: { data: unknown; error?: { message: string } | null }
+  review_reply_config?: { data: unknown; error?: { message: string } | null }
 }): SupabaseClient {
   const client = {
     from: (table: string) => {
@@ -200,5 +204,21 @@ describe('周巡行为（依赖注入版，不碰真数据库）', () => {
     expect(harness.ranStepIds).toContain('log-start')
     expect(harness.ranStepIds).toContain('log-finish')
     expect(harness.ranStepIds).toContain(`patrol-${CTS}`)
+  })
+
+  it('开了「谷歌评价自动回复」的客户：只写帖子草稿，不再另写一份回复', async () => {
+    const fn = createSimaqianReputationWeeklyFunction({
+      supabase: fakeSupabase({
+        clients: { data: roster },
+        review_items: { data: twoReviews },
+        review_reply_config: { data: [{ client_id: CTS, mode: 'auto' }] },
+      }),
+      llm: fakeLlm(),
+    })
+    const result = (await (fn as unknown as { fn: (a: { step: unknown }) => Promise<unknown> }).fn({ step: fakeStep().step })) as {
+      clients: { status: string; replies: unknown[]; post_draft: string | null }[]
+    }
+    expect(result.clients[0]).toMatchObject({ status: 'drafted', replies: [] })
+    expect(result.clients[0].post_draft).toBeTruthy()
   })
 })

@@ -32,7 +32,11 @@ import type {
 import type { KernelDeps } from './deps'
 import { KernelError, humanReasonOf, isRetryable, reportedCostOf } from './errors'
 import { validateAgainstSchema } from './registry'
-import { outwardBlockReason, preProviderEnvelopeBlockReason } from './outward-authorization'
+import {
+  outwardBlockReason,
+  preProviderContentRulesBlockReason,
+  preProviderEnvelopeBlockReason,
+} from './outward-authorization'
 import { assertSpendApproverSigned, isSpendIncreaseAction, signedBySpendApprover } from './spend-approval'
 import {
   beginAuthorizedRun,
@@ -181,11 +185,12 @@ function assertDecisionMatches(args: {
     )
   }
 
-  // 只接受当前自动政策下、逐动作声明 bounded 的 policy 放行；human_only 与未知来源仍拒。
+  // 只接受当前自动政策下、逐动作声明 bounded / content_rules 的 policy 放行；human_only 与未知来源仍拒。
+  const approvalMode = definition.outwardAuthorization?.approval.mode
   const boundedPolicyAllow =
     decision.decided_by === 'policy' &&
     currentPolicy.mode === 'auto_approve' &&
-    definition.outwardAuthorization?.approval.mode === 'bounded'
+    (approvalMode === 'bounded' || approvalMode === 'content_rules')
   if (definition.sideEffect === 'outward' && decision.decided_by !== 'human' && !boundedPolicyAllow) {
     throw new KernelError(
       'OUTWARD_SIDE_EFFECT_BLOCKED',
@@ -904,13 +909,17 @@ async function runSteps(
 
       // 🔴 实例闸的第二次核算 —— 判据见 `outward-authorization.ts` 的
       //    `preProviderEnvelopeBlockReason`。这里只做「过不了就走 dead_letter」。
-      const envelopeBlock = await preProviderEnvelopeBlockReason({
-        definition,
-        run: args.run,
-        stepKey,
-        resolveFacts: deps.resolveEnvelopeFacts,
-        pmApprovedSpendIncrease: args.pmApprovedSpendIncrease,
-      })
+      const envelopeBlock =
+        (await preProviderEnvelopeBlockReason({
+          definition,
+          run: args.run,
+          stepKey,
+          resolveFacts: deps.resolveEnvelopeFacts,
+          pmApprovedSpendIncrease: args.pmApprovedSpendIncrease,
+        })) ??
+        (await preProviderContentRulesBlockReason({
+          definition, run: args.run, stepKey, resolveRules: deps.resolveContentRules,
+        }))
       if (envelopeBlock) {
         const blocked = new KernelError('INVALID_STATE', envelopeBlock, {
           detail: { stepKey, phase: 'pre_provider_envelope' },

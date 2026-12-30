@@ -15,7 +15,7 @@
  */
 
 import type { ActionDefinition, ActionRun, OutwardApproval } from './types'
-import type { EnvelopeFactsResolver } from './deps'
+import type { ContentRulesResolver, EnvelopeFactsResolver } from './deps'
 import { selectEnvelopeVerdict } from './autonomy-envelope'
 
 /** 有限、非负的真实金额。NaN / ±Infinity / 负数 / 非数字一律不算。 */
@@ -28,6 +28,25 @@ const MAX_ALLOWED_BUDGET_DELTA_RATIO = 0.2
 /** 同一单位两次变动之间的最小间隔。低于这个数会反复重置 Meta 学习期。 */
 const MIN_ALLOWED_HOURS_SINCE_LAST_CHANGE = 72
 
+/** `content_rules` 声明完不完整：再判一次的步骤必须真的存在，否则「再判一次」永远不会发生。 */
+function contentRulesDeclarationBlock(
+  approval: Extract<OutwardApproval, { mode: 'content_rules' }>,
+  steps: readonly string[],
+): string | null {
+  const checked = approval.checkBeforeSteps
+  if (!Array.isArray(checked) || checked.length === 0) {
+    return 'approval.mode = content_rules 必须写明在哪一步之前再判一次（checkBeforeSteps 至少一项）'
+  }
+  const unknown = checked.filter((s) => !steps.includes(s))
+  if (unknown.length > 0) {
+    return `content_rules 要再判的步骤「${unknown.join('、')}」不在这个动作的步骤里 —— 那道判断永远不会发生`
+  }
+  if (approval.requiresRollbackHandler !== true) {
+    return 'content_rules 的 requiresRollbackHandler 必须是 true —— 撤不回来的事不自动做'
+  }
+  return null
+}
+
 /**
  * 审批声明本身完不完整合法。
  *
@@ -35,15 +54,19 @@ const MIN_ALLOWED_HOURS_SINCE_LAST_CHANGE = 72
  *    类型只在编译期管得住本仓库的代码，管不住 `as` 强转、`JSON.parse` 出来的东西、
  *    或者以后有人把声明挪到库外。放行对外副作用这件事不靠「应该不会发生」。
  */
-function approvalBlockReason(approval: OutwardApproval | undefined): string | null {
+function approvalBlockReason(
+  approval: OutwardApproval | undefined,
+  steps: readonly string[],
+): string | null {
   if (!approval || typeof approval !== 'object') {
-    return '对外授权声明必须写明要不要人点头（approval: human_only 或 bounded）'
+    return '对外授权声明必须写明要不要人点头（approval: human_only、bounded 或 content_rules）'
   }
 
   if (approval.mode === 'human_only') return null
+  if (approval.mode === 'content_rules') return contentRulesDeclarationBlock(approval, steps)
 
   if (approval.mode !== 'bounded') {
-    return `对外授权声明的 approval.mode 只能是 human_only 或 bounded，收到「${String((approval as { mode?: unknown }).mode)}」`
+    return `对外授权声明的 approval.mode 只能是 human_only、bounded 或 content_rules，收到「${String((approval as { mode?: unknown }).mode)}」`
   }
 
   const e = approval.envelope
@@ -106,7 +129,7 @@ export function outwardBlockReason(definition: ActionDefinition): string | null 
   //    gateway.ts 碰 provider 之前各算一次（用真实快照，不用提交方给的数字）。
   //    两层分工刻意分开：结构闸拆了也拦不住越界的实例，实例闸拆了也拦不住
   //    一份残缺的声明——两边各有只有它能满足的测试。
-  const approvalBlock = approvalBlockReason(declaration.approval)
+  const approvalBlock = approvalBlockReason(declaration.approval, definition.steps)
   if (approvalBlock) return approvalBlock
 
   if (declaration.rollback !== 'provider_native' && declaration.rollback !== 'snapshot_restore') {
@@ -197,4 +220,39 @@ export async function preProviderEnvelopeBlockReason(args: {
   })
   if (verdict.within) return null
   return `碰 Meta 之前重算信封已越界：${verdict.reasons.join('；')}`
+}
+
+/** 内容规则判一次。返回 null = 全过；没装解析器、读不到事实、规则不过，都返回原因。 */
+export async function contentRulesBlockReason(args: {
+  run: Pick<ActionRun, 'id' | 'client_id' | 'action_key' | 'input'>
+  at: 'authorize' | 'pre_provider'
+  resolveRules: ContentRulesResolver | undefined
+}): Promise<string | null> {
+  if (!args.resolveRules) return '这个 Kernel 实例没装内容规则解析器 —— 判不了就不自动发'
+  const verdict = await args.resolveRules({
+    clientId: args.run.client_id,
+    actionKey: args.run.action_key,
+    input: (args.run.input ?? {}) as Record<string, unknown>,
+    at: args.at,
+    runId: args.run.id,
+  })
+  if ('unavailable' in verdict) return `读不到要核对的事实，不自动发：${verdict.unavailable}`
+  return verdict.within ? null : verdict.reasons.join('；') || '内容规则没过'
+}
+
+/**
+ * `content_rules` 动作「碰 provider 之前」再判一次：授权之后到发出之前，
+ * 客户可能刚关掉开关、评价可能刚被改过或被别处回了。其余模式一律返回 null。
+ */
+export async function preProviderContentRulesBlockReason(args: {
+  definition: ActionDefinition
+  run: Pick<ActionRun, 'id' | 'client_id' | 'action_key' | 'input'>
+  stepKey: string
+  resolveRules: ContentRulesResolver | undefined
+}): Promise<string | null> {
+  const approval = args.definition.outwardAuthorization?.approval
+  if (args.definition.sideEffect !== 'outward' || approval?.mode !== 'content_rules') return null
+  if (!approval.checkBeforeSteps.includes(args.stepKey)) return null
+  const reason = await contentRulesBlockReason({ run: args.run, at: 'pre_provider', resolveRules: args.resolveRules })
+  return reason ? `发出之前再核对没过：${reason}` : null
 }

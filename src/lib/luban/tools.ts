@@ -7,7 +7,7 @@
  *   - add_work_log               鲁班自主把对话结论写进 execution_logs（S3.1）
  *   - generate_content           根据执行项的 module 字段调用对应模块的内容生成能力，
  *                                直接产出内容并落库（S3.2）——目前直连「SEO 内容引擎」。
- *   - publish_to_gbp             发布 GBP 本地贴子；无写权限时降级为草稿 + 人工发布（S3.4）。
+ *   - publish_to_gbp             写 GBP 本地贴子草稿，由人发布；从不直接发（S3.4）。
  *   - discover_local_competitors 从 Yellow Pages AU / Localsearch 抓本地竞品列表（S3.5）。
  */
 
@@ -17,8 +17,6 @@ import type { ExecutionItem, ExecutionLogKind } from '@/types/diagnostic'
 import type { BlogPost } from '@/types/magic-engine'
 import { generateBlogPost } from '@/lib/blog/generator'
 import { publishToGbp, type GbpPostInput } from '@/lib/gbp/publisher'
-import { getGbpAccessToken } from '@/lib/gbp/auth'
-import { resolveGbpLocation } from '@/lib/gbp/location'
 import {
   discoverLocalCompetitors,
   buildYellowPagesUrl,
@@ -212,9 +210,8 @@ async function handleGenerateContent(
 const PUBLISH_TO_GBP_TOOL: Anthropic.Tool = {
   name: 'publish_to_gbp',
   description:
-    '向客户的 Google Business Profile 发布一条本地贴子（动态/优惠/活动）。' +
-    '若 GBP API 写权限尚未配置，自动降级为「生成草稿 + 人工发布」模式——' +
-    '降级时鲁班会把格式化草稿写进工作日志，并告知 FDE 登录 GBP 后台手动发布。' +
+    '给客户的 Google Business Profile 写一条本地贴子草稿（动态/优惠/活动）。' +
+    '只出草稿，不会直接发布：草稿写进工作日志，由 FDE 登录 GBP 后台手动发布。' +
     '何时用：执行项要求发布或更新 GBP 贴子，FDE 让你「发到 GBP」「更新 Google 主页」时。',
   input_schema: {
     type: 'object' as const,
@@ -315,51 +312,17 @@ export function buildLubanTools(ctx: LubanToolContext): LubanToolset {
         if (!isPublishToGbpInput(input)) {
           return 'publish_to_gbp 调用失败：post_text 不能为空。'
         }
-        // WHO decides which storefront is NOT the model's call (魏征 🔴3).
-        // Any location_name the model produced is discarded; the account and
-        // storefront are resolved server-side from this client's own
-        // authorisation. Same for the token.
-        const { data: clientRow } = await ctx.supabase
-          .from('clients')
-          .select('id, name, domain')
-          .eq('id', ctx.clientId)
-          .maybeSingle()
-
-        const resolved = clientRow
-          ? await resolveGbpLocation(clientRow as { id: string; name: string; domain: string | null })
-          : null
-        const auth = await getGbpAccessToken(ctx.clientId)
-
+        // 对话里的大模型没有权力直接对外发帖：这里永远只出草稿，等人去发。
+        // 不带门店、不带授权 = 发布器只会写草稿（没有门店它一定不发，连环境变量里的老令牌也用不上）。
         const gbpInput: GbpPostInput = {
           post_text: (input as GbpPostInput).post_text.trim(),
           post_type: (input as GbpPostInput).post_type,
           cta_type: (input as GbpPostInput).cta_type,
           cta_url: (input as GbpPostInput).cta_url,
-          location_name: resolved?.ok ? resolved.locationName : undefined,
-          access_token: auth.ok ? auth.accessToken : undefined,
         }
         const result = await publishToGbp(gbpInput)
 
-        if (result.mode === 'live') {
-          const postRef = result.post_name ?? '（ID 不可用）'
-          await ctx.supabase
-            .from('execution_logs')
-            .insert({
-              execution_item_id: ctx.itemId,
-              client_id:         ctx.clientId,
-              author:            'luban',
-              kind:              'ai_assist' satisfies ExecutionLogKind,
-              content:           `GBP 贴子已成功发布：${postRef}`,
-              meta:              { tool: 'publish_to_gbp', post_name: result.post_name },
-            })
-          return (
-            `✅ GBP 贴子已实时发布。\n` +
-            `- 资源名称：${postRef}\n` +
-            `贴子已在 Google Business Profile 上线，请告知 FDE 可登录 GBP 后台查看。`
-          )
-        }
-
-        // 草稿降级模式 — 写进工作日志供 FDE 手动发布
+        // 写进工作日志供 FDE 手动发布
         const draftContent = result.draft_text ?? ''
         const { error: logError } = await ctx.supabase
           .from('execution_logs')
@@ -372,7 +335,6 @@ export function buildLubanTools(ctx: LubanToolContext): LubanToolset {
             meta:              {
               tool: 'publish_to_gbp',
               mode: 'draft',
-              degradation_reason: result.degradation_reason,
             },
           })
         if (logError) {
@@ -380,8 +342,7 @@ export function buildLubanTools(ctx: LubanToolContext): LubanToolset {
         }
 
         return (
-          `📋 这条没能直接发到 Google 商家页（${result.degradation_reason ?? '还没连上 Google 商家页'}），` +
-          `已经存成草稿放在工作日志里。\n\n` +
+          `📋 草稿写好了，还没发到 Google 商家页，已经存在工作日志里。\n\n` +
           `${draftContent}\n\n` +
           `要手动发的话：登录 business.google.com → 选择门店 → 发帖 → 新建帖子，把上面的正文粘进去。`
         )

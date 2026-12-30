@@ -198,7 +198,13 @@ export async function draftPraisePost(
 
 /** 一个客户的整轮起草：逐条回复（串行，避 provider 限流）再写帖子。 */
 export async function draftForClient(
-  input: { clientId: string; clientName: string; reviews: readonly NewReviewRow[] },
+  input: {
+    clientId: string
+    clientName: string
+    reviews: readonly NewReviewRow[]
+    /** 这个客户开了「谷歌评价自动回复」：回复由那边写，这里只写帖子草稿 */
+    repliesHandledElsewhere?: boolean
+  },
   llm: DraftLlm = callClaudeChat,
 ): Promise<ClientPatrolReceipt> {
   const { clientId, clientName, reviews } = input
@@ -218,24 +224,26 @@ export async function draftForClient(
   }
 
   const replies: ReviewReplyDraft[] = []
-  for (const review of reviews) {
+  for (const review of input.repliesHandledElsewhere ? [] : reviews) {
     replies.push(await draftReplyFor(clientName, review, llm))
   }
 
   const post = await draftPraisePost(clientName, reviews, llm)
   const cost = replies.reduce((sum, r) => sum + r.cost_usd, 0) + post.cost_usd
   const anyDraft = replies.some(r => r.reply_draft !== null) || post.post_draft !== null
+  // 回复归别处写、又没有可写帖子的好评：这周没活，不是失败
+  const nothingToDo = input.repliesHandledElsewhere === true && praiseCandidates(reviews).length === 0
   const firstReason = replies.find(r => r.reason !== null)?.reason ?? post.reason
 
   return {
     client_id: clientId,
     client_name: clientName,
-    status: anyDraft ? 'drafted' : 'draft_failed',
+    status: anyDraft ? 'drafted' : nothingToDo ? 'no_new_reviews' : 'draft_failed',
     new_reviews: reviews.length,
     negative_reviews: countNegative(reviews),
     replies,
     post_draft: post.post_draft,
     cost_usd: cost,
-    error: anyDraft ? null : firstReason,
+    error: anyDraft || nothingToDo ? null : firstReason,
   }
 }

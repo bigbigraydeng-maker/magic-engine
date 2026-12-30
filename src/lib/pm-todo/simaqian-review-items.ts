@@ -71,6 +71,17 @@ export function buildSimaqianTodo(r: ClientPatrolReceipt): SimaqianTodo | null {
     }
   }
 
+  // 开了「谷歌评价自动回复」的客户：回复归每日任务，这里只剩帖子草稿
+  if (r.replies.length === 0) {
+    return {
+      kind: 'simaqian_review_drafts',
+      client_id: r.client_id,
+      what: `司马迁：给 ${r.client_name} 写了一条好评帖子草稿，还没发`,
+      how: `草稿：「${r.post_draft ?? ''}」。要发就打开链接（Google 商家后台）发帖，不发就不用管。`,
+      href: GBP_REVIEWS_URL,
+    }
+  }
+
   const ordered = negativesFirst(r.replies)
   const shown = ordered.slice(0, MAX_REPLIES_IN_HOW)
   const lines = shown.map((reply, i) => formatReplyLine(reply, i)).join('；')

@@ -62,6 +62,19 @@ export const DEDICATED_APPROVAL_ENTRIES: readonly DedicatedApprovalEntry[] = [
      */
     path: (clientId) => `/dashboard/clients/${encodeURIComponent(clientId)}/ads-health?tab=today`,
   },
+  {
+    actionKey: 'reputation.reply_review',
+    label: '谷歌评价回复',
+    // 设置页里「谷歌评价自动回复」那一块：看原文、改字、发出 / 不发都在那里。
+    path: (clientId) => `/dashboard/clients/${encodeURIComponent(clientId)}/settings?section=google-review-reply`,
+  },
+  {
+    actionKey: 'reputation.reply_review_praise',
+    label: '谷歌评价回复',
+    path: (clientId) => `/dashboard/clients/${encodeURIComponent(clientId)}/settings?section=google-review-reply`,
+    // 自动回被规则挡下时，同一轮就改排给人点（review-reply/run.ts），不再另发一条「被拒」。
+    ownsDeniedTodo: true,
+  },
 ]
 
 export function dedicatedApprovalEntryFor(actionKey: string): DedicatedApprovalEntry | null {
