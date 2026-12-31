@@ -93,7 +93,7 @@
 | `SERPAPI_API_KEY` | SERP 抓取 / Google AI Overviews | Render-web | ✅ (仅 example) |
 | `GOOGLE_SERVICE_ACCOUNT_CREDENTIALS` | GA4 / GSC 服务账号 JSON | Render-web | ❌ |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google OAuth（客户授权 GSC / GA4 / GBP） | Render-web | ❌ |
-| `GOOGLE_OAUTH_LEGACY_READ` | 迁移开关：设 `off` 后不再读明文旧表 `google_oauth_tokens`；不设 = 加密表取不到时兜底读旧表 | Render-web | ❌ |
+| `GOOGLE_OAUTH_LEGACY_READ` | 迁移开关：设 `off` 后不再读明文旧表 `google_oauth_tokens`；不设 = 加密表取不到时兜底读旧表（仅限同一谷歌账号）。回退本改动后，上线期间新授权的客户需重新授权，优先向前修 | Render-web | ❌ |
 | `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` | 客户公司邮箱授权（Microsoft Graph，把客人发来的邮件接回 CRM） | Render-web | ❌ |
 | `GOOGLE_GBP_ACCESS_TOKEN` | Google Business Profile | Render-web | ❌ |
 | `GOOGLE_PLACES_API_KEY` | 本地商户 / 口碑数据 | Render-web | ❌ |

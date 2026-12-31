@@ -4,7 +4,7 @@
  *
  * 背景：docs/specs/2026-08-11-onboarding-integrations-unify-v1.md §2.2 PR3a。
  * 老表不删。应用代码已经不再写老表；本脚本跑完、结尾的「覆盖对账」显示
- * missing / inactive / narrower 全部为 0 之后，才能设 GOOGLE_OAUTH_LEGACY_READ=off
+ * missing / inactive / narrower / other_account 全部为 0 之后，才能设 GOOGLE_OAUTH_LEGACY_READ=off
  * 停掉对老表的兜底读取。
  *
  * 两部分：
@@ -312,7 +312,7 @@ async function printCoverage(
   const { buildBackfillReport } = await import('../../src/lib/google-oauth/backfill-report')
   const { data, error } = await supabaseAdmin
     .from('platform_oauth_connections')
-    .select('client_id, status, scopes')
+    .select('client_id, account_id, created_at, status, scopes')
     .eq('provider', 'google_gsc')
     .eq('purpose', 'legacy')
   if (error) {
@@ -321,8 +321,8 @@ async function printCoverage(
     return
   }
   const r = buildBackfillReport(legacy, data ?? [])
-  console.log(`  coverage: legacy=${r.legacy} covered=${r.covered} missing=${r.missing.length} inactive=${r.inactive.length} narrower=${r.narrower.length}`)
-  for (const bucket of ['missing', 'inactive', 'narrower'] as const) {
+  console.log(`  coverage: legacy=${r.legacy} covered=${r.covered} missing=${r.missing.length} inactive=${r.inactive.length} narrower=${r.narrower.length} other_account=${r.otherAccount.length}`)
+  for (const bucket of ['missing', 'inactive', 'narrower', 'otherAccount'] as const) {
     for (const clientId of r[bucket]) console.log(`    ${bucket}: client=${clientId}`)
   }
 }

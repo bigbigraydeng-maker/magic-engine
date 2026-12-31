@@ -106,6 +106,7 @@ interface TokenRow {
   access_token: string
   refresh_token: string | null
   token_expiry: string
+  google_email: string | null
 }
 
 // ─── State helpers (HMAC-signed, 10-min TTL) ──────────────────────────────────
@@ -241,25 +242,12 @@ async function storedRefreshTokenEnc(clientId: string, accountId: string): Promi
     .eq('client_id', clientId)
     .eq('provider', GRANT_PROVIDER)
     .eq('account_id', accountId)
+    .eq('status', CONNECTION_STATUS.ACTIVE)
     .maybeSingle<{ refresh_token_enc: string }>()
   if (error) {
     throw new Error(`Failed to read the stored refresh token for ${clientId}: ${error.message}`)
   }
   return data?.refresh_token_enc ?? null
-}
-
-/** One grant per client: a new consent retires the rows of other Google accounts. */
-async function retireOtherGrants(clientId: string, accountId: string): Promise<void> {
-  const { error } = await supabaseAdmin
-    .from('platform_oauth_connections')
-    .update({ status: CONNECTION_STATUS.REVOKED, updated_at: new Date().toISOString() })
-    .eq('client_id', clientId)
-    .eq('provider', GRANT_PROVIDER)
-    .eq('purpose', 'legacy')
-    .neq('account_id', accountId)
-  if (error) {
-    throw new Error(`Failed to retire previous Google grants for ${clientId}: ${error.message}`)
-  }
 }
 
 export async function storeTokens(
@@ -294,40 +282,62 @@ export async function storeTokens(
         last_synced_at:    now,
         error_message:     null,
         updated_at:        now,
+        // Stamped on every consent: every reader of this provider takes the
+        // newest created_at, so the latest consent wins while earlier grants
+        // stay active as they were (a consent never revokes another grant).
+        created_at:        now,
       },
       { onConflict: 'client_id,provider,account_id' },
     )
   if (error) {
     throw new Error(`Failed to store OAuth tokens for ${clientId}: ${error.message}`)
   }
-  await retireOtherGrants(clientId, accountId)
 }
 
 // ─── Token retrieval + auto-refresh ──────────────────────────────────────────
 
-async function activeGrant(clientId: string): Promise<{ id: string; account_id: string } | null> {
-  const { data, error } = await supabaseAdmin
+interface Grant { id: string; account_id: string; status: string }
+
+/**
+ * The client's newest grant, in the same order getValidToken() uses. With
+ * `activeOnly` false it also sees error / revoked rows.
+ * `undefined` = the lookup failed, so nothing may be assumed.
+ */
+async function newestGrant(clientId: string, activeOnly: boolean): Promise<Grant | null | undefined> {
+  let query = supabaseAdmin
     .from('platform_oauth_connections')
-    .select('id, account_id')
+    .select('id, account_id, status')
     .eq('client_id', clientId)
     .eq('provider', GRANT_PROVIDER)
     .eq('purpose', 'legacy')
-    .eq('status', CONNECTION_STATUS.ACTIVE)
-    .order('updated_at', { ascending: false })
+  if (activeOnly) query = query.eq('status', CONNECTION_STATUS.ACTIVE)
+  const { data, error } = await query
+    .order('created_at', { ascending: false })
     .limit(1)
-    .maybeSingle<{ id: string; account_id: string }>()
+    .maybeSingle<Grant>()
   if (error) {
     console.warn('[google-oauth] grant lookup failed:', error.message)
-    return null
+    return undefined
   }
   return data ?? null
+}
+
+/**
+ * The legacy row is frozen, so it may only stand in for the same Google
+ * account: never after the client moved to another account or disconnected.
+ */
+async function legacyMayStandIn(clientId: string, legacyEmail: string | null): Promise<boolean> {
+  const latest = (await newestGrant(clientId, true)) || (await newestGrant(clientId, false))
+  if (latest === undefined) return false
+  if (latest === null) return true
+  return latest.status !== CONNECTION_STATUS.REVOKED && latest.account_id === (legacyEmail ?? clientId)
 }
 
 async function encryptedAccessToken(
   clientId: string,
   opts?: { forceRefresh?: boolean },
 ): Promise<string | null> {
-  const grant = await activeGrant(clientId)
+  const grant = await newestGrant(clientId, true)
   if (!grant) return null
   try {
     return await getValidTokenForConnection(grant.id, opts)
@@ -344,11 +354,12 @@ async function legacyAccessToken(
 ): Promise<string | null> {
   const { data } = await supabaseAdmin
     .from('google_oauth_tokens')
-    .select('access_token, refresh_token, token_expiry')
+    .select('access_token, refresh_token, token_expiry, google_email')
     .eq('client_id', clientId)
     .single<TokenRow>()
 
   if (!data) return null
+  if (!(await legacyMayStandIn(clientId, data.google_email))) return null
 
   const expiresAt = new Date(data.token_expiry).getTime()
   if (!opts?.forceRefresh && Date.now() < expiresAt - TOKEN_BUFFER_MS) {
@@ -387,7 +398,7 @@ export async function getValidAccessToken(
 
 /** Google account shown on the connect page. account_id is the client id when Google gave no email. */
 export async function getConnectedGoogleEmail(clientId: string): Promise<string | null> {
-  const grant = await activeGrant(clientId)
+  const grant = await newestGrant(clientId, true)
   if (grant) return grant.account_id.includes('@') ? grant.account_id : null
   if (!isLegacyTokenReadEnabled()) return null
   const { data } = await supabaseAdmin
@@ -395,7 +406,9 @@ export async function getConnectedGoogleEmail(clientId: string): Promise<string 
     .select('google_email')
     .eq('client_id', clientId)
     .maybeSingle<{ google_email: string | null }>()
-  return data?.google_email ?? null
+  const email = data?.google_email ?? null
+  if (!email || !(await legacyMayStandIn(clientId, email))) return null
+  return email
 }
 
 async function doRefresh(
