@@ -2,7 +2,8 @@
  * GET /api/auth/google/callback?code=<code>&state=<state>
  *
  * OAuth 2.0 callback handler. Verifies the HMAC state, exchanges the
- * authorization code for tokens, stores them in google_oauth_tokens, and
+ * authorization code for tokens, stores them encrypted in
+ * platform_oauth_connections, and
  * marks the client's GSC connector as 'partial' (OAuth done, site_url pending).
  *
  * The signed state carries a `flow` field that decides where the user lands
@@ -126,40 +127,6 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   } catch (err) {
     console.error('[google/callback] failed to store tokens:', err)
     return NextResponse.redirect(destination(flow, clientId, 'error'))
-  }
-
-  // Dual-write to platform_oauth_connections (encrypted path) so getValidToken()
-  // works for GSC. Keep writing to google_oauth_tokens above for backward compat.
-  if (tokens.refresh_token) {
-    const expiresAt = new Date(Date.now() + tokens.expires_in * 1000)
-    const { error: connErr } = await supabaseAdmin
-      .from('platform_oauth_connections')
-      .upsert(
-        {
-          client_id:         clientId,
-          provider:          'google_gsc',
-          access_token_enc:  encryptToken(tokens.access_token),
-          refresh_token_enc: encryptToken(tokens.refresh_token),
-          token_expiry:      expiresAt.toISOString(),
-          account_id:        googleEmail ?? clientId,
-          display_name:      googleEmail ?? 'Google Search Console',
-          scopes:            tokens.scope.split(' '),
-          status:            'active',
-          // 刚用授权码换到令牌 = 一次货真价实的「跟对方通上话」。不盖这个时间戳的话，
-          // 断线监控（platform-oauth/connection-health.ts）在人已经重连好之后还会
-          // 继续报，一直报到第二天那条每日取数任务真跑到这个客户为止。
-          last_synced_at:    new Date().toISOString(),
-          // 状态改回 active 就必须擦掉旧报错，否则一条健康连接永远挂着上次断线的原文，
-          // 任何「按报错找坏连接」的排查都会被它骗一次。
-          error_message:     null,
-          updated_at:        new Date().toISOString(),
-        },
-        { onConflict: 'client_id,provider,account_id' },
-      )
-    if (connErr) {
-      console.warn('[google/callback] dual-write to platform_oauth_connections failed:', connErr.message)
-      // Non-fatal — legacy path still works
-    }
   }
 
   // Update GSC connector — preserve site_url and existing 'connected' status.

@@ -5,12 +5,14 @@
  *   1. buildState(clientId)  → sign a short-lived HMAC state token
  *   2. buildAuthUrl(state, redirectUri)  → redirect user to Google
  *   3. exchangeCode(code, redirectUri)  → get access_token + refresh_token
- *   4. storeTokens(clientId, tokens, email)  → upsert google_oauth_tokens
+ *   4. storeTokens(clientId, tokens, email)  → upsert encrypted platform_oauth_connections row
  *   5. getValidAccessToken(clientId)  → auto-refresh if near expiry
  */
 
 import { createHmac } from 'crypto'
 import { supabaseAdmin } from '@/lib/supabase'
+import { getValidTokenForConnection } from '@/lib/platform-oauth/token-manager'
+import { CONNECTION_STATUS, PLATFORM_PROVIDERS, encryptToken } from '@/lib/platform-oauth/vocabulary'
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -214,45 +216,129 @@ export async function fetchGoogleEmail(accessToken: string): Promise<string | nu
 }
 
 // ─── Token storage ────────────────────────────────────────────────────────────
+//
+// The only store for the combined Google grant is the encrypted
+// platform_oauth_connections row (provider='google_gsc'). google_oauth_tokens
+// holds plaintext tokens: it is never written again, and it is read only while
+// the migration fallback below is on.
+
+const GRANT_PROVIDER = PLATFORM_PROVIDERS.GOOGLE_GSC
+
+/**
+ * Migration fallback: read google_oauth_tokens when the encrypted grant cannot
+ * produce a token. Set GOOGLE_OAUTH_LEGACY_READ=off once the backfill has been
+ * confirmed; unset or any other value keeps the fallback on.
+ */
+export function isLegacyTokenReadEnabled(): boolean {
+  return process.env.GOOGLE_OAUTH_LEGACY_READ?.trim().toLowerCase() !== 'off'
+}
+
+/** A consent without a new refresh_token keeps the one stored for the same Google account. */
+async function storedRefreshTokenEnc(clientId: string, accountId: string): Promise<string | null> {
+  const { data, error } = await supabaseAdmin
+    .from('platform_oauth_connections')
+    .select('refresh_token_enc')
+    .eq('client_id', clientId)
+    .eq('provider', GRANT_PROVIDER)
+    .eq('account_id', accountId)
+    .maybeSingle<{ refresh_token_enc: string }>()
+  if (error) {
+    throw new Error(`Failed to read the stored refresh token for ${clientId}: ${error.message}`)
+  }
+  return data?.refresh_token_enc ?? null
+}
+
+/** One grant per client: a new consent retires the rows of other Google accounts. */
+async function retireOtherGrants(clientId: string, accountId: string): Promise<void> {
+  const { error } = await supabaseAdmin
+    .from('platform_oauth_connections')
+    .update({ status: CONNECTION_STATUS.REVOKED, updated_at: new Date().toISOString() })
+    .eq('client_id', clientId)
+    .eq('provider', GRANT_PROVIDER)
+    .eq('purpose', 'legacy')
+    .neq('account_id', accountId)
+  if (error) {
+    throw new Error(`Failed to retire previous Google grants for ${clientId}: ${error.message}`)
+  }
+}
 
 export async function storeTokens(
   clientId: string,
   tokens: RawTokenResponse,
   googleEmail: string | null,
 ): Promise<void> {
-  const expiry = new Date(Date.now() + tokens.expires_in * 1000).toISOString()
-  const row: Record<string, unknown> = {
-    client_id:    clientId,
-    access_token: tokens.access_token,
-    token_expiry: expiry,
-    scopes:       tokens.scope.split(' '),
-    google_email: googleEmail,
-    updated_at:   new Date().toISOString(),
+  const accountId = googleEmail ?? clientId
+  const refreshTokenEnc = tokens.refresh_token
+    ? encryptToken(tokens.refresh_token)
+    : await storedRefreshTokenEnc(clientId, accountId)
+  if (!refreshTokenEnc) {
+    throw new Error(`Failed to store OAuth tokens for ${clientId}: no refresh token`)
   }
-  if (tokens.refresh_token) {
-    row.refresh_token = tokens.refresh_token
-  }
+
+  const now = new Date().toISOString()
   const { error } = await supabaseAdmin
-    .from('google_oauth_tokens')
-    .upsert(row, { onConflict: 'client_id' })
+    .from('platform_oauth_connections')
+    .upsert(
+      {
+        client_id:         clientId,
+        provider:          GRANT_PROVIDER,
+        access_token_enc:  encryptToken(tokens.access_token),
+        refresh_token_enc: refreshTokenEnc,
+        token_expiry:      new Date(Date.now() + tokens.expires_in * 1000).toISOString(),
+        account_id:        accountId,
+        display_name:      googleEmail ?? 'Google Search Console',
+        scopes:            tokens.scope.split(' '),
+        status:            CONNECTION_STATUS.ACTIVE,
+        // A fresh code exchange proves the grant works, so connection-health
+        // must stop reporting the previous failure.
+        last_synced_at:    now,
+        error_message:     null,
+        updated_at:        now,
+      },
+      { onConflict: 'client_id,provider,account_id' },
+    )
   if (error) {
     throw new Error(`Failed to store OAuth tokens for ${clientId}: ${error.message}`)
   }
+  await retireOtherGrants(clientId, accountId)
 }
 
 // ─── Token retrieval + auto-refresh ──────────────────────────────────────────
 
-/**
- * Return a valid access_token for the client, refreshing if the cached one
- * is near expiry.
- *
- * `opts.forceRefresh` skips the cached-token check and hits the Google
- * refresh endpoint unconditionally. Used by GSC / GA4 clients when they
- * catch a 401 with a cached access_token — Google can invalidate tokens
- * before their nominal expiry, and we saw intermittent 06-27/06-28/06-30
- * cron failures with exactly that shape.
- */
-export async function getValidAccessToken(
+async function activeGrant(clientId: string): Promise<{ id: string; account_id: string } | null> {
+  const { data, error } = await supabaseAdmin
+    .from('platform_oauth_connections')
+    .select('id, account_id')
+    .eq('client_id', clientId)
+    .eq('provider', GRANT_PROVIDER)
+    .eq('purpose', 'legacy')
+    .eq('status', CONNECTION_STATUS.ACTIVE)
+    .order('updated_at', { ascending: false })
+    .limit(1)
+    .maybeSingle<{ id: string; account_id: string }>()
+  if (error) {
+    console.warn('[google-oauth] grant lookup failed:', error.message)
+    return null
+  }
+  return data ?? null
+}
+
+async function encryptedAccessToken(
+  clientId: string,
+  opts?: { forceRefresh?: boolean },
+): Promise<string | null> {
+  const grant = await activeGrant(clientId)
+  if (!grant) return null
+  try {
+    return await getValidTokenForConnection(grant.id, opts)
+  } catch (err) {
+    console.warn('[google-oauth] refresh failed:', err instanceof Error ? err.message : err)
+    return null
+  }
+}
+
+/** Read-only: a token refreshed from the legacy row is returned but never persisted. */
+async function legacyAccessToken(
   clientId: string,
   opts?: { forceRefresh?: boolean },
 ): Promise<string | null> {
@@ -272,21 +358,44 @@ export async function getValidAccessToken(
   if (!data.refresh_token) return null
 
   try {
-    const refreshed = await doRefresh(data.refresh_token)
-    const newExpiry  = new Date(Date.now() + refreshed.expires_in * 1000).toISOString()
-    await supabaseAdmin
-      .from('google_oauth_tokens')
-      .update({
-        access_token: refreshed.access_token,
-        token_expiry: newExpiry,
-        updated_at:   new Date().toISOString(),
-      })
-      .eq('client_id', clientId)
-    return refreshed.access_token
+    return (await doRefresh(data.refresh_token)).access_token
   } catch (err) {
-    console.warn('[google-oauth] refresh failed:', err instanceof Error ? err.message : err)
+    console.warn('[google-oauth] legacy refresh failed:', err instanceof Error ? err.message : err)
     return null
   }
+}
+
+/**
+ * Return a valid access_token for the client, refreshing if the cached one
+ * is near expiry.
+ *
+ * `opts.forceRefresh` skips the cached-token check and hits the Google
+ * refresh endpoint unconditionally. Used by GSC / GA4 clients when they
+ * catch a 401 with a cached access_token — Google can invalidate tokens
+ * before their nominal expiry, and we saw intermittent 06-27/06-28/06-30
+ * cron failures with exactly that shape.
+ */
+export async function getValidAccessToken(
+  clientId: string,
+  opts?: { forceRefresh?: boolean },
+): Promise<string | null> {
+  const token = await encryptedAccessToken(clientId, opts)
+  if (token) return token
+  if (!isLegacyTokenReadEnabled()) return null
+  return legacyAccessToken(clientId, opts)
+}
+
+/** Google account shown on the connect page. account_id is the client id when Google gave no email. */
+export async function getConnectedGoogleEmail(clientId: string): Promise<string | null> {
+  const grant = await activeGrant(clientId)
+  if (grant) return grant.account_id.includes('@') ? grant.account_id : null
+  if (!isLegacyTokenReadEnabled()) return null
+  const { data } = await supabaseAdmin
+    .from('google_oauth_tokens')
+    .select('google_email')
+    .eq('client_id', clientId)
+    .maybeSingle<{ google_email: string | null }>()
+  return data?.google_email ?? null
 }
 
 async function doRefresh(

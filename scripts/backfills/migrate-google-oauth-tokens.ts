@@ -3,9 +3,9 @@
  * 补进 platform_oauth_connections（新表，加密，一客户每平台一行）。
  *
  * 背景：docs/specs/2026-08-11-onboarding-integrations-unify-v1.md §2.2 PR3a。
- * 老表不删、不停写——这脚本只是"expand"（先补齐新表），"contract"（老表
- * 停止读写）是完全独立的、要等双写观察几天确认新表数据没问题之后才做的
- * 另一个改动，不在这个脚本里。
+ * 老表不删。应用代码已经不再写老表；本脚本跑完、结尾的「覆盖对账」显示
+ * missing / inactive / narrower 全部为 0 之后，才能设 GOOGLE_OAUTH_LEGACY_READ=off
+ * 停掉对老表的兜底读取。
  *
  * 两部分：
  *   1. GSC —— 纯搬数据，不调外部 API。老表这一行已经代表了 GSC 授权。
@@ -304,6 +304,29 @@ async function migrateGa4(
   counts.migrated++
 }
 
+/** Read-only: would each legacy client still be served if the legacy fallback were switched off? */
+async function printCoverage(
+  supabaseAdmin: typeof import('../../src/lib/supabase').supabaseAdmin,
+  legacy: OldTokenRow[],
+): Promise<void> {
+  const { buildBackfillReport } = await import('../../src/lib/google-oauth/backfill-report')
+  const { data, error } = await supabaseAdmin
+    .from('platform_oauth_connections')
+    .select('client_id, status, scopes')
+    .eq('provider', 'google_gsc')
+    .eq('purpose', 'legacy')
+  if (error) {
+    console.error('[migrate-google-oauth-tokens] coverage unknown — encrypted table read failed:', error.message)
+    process.exitCode = 1
+    return
+  }
+  const r = buildBackfillReport(legacy, data ?? [])
+  console.log(`  coverage: legacy=${r.legacy} covered=${r.covered} missing=${r.missing.length} inactive=${r.inactive.length} narrower=${r.narrower.length}`)
+  for (const bucket of ['missing', 'inactive', 'narrower'] as const) {
+    for (const clientId of r[bucket]) console.log(`    ${bucket}: client=${clientId}`)
+  }
+}
+
 async function main() {
   const { supabaseAdmin } = await import('../../src/lib/supabase')
   const { encryptToken } = await import('../../src/lib/platform-oauth/vocabulary')
@@ -351,6 +374,7 @@ async function main() {
   console.log('[migrate-google-oauth-tokens] summary')
   console.log(`  GSC: migrated=${gscCounts.migrated} skipped=${gscCounts.skipped} failed=${gscCounts.failed}`)
   console.log(`  GA4: migrated=${ga4Counts.migrated} skipped=${ga4Counts.skipped} no_properties=${ga4Counts.noProperties} ambiguous=${ga4Counts.ambiguous} failed=${ga4Counts.failed}`)
+  await printCoverage(supabaseAdmin, oldRows)
   if (!LIVE) console.log('  (dry-run — nothing was written, no external calls made; re-run with --live to apply)')
 }
 
