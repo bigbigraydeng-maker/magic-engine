@@ -9,6 +9,8 @@ verify_by: 2026-12-31
 verify_how: 用 ME 连接器 comments.settings 看 last_polled_at 在一小时内且 last_error 为空；comments.list 找 auto=true 的回复逐条读，没有价格、没有答错、没有重复回同事已回过的算成。一周内没有新提问就写「没有样本，未判」。
 done_on: 2026-12-24
 done_ref: doc:docs/ledger/evidence/2026-12-24-chinaexpress-fb-comment-auto-reply-live.md
+last_checked: 2026-12-31
+check_note: 没有样本，未判：12-31 21:26 自动拉取正常、无报错；开启后没有自动回复过的记录（现有 13 条回复 auto 全为否），12-24 之后没有新的提问类留言
 ---
 PM 看过真实留言样稿后回「发」和「开」。停用办法：ME「评价与评论 → 评论回复 → 设置」关掉自动拉取。
 还欠：流程和尺寸重量类问题答不出、币种问题答非所问，见 done_ref。

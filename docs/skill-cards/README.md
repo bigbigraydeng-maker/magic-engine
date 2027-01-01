@@ -6,6 +6,25 @@
 ## 索引（每张卡的裁决一眼看）
 | 卡 | 状态 | 裁决摘要 |
 |---|---|---|
+| [2027-01-01 Sabri Suby：1000 美元做留资广告](2027-01-01-meta-ads-thousand-dollar-leadgen-sabri-suby.md) | candidate | 吸收（已有一致）：独立预算跑满 7 天、少臂不摊薄；忽略：假「突发新闻」静图、点击率 1% 线；PM 拍板项：让 AI 直接开关广告；待验证：60 秒内回电、先送资料再跟进 |
+| [2027-01-01 Ben Heath：价值规则](2027-01-01-meta-ads-value-rules-targeting-ben-heath.md) | candidate | 待验证：价值规则、按设备/版位分规则；吸收（已有一致）：先算清哪类人值钱（C-13）；忽略：赞助软件 |
+| [2027-01-01 Mark Builds Brands：2026 投放心得](2027-01-01-meta-ads-2026-lessons-mark-builds-brands.md) | candidate | 吸收（已有一致）：不摊薄、不看首日、别动赢家；忽略（红线）：代理、虚拟身份做备用账户；待验证：换落地页抬高素材预算上限 |
+| [2027-01-01 Ben Heath：静图回潮](2027-01-01-meta-ads-static-vs-video-shift-ben-heath.md) | candidate | 吸收（已有一致）：静图视频都备；忽略：AI 合成模特和背景；待验证：静图是否更好、静图加动效 |
+| [2027-01-01 工程师 Tim：表单条件逻辑](2027-01-01-meta-ads-instant-form-filter-engineer-tim.md) | candidate | 吸收（已有一致）：复用表单；并入：预算门槛题（与 C-13 有张力）；忽略：「隐私政策可不填」；PM 拍板项：养号 |
+| [2027-01-01 咔咔的老吴：先跑通落地页](2027-01-01-meta-ads-landing-page-before-ads-kaka-laowu.md) | candidate | 吸收（已有一致）：成本不对先查落地页（C-03）；忽略：转化高 3–5 倍；PM 拍板项：客户站装录屏热图 |
+| [2027-01-01 TikTok Levi Steede：2026 判断](2027-01-01-tiktok-meta-ads-2026-predictions-levi-steede.md) | candidate | 吸收（已有一致）：要差异、广告与落地页对齐；PM 拍板项：合作伙伴广告；忽略：平台功能预测 |
+| [2027-01-01 TikTok Dara Denney：拆耳塞品牌素材](2027-01-01-tiktok-meta-ads-loop-creative-teardown-dara-denney.md) | candidate | 待验证：眯眼查素材是否够不同、按场景分别写话；忽略：从广告库猜别家花费 |
+| [2027-01-01 TikTok Mr. Paid Social：批量出标题图](2027-01-01-tiktok-meta-ads-bulk-headline-variants-mr-paid-social.md) | candidate | 忽略：一次投百条、仿新闻标题党；待验证：少量套版并逐条审 |
+| [2027-01-01 Lester Diaz：Reels 给陌生人看靠前几秒](2027-01-01-social-facebook-reels-nonfollower-signals-diaz.md) | candidate | 主题说清待验证；前 10 秒和时长测试查不了（读不到留存）；付费给自然片打信号归 PM |
+| [2027-01-01 heyDominik：主页前九条](2027-01-01-social-instagram-profile-binge-30-days-heydominik.md) | candidate | 待验证：前九条围绕同一需求、观点格式；30 天 20 条归 PM；其余并入旧卡 |
+| [2027-01-01 Kallaway：获客和爆款是两套打法](2027-01-01-social-conversion-vs-virality-two-games-kallaway.md) | candidate | 待验证：宽窄选题等 4 点；制造争议、借名人并入旧卡 |
+| [2027-01-01 Jade Beason：2027 社媒趋势](2027-01-01-social-2027-social-trends-shares-and-ai-answers-beason.md) | candidate | 待验证：开头提问争取被 AI 引用等 3 点；忽略：故意留错字装真实 |
+| [2027-01-01 Rin：不露脸旅游号两年](2027-01-01-social-faceless-travel-instagram-two-years-rin.md) | candidate | 待验证：观众视角、当地真实互动；日更归 PM |
+| [2027-01-01 Greyson：YouTube 观看数口径](2027-01-01-social-youtube-public-view-definition-greyson.md) | candidate | 已覆盖（SO-09 不同定义不合并）；长视频口径待核官方原文 |
+| [2027-01-01 ACE Growth：TikTok 说出搜索词](2027-01-01-social-tiktok-search-phrase-categorisation-acegrowth.md) | candidate | 待验证；买他家工具归 PM |
+| [2027-01-01 Vicky Owens：新片先看老粉](2027-01-01-social-tiktok-followers-first-claim-vicky-owens.md) | candidate | 查不了，留档 |
+| [2027-01-01 Instagram 官方：AI 标注新规](2027-01-01-social-instagram-unlabelled-ai-not-recommended.md) | candidate | 标注要求 SO-04 已覆盖；出片前检查待验证 |
+| [2027-01-01 Meta 官方：用户可自选话题](2027-01-01-social-facebook-your-algorithm-viewer-topics.md) | candidate | 背景变化，不改做法 |
 | [2026-12-01 Derek Videll：留资广告先开量再加门槛](2026-12-01-meta-ads-lead-campaign-setup-derek-videll.md) | candidate | **待验证（优先）**：更高意向表单加短信验证码（要开须另建对照）；忽略：手工复制代替原生 A/B（AT§4）、测试默认系列预算（S-12）、25 美元/天（E-06）；吸收（已有一致）：少问、不问预算（C-13）、关创意增强（C-18） |
 | [2026-12-01 Chase Chappell：按购买动机做素材，没曝光不等于输](2026-12-01-meta-ads-andromeda2-delivery-vs-performance-chase-chappell.md) | candidate | 吸收（已有一致）：没投出去标未测完（AT§3）；部分吸收：从评价和销售记录挖购买动机（待验证）；忽略：按花费挑赢家（AT§4）；复活系列并入保底曝光；PM 拍板项：外部创作者 |
 | [2026-12-01 Ben Heath：「只找新客户」开关，先拆报表再决定](2026-12-01-meta-ads-customer-lifecycle-strategy-ben-heath.md) | candidate | **待验证（优先）**：购买受众回看期是否变 730 天（关系 S-06）、留资组有没有这个开关；手工排除打乱投放只有口述，S-04 不改；分层看花费并入已有卡 |
