@@ -1,10 +1,12 @@
 ---
 id: 2027-01-02-warm-voyage-me-onboarding
 title: Warm Voyage 接进新版 ME，表单、搜索数据、网站统计已接，Meta 和商家页未接
-status: decided
+status: done
 owner: agent
 decided_on: 2027-01-02
 source: session:8bb1eb90
+done_on: 2027-01-02
+done_ref: pr:4458
 verify_by: 2027-01-03
 verify_how: ME 里 Warm Voyage 的 Search Console 和 Google Analytics 状态不再是 pending
 ---
