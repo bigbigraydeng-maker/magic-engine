@@ -123,6 +123,10 @@ export const projects = [
           title: 'Riverside — development progress update',
           caption: 'Progress update video — supplied by the developer, October 2026.',
         },
+        // Second progress video, supplied by the client (2027-01-02 request). Caption carries no inferred date.
+        moreVideos: [
+          { youtubeId: '4YQv5vYNMHg', title: 'Riverside — construction progress video', caption: 'Construction progress video — supplied by the developer.' },
+        ],
       },
       homes: {
         heading: 'A closer look at the homes.',

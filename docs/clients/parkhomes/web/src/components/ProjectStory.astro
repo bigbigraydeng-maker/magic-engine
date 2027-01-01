@@ -146,6 +146,21 @@ const specLine = (l) =>
           <p style="font-size:13px;color:var(--mute);margin-top:12px">{s.progress.video.caption}</p>
         </div>
       )}
+      {(s.progress.moreVideos || []).map((v) => (
+        <div class="story-video" style="margin-top:34px">
+          <div style="position:relative;width:100%;aspect-ratio:16/9;border-radius:4px;overflow:hidden;background:#000">
+            <iframe
+              src={`https://www.youtube-nocookie.com/embed/${v.youtubeId}`}
+              title={v.title}
+              loading="lazy"
+              style="position:absolute;inset:0;width:100%;height:100%;border:0"
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+              allowfullscreen
+            ></iframe>
+          </div>
+          <p style="font-size:13px;color:var(--mute);margin-top:12px">{v.caption}</p>
+        </div>
+      ))}
     </div>
   </section>
 
