@@ -11,7 +11,8 @@ import { supabaseAdmin } from '@/lib/supabase'
 import { previewCompose } from '@/lib/microsoft/mail-send-new'
 import { createMailNewDeps } from '@/lib/microsoft/mail-send-new-prod'
 import { loadClientTimeZone } from '@/lib/crm/email-templates/time-zone'
-import { loadDay7List, loadLastClicksStrict, loadLastSendsFromLog } from '@/lib/crm/ai-takeover/day7-list'
+import { loadSendTimesFromLog } from '@/lib/crm/followup-progress/letter-list-prod'
+import { loadDay7List, loadLastClicksStrict, loadReleasedLetterIds } from '@/lib/crm/ai-takeover/day7-list'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 120
@@ -35,7 +36,8 @@ export async function GET(_req: Request, { params }: { params: { id: string } })
     const list = await loadDay7List(supabaseAdmin, params.id, {
       timeZone: await loadClientTimeZone(supabaseAdmin, params.id),
       loadLastClicks: () => loadLastClicksStrict(supabaseAdmin, params.id, now),
-      loadLastSends: (ids) => loadLastSendsFromLog(supabaseAdmin, params.id, ids),
+      loadSendTimes: (ids) => loadSendTimesFromLog(supabaseAdmin, params.id, ids),
+      loadReleasedLetters: (ids) => loadReleasedLetterIds(supabaseAdmin, params.id, ids),
       loadNames,
       compose: (contactId) => previewCompose({ clientId: params.id, contactId }, mailDeps),
     }, now)

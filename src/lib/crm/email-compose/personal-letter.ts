@@ -46,6 +46,33 @@ export function tourList(tours: readonly PublishedTourFact[], today: string): st
   }))].join('\n')
 }
 
+/**
+ * The two letters to a guest handed back from staff to the AI (PM 2026-12-29 「行，照样稿写」): day 7 helps them choose,
+ * day 21 deals with what holds them back. Counted from the last contact with the guest (ai-takeover/day7.ts).
+ */
+export const LETTER_STEPS = ['day7', 'day21'] as const
+export type LetterStep = (typeof LETTER_STEPS)[number]
+export const isLetterStep = (v: unknown): v is LetterStep => typeof v === 'string' && (LETTER_STEPS as readonly string[]).includes(v)
+
+/** What this one letter is for. `facts`: the client's approved facts, the only source for answering a worry. */
+export function stepPurpose(step: LetterStep, facts: string): string {
+  if (step === 'day7') {
+    return `
+
+THIS LETTER: help them choose. Pick up the last thing they said, then ask roughly how long they would like to be away: about 10 days, about 15, or 17 and more. Say they can just reply with a number and you will tell them which trip you would look at first.
+If they already picked a tour or a length, do not ask about days: ask who is coming and which month suits instead.
+The rule about ONE question still holds.`
+  }
+  return `
+
+THIS LETTER: deal with what holds them back. It is the last one we write, but do not say so.
+If THEY said what worries them (their own words, not a staff note), start from that worry. Answer it only as far as CLIENT FACTS below answers it, in one or two plain sentences, without prices (for this answer only, you may state what CLIENT FACTS says even where the rules above say no facts about visas or the trip); if CLIENT FACTS does not answer it, say you will get them a straight answer and ask the one thing you need to know for it.
+If they never named a worry, say that most people thinking about such a trip have one thing holding them back: the visa, the language, how much walking there is, or going on their own. Ask which one it is for them and say you will give a straight answer.
+If they already picked a tour and named no worry, ask whether another date would suit them better instead.
+Do not repeat the question of our earlier letter.
+${facts.trim() === '' ? '\nCLIENT FACTS: (none on record)' : facts}`
+}
+
 export function buildPersonalSystemPrompt(a: { business: string; signer: string; maxWords: number }): string {
   return `You write a short personal email from ${a.signer} at ${a.business} to one guest who enquired and went quiet. A colleague reads it before it goes out; you never send anything.
 

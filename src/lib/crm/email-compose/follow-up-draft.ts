@@ -37,7 +37,7 @@ import {
   type MessageRow,
 } from './ai-draft'
 import { inPersonalVoice, readFollowUpWriterConfig, type FollowUpWriterConfig } from './follow-up-config'
-import { askForLetter, buildPersonalSystemPrompt, personalChecks, renderPersonalUser, tourList, withoutOwnName, type AskLetter } from './personal-letter'
+import { askForLetter, buildPersonalSystemPrompt, personalChecks, renderPersonalUser, stepPurpose, tourList, withoutOwnName, type AskLetter, type LetterStep } from './personal-letter'
 import { loadGuestRecord } from '@/lib/crm/ai-takeover/guest-record'
 import { runFollowUpChecks, type CheckLine } from './follow-up-checks'
 import { namesTour, shortTourName } from './tour-name'
@@ -82,6 +82,8 @@ export interface FollowUpDeps extends DraftDeps, StaffMailDeps {
    * call's points may be written before anyone marked them checked: reading the letter is the check.
    */
   postCall?: boolean
+  /** Which of the two letters to a handed-back guest this is (personal-letter.ts). Needs the personal voice. */
+  step?: LetterStep
   /** Tests stand in for the model and the record of a letter in the personal voice. */
   askLetter?: AskLetter
   loadRecord?: (clientId: string, contactId: string) => Promise<string>
@@ -707,7 +709,7 @@ async function personalLetter(clientId: string, contactId: string, ctx: WriterCo
   }
   const signer = ctx.config.signature.split('\n')[0].trim()
   const draft = await askForLetter(
-    buildPersonalSystemPrompt({ business: ctx.identity.name, signer, maxWords: ctx.config.maxWords }),
+    `${buildPersonalSystemPrompt({ business: ctx.identity.name, signer, maxWords: ctx.config.maxWords })}${deps.step ? stepPurpose(deps.step, ctx.factsBlock) : ''}`,
     renderPersonalUser({ record, tours: tourList(catalogue.tours, ctx.today), today: ctx.today, spoke: spokeOnRecord(ctx) }),
     deps.askLetter,
   )
@@ -728,6 +730,7 @@ async function personalLetter(clientId: string, contactId: string, ctx: WriterCo
 export async function generateFollowUpDraft(clientId: string, contactId: string, deps: FollowUpDeps = {}): Promise<FollowUpResult> {
   const ctx = await loadWriterContext(clientId, contactId, deps.now ? deps.now() : new Date(), deps.postCall === true)
   if ('ok' in ctx) return ctx
+  if (deps.step && ctx.config.personal === null) return fail('not_configured', '这家公司还没开「个人口吻」的信，第 7 天和第 21 天的信写不了，请找 Magic Lab 团队。')
   const catalogue = await loadCatalogue(clientId, ctx.today)
   const providerSettings = ctx.settings.providers.publishedTours ?? null
   const now = deps.now ? deps.now() : new Date()

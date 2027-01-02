@@ -186,7 +186,7 @@ export default function CrmAiPickupPage({ params }: { params: { id: string } }) 
         员工留言写了要发目录的客人排在最前面，默认不勾：看一眼留言，确实要发再勾上。他们只收目录，仍留在员工名单上。
       </p>
       <p className="mb-4 text-sm">
-        <a href={`/dashboard/clients/${clientId}/crm/day7-followup`} className="font-semibold text-me-charcoal underline">发了目录满 7 天的客人：写第 7 天跟进信 →</a>
+        <a href={`/dashboard/clients/${clientId}/crm/day7-followup`} className="font-semibold text-me-charcoal underline">发了目录满 7 天、或从员工转回 AI 的客人：写跟进信 →</a>
       </p>
       {error && <p className="text-sm text-red-700">{error}</p>}
       {!data && !error && <p className="text-sm text-me-charcoal/60">正在读名单…</p>}

@@ -90,6 +90,15 @@ describe('POST email/compose/draft', () => {
     expect(generateFirstEmailDraft).not.toHaveBeenCalled()
   })
 
+  it('a letter step is handed to the writer; an unknown step, or a step on a first letter, is refused', async () => {
+    ;(previewCompose as ReturnType<typeof vi.fn>).mockResolvedValueOnce(can)
+    ;(generateFollowUpDraft as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: true, draft: { subject: 'S', body: 'B', read: [], checks: [] } })
+    expect((await callWith(JSON.stringify({ kind: 'follow_up', surface: 'day7_page', step: 'day21' }))).status).toBe(200)
+    expect((generateFollowUpDraft as ReturnType<typeof vi.fn>).mock.calls[0][2]).toEqual({ step: 'day21' })
+    expect((await callWith(JSON.stringify({ kind: 'follow_up', step: 'day9' }))).status).toBe(400)
+    expect((await callWith(JSON.stringify({ kind: 'first', step: 'day7' }))).status).toBe(400)
+  })
+
   it('the page says where it is: recorded with the draft; an unknown place is refused before the AI runs', async () => {
     ;(previewCompose as ReturnType<typeof vi.fn>).mockResolvedValueOnce(can)
     ;(generateFollowUpDraft as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: true, draft: { subject: 'S', body: 'B', read: [], checks: [] } })
