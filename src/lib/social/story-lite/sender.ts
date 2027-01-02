@@ -8,6 +8,7 @@
  * UNREACHABLE / no token.
  */
 import { computeItemFingerprint } from './fingerprint'
+import { providerErrorDetail, type ProviderErrorDetail } from './provider-error'
 import type { LiteStore } from './store'
 import { isLiveFor, type LiteFileCheck, type LiteItem, type LiteItemStatus, type LitePack, type LiteSwitches } from './types'
 
@@ -54,6 +55,8 @@ export interface SweepRecord {
   reason_code: string | null
   mode: 'DRY_RUN' | 'LIVE'
   provider_receipt: string | null
+  /** Present only when the publish call itself threw: Facebook's own error, secrets removed. */
+  provider_error?: ProviderErrorDetail
 }
 
 export interface SweepSummary {
@@ -299,16 +302,28 @@ async function publishClaimed(deps: SenderDeps, claimed: LiteItem, token: string
     const { postId } = await deps.publish({ item: claimed, pageToken: token })
     return settleAfterSend(deps, claimed, 'SENT', null, postId)
   } catch (error) {
-    const certainty = readCertainty(error)
-    if (certainty === 'rejected') return settleAfterSend(deps, claimed, 'FAILED', 'PROVIDER_REJECTED', null)
-    if (certainty === 'rate_limited') {
-      await settle(deps, claimed, 'PENDING', 'RATE_LIMITED')
-      const rec = record(claimed, 'RETRY_LATER', 'RATE_LIMITED', 'LIVE')
-      await emitBestEffort(deps, claimed, 'RETRY_LATER', 'RATE_LIMITED', 'LIVE', null)
-      return rec
-    }
-    return settleAfterSend(deps, claimed, 'UNKNOWN_OUTCOME', 'OUTCOME_UNKNOWN', null)
+    // kept in the run log: the status alone does not say why, and a refused item is never resent
+    const detail = providerErrorDetail(error, [token])
+    // also in the server log: if the settle below throws, this record never reaches the run log
+    console.error('[story-lite] publish failed', { item_id: claimed.item_id, ...detail })
+    return { ...(await settleFailedPublish(deps, claimed, readCertainty(error))), provider_error: detail }
   }
+}
+
+/** Map a thrown publish to the item's status (refused / throttled / unproven). */
+async function settleFailedPublish(
+  deps: SenderDeps,
+  claimed: LiteItem,
+  certainty: 'rejected' | 'rate_limited' | 'unknown',
+): Promise<SweepRecord> {
+  if (certainty === 'rejected') return settleAfterSend(deps, claimed, 'FAILED', 'PROVIDER_REJECTED', null)
+  if (certainty === 'rate_limited') {
+    await settle(deps, claimed, 'PENDING', 'RATE_LIMITED')
+    const rec = record(claimed, 'RETRY_LATER', 'RATE_LIMITED', 'LIVE')
+    await emitBestEffort(deps, claimed, 'RETRY_LATER', 'RATE_LIMITED', 'LIVE', null)
+    return rec
+  }
+  return settleAfterSend(deps, claimed, 'UNKNOWN_OUTCOME', 'OUTCOME_UNKNOWN', null)
 }
 
 /** Read `.certainty` off a thrown error without importing the class (keeps this file dependency-free). */
@@ -372,17 +387,26 @@ async function readBlocked(deps: SenderDeps, clientId: string, items: LiteItem[]
 }
 
 /** One pack: fetch its items and registration, then evaluate each PENDING item. */
-async function sweepPack(deps: SenderDeps, pack: LitePack): Promise<SweepRecord[]> {
+async function sweepPack(deps: SenderDeps, pack: LitePack, records: SweepRecord[]): Promise<void> {
   const items = await deps.store.getItems(pack.id, pack.client_id)
   const registration = await deps.store.getClientRegistration(pack.client_id)
   const pending = items.filter((item) => item.status === 'PENDING')
   const blocked: BlockedLookup = pending.length > 0 ? await readBlocked(deps, pack.client_id, pending) : new Map()
-  const records: SweepRecord[] = []
   for (const item of items) {
     const rec = await evaluateItem(deps, pack, item, registration, blocked)
     if (rec !== null) records.push(rec)
   }
-  return records
+}
+
+/** A sweep that broke half way: what it had already recorded, so the run log does not lose it. */
+export class SweepInterruptedError extends Error {
+  readonly records: SweepRecord[]
+
+  constructor(cause: unknown, records: SweepRecord[]) {
+    super(cause instanceof Error ? cause.message : String((cause as { message?: unknown } | null)?.message ?? cause))
+    this.name = 'SweepInterruptedError'
+    this.records = records
+  }
 }
 
 /** The sweep. Runs every twenty minutes (see STORY_LITE_PUBLISH_CRON). */
@@ -391,9 +415,10 @@ export async function runStorySweep(deps: SenderDeps): Promise<SweepSummary> {
 
   const packs = await deps.store.listLivePacks(deps.now)
   const records: SweepRecord[] = []
-  for (const pack of packs) {
-    const packRecords = await sweepPack(deps, pack)
-    records.push(...packRecords)
+  try {
+    for (const pack of packs) await sweepPack(deps, pack, records)
+  } catch (error: unknown) {
+    throw new SweepInterruptedError(error, records)
   }
 
   const counts: Record<string, number> = {}

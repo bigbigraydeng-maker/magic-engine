@@ -47,9 +47,26 @@ function rethrowWithSuffix(error: unknown, suffix: string): never {
       httpStatus: error.httpStatus,
       graphCode: error.graphCode,
       graphSubcode: error.graphSubcode,
+      step: error.step,
     })
   }
   throw error
+}
+
+/** Tag whatever a publish step throws with the step's name, so the run log says where it failed. */
+async function atStep<T>(step: string, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run()
+  } catch (error: unknown) {
+    if (!(error instanceof PagePublishError)) throw error
+    throw new PagePublishError(error.message, {
+      certainty: error.certainty,
+      httpStatus: error.httpStatus,
+      graphCode: error.graphCode,
+      graphSubcode: error.graphSubcode,
+      step,
+    })
+  }
 }
 
 /**
@@ -73,31 +90,36 @@ export async function publishPagePhotoStory(input: {
   assertGraphId(input.pageId, 'publishPagePhotoStory pageId')
   assertHttpsUrl(input.imageUrl, 'publishPagePhotoStory imageUrl')
 
-  const photo = await postGraphJson({
-    url: `${GRAPH_BASE}/${input.pageId}/photos`,
-    body: { url: input.imageUrl, published: false, access_token: input.pageAccessToken },
-    label: `publishPagePhotoStory ${input.pageId} (upload)`,
-    secrets: [input.pageAccessToken],
-    timeoutMs: input.timeoutMs,
-    fetcher: input.fetcher,
-  })
+  const photo = await atStep('upload', () =>
+    postGraphJson({
+      url: `${GRAPH_BASE}/${input.pageId}/photos`,
+      body: { url: input.imageUrl, published: false, access_token: input.pageAccessToken },
+      label: `publishPagePhotoStory ${input.pageId} (upload)`,
+      secrets: [input.pageAccessToken],
+      timeoutMs: input.timeoutMs,
+      fetcher: input.fetcher,
+    }),
+  )
   const photoId = photo.id
   if (!photoId) {
     throw new PagePublishError(`publishPagePhotoStory ${input.pageId}: provider returned no photo id`, {
       certainty: 'unknown',
+      step: 'upload',
     })
   }
 
   let story: Awaited<ReturnType<typeof postGraphJson>>
   try {
-    story = await postGraphJson({
-      url: `${GRAPH_BASE}/${input.pageId}/photo_stories`,
-      body: { photo_id: photoId, access_token: input.pageAccessToken },
-      label: `publishPagePhotoStory ${input.pageId} (publish)`,
-      secrets: [input.pageAccessToken],
-      timeoutMs: input.timeoutMs,
-      fetcher: input.fetcher,
-    })
+    story = await atStep('publish', () =>
+      postGraphJson({
+        url: `${GRAPH_BASE}/${input.pageId}/photo_stories`,
+        body: { photo_id: photoId, access_token: input.pageAccessToken },
+        label: `publishPagePhotoStory ${input.pageId} (publish)`,
+        secrets: [input.pageAccessToken],
+        timeoutMs: input.timeoutMs,
+        fetcher: input.fetcher,
+      }),
+    )
   } catch (error: unknown) {
     rethrowWithSuffix(error, `; unpublished photo ${photoId} left behind (step 1 succeeded)`)
   }
@@ -105,7 +127,7 @@ export async function publishPagePhotoStory(input: {
   if (!postId) {
     throw new PagePublishError(
       `publishPagePhotoStory ${input.pageId}: provider returned no post id; unpublished photo ${photoId} may be left behind`,
-      { certainty: 'unknown' },
+      { certainty: 'unknown', step: 'publish' },
     )
   }
   return { postId, raw: story as Record<string, unknown> }
@@ -130,19 +152,21 @@ export async function publishPageVideoStory(input: {
   assertGraphId(input.pageId, 'publishPageVideoStory pageId')
   assertHttpsUrl(input.videoUrl, 'publishPageVideoStory videoUrl')
 
-  const { videoId, uploadUrl } = await startVideoSession(input)
+  const { videoId, uploadUrl } = await atStep('start', () => startVideoSession(input))
   const suffix = `; video upload session video_id=${videoId} (check its state before any retry)`
   try {
-    assertHttpsUrl(uploadUrl, 'publishPageVideoStory upload_url', ['facebook.com', 'fbcdn.net'])
-    await uploadVideoBytes({
-      uploadUrl,
-      videoUrl: input.videoUrl,
-      pageAccessToken: input.pageAccessToken,
-      label: `publishPageVideoStory ${input.pageId} (upload)`,
-      timeoutMs: input.timeoutMs,
-      fetcher: input.fetcher,
+    await atStep('upload', async () => {
+      assertHttpsUrl(uploadUrl, 'publishPageVideoStory upload_url', ['facebook.com', 'fbcdn.net'])
+      await uploadVideoBytes({
+        uploadUrl,
+        videoUrl: input.videoUrl,
+        pageAccessToken: input.pageAccessToken,
+        label: `publishPageVideoStory ${input.pageId} (upload)`,
+        timeoutMs: input.timeoutMs,
+        fetcher: input.fetcher,
+      })
     })
-    return await finishVideoSession({ ...input, videoId })
+    return await atStep('finish', () => finishVideoSession({ ...input, videoId }))
   } catch (error: unknown) {
     return rethrowWithSuffix(error, suffix)
   }

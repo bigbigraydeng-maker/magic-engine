@@ -14,7 +14,7 @@ import { inngest, CLOUD_FN_PREFIX } from '../client'
 import { cronRunHandle, startCronRunId } from '@/lib/cron/run-logger'
 import { buildAutoAuthorizeDeps, buildSenderDeps } from '@/lib/social/story-lite/ports'
 import { countAutoAuthorizeErrors, runStoryAutoAuthorize, type AutoAuthorizeSummary } from '@/lib/social/story-lite/auto-authorize'
-import { runStorySweep, type SenderDeps, type SweepSummary } from '@/lib/social/story-lite/sender'
+import { runStorySweep, SweepInterruptedError, type SenderDeps, type SweepRecord, type SweepSummary } from '@/lib/social/story-lite/sender'
 import { sendInngestEvent } from '@/lib/workflows/inngest-event'
 import {
   STORY_PUBLISH_RECONCILE_EVENT,
@@ -46,6 +46,8 @@ export interface StoryLitePublishFnDeps {
     startedAt: number
     summary?: SweepSummary
     error?: string
+    /** What a sweep had already recorded before it broke. */
+    partialRecords?: SweepRecord[]
     reconcileEmit?: StoryReconcileEmit | null
     autoAuthorize?: AutoAuthorizeStepResult | null
   }) => Promise<void>
@@ -98,7 +100,7 @@ async function autoAuthorizeStep(run: (now: Date) => Promise<AutoAuthorizeSummar
   }
 }
 
-type SweepStepResult = { ok: true; summary: SweepSummary } | { ok: false; error: string }
+type SweepStepResult = { ok: true; summary: SweepSummary } | { ok: false; error: string; records?: SweepRecord[] }
 
 export function createStoryLitePublishFunction(fnDeps: StoryLitePublishFnDeps) {
   return inngest.createFunction(
@@ -122,7 +124,13 @@ export function createStoryLitePublishFunction(fnDeps: StoryLitePublishFnDeps) {
         try {
           return { ok: true, summary: await runStorySweep(fnDeps.buildDeps(new Date())) }
         } catch (error: unknown) {
-          return { ok: false, error: error instanceof Error ? error.message.slice(0, 300) : 'UNKNOWN_ERROR' }
+          const records = error instanceof SweepInterruptedError ? error.records : []
+          return {
+            ok: false,
+            // an empty message must not read as "no error": the run would be logged as completed
+            error: (error instanceof Error && error.message.slice(0, 300)) || 'UNKNOWN_ERROR',
+            ...(records.length > 0 ? { records } : {}),
+          }
         }
       })
 
@@ -136,7 +144,7 @@ export function createStoryLitePublishFunction(fnDeps: StoryLitePublishFnDeps) {
           startedAt: started.startedAt,
           reconcileEmit,
           autoAuthorize,
-          ...(result.ok ? { summary: result.summary } : { error: result.error }),
+          ...(result.ok ? { summary: result.summary } : { error: result.error, partialRecords: result.records }),
         }),
       )
 
@@ -154,11 +162,15 @@ export const storyLitePublish = createStoryLitePublishFunction({
   reconcileEnabled: () => storyPublishReconcileEnabled(),
   sendReconcile: (now) => emitStoryPublishReconcile(now),
   autoAuthorize: (now) => runStoryAutoAuthorize(buildAutoAuthorizeDeps(now)),
-  finishRun: async ({ runId, startedAt, summary, error, reconcileEmit, autoAuthorize }) => {
+  finishRun: async ({ runId, startedAt, summary, error, partialRecords, reconcileEmit, autoAuthorize }) => {
     const run = cronRunHandle(STORY_LITE_PUBLISH_JOB, runId, startedAt)
     const authorizeFailed = autoAuthorizeFailures(autoAuthorize)
-    if (error) {
-      await run.finish({ failed: 1 + authorizeFailed, error, ...(autoAuthorize ? { summary: { auto_authorize: autoAuthorize } } : {}) })
+    if (error !== undefined) {
+      const kept = {
+        ...(partialRecords ? { records: partialRecords } : {}),
+        ...(autoAuthorize ? { auto_authorize: autoAuthorize } : {}),
+      }
+      await run.finish({ failed: 1 + authorizeFailed, error, ...(Object.keys(kept).length > 0 ? { summary: kept } : {}) })
       return
     }
     const counts = summary?.counts ?? {}

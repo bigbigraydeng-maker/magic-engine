@@ -450,6 +450,8 @@ export class PagePublishError extends Error {
   readonly httpStatus: number | null
   readonly graphCode: number | null
   readonly graphSubcode: number | null
+  /** Which step of a multi-step publish failed (stories: upload / publish / start / finish); null when not set. */
+  readonly step: string | null
 
   constructor(
     message: string,
@@ -458,6 +460,7 @@ export class PagePublishError extends Error {
       httpStatus?: number | null
       graphCode?: number | null
       graphSubcode?: number | null
+      step?: string | null
     },
   ) {
     super(message)
@@ -466,6 +469,7 @@ export class PagePublishError extends Error {
     this.httpStatus = detail.httpStatus ?? null
     this.graphCode = detail.graphCode ?? null
     this.graphSubcode = detail.graphSubcode ?? null
+    this.step = detail.step ?? null
   }
 }
 
