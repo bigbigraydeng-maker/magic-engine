@@ -189,6 +189,12 @@ export default function MonthlyReportPage() {
           >
             {deckExporting ? '…' : '⬇ 互动 Deck 导出'}
           </button>
+          <Link
+            href={`/dashboard/reports/${clientId}/monthly/deck-review`}
+            className="flex items-center gap-2 px-4 py-2 border border-me-charcoal/30 text-me-charcoal/80 text-sm font-medium rounded-lg"
+          >
+            互动月报审核
+          </Link>
         </div>
       </div>
 

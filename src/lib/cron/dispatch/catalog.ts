@@ -32,6 +32,8 @@ export const DISPATCH_CATALOG: readonly DispatchJob[] = [
   { service: 'viral-discovery-weekly', route: 'viral-discovery-weekly', method: 'POST', auth: 'bearer', schedule: '0 0 * * *', healthcheckUrl: 'https://hc-ping.com/e5c6cbe8-e6cc-457f-bb3f-538971dafd46', scheduleNote: 'Service name says weekly. Production schedule is daily at 00:00 UTC. Kept.' },
   { service: 'content-factory-intake', route: 'content-factory-intake', method: 'POST', auth: 'bearer', schedule: '0 22 * * *' },
   // diagnostic-weekly is retired (刀 20). Absent so cron-dispatch-weekly does not wake it.
+  // Daily knock; the route only works on NZ day 1-5 and is off unless MONTHLY_DECK_DRAFTS=on. Drafts only, never sends.
+  { service: 'monthly-deck-drafts', route: 'monthly-deck-drafts', method: 'GET', auth: 'bearer', schedule: '0 18 * * *' },
   { service: 'kpi-backfill', route: 'kpi-backfill', method: 'GET', auth: 'bearer', schedule: '20 6 * * *' },
   { service: 'benchmark-accumulator', route: 'benchmark-accumulator', method: 'GET', auth: 'bearer', schedule: '40 7 * * 1' },
   { service: 'cms-connection-retest', route: 'cms-connection-retest', method: 'GET', auth: 'bearer', schedule: '10 6 * * *' },

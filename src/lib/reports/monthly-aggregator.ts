@@ -160,10 +160,19 @@ function sumMentions(snaps: SnapshotRow[]): number {
 
 // ── Main aggregator ───────────────────────────────────────────────────────────
 
-export async function buildMonthlyReport(clientId: string): Promise<MonthlyReportData> {
+/**
+ * @param periodAnchor Optional instant that decides which month is reported
+ *   (defaults to now = month-to-date). The monthly deck cron passes a moment in
+ *   the previous month so the draft covers a full closed month. `generated_at`
+ *   always stays the real generation time.
+ */
+export async function buildMonthlyReport(
+  clientId: string,
+  periodAnchor?: Date,
+): Promise<MonthlyReportData> {
   const now = new Date()
 
-  const monthPeriod = await resolveMonthReportPeriod(clientId, now)
+  const monthPeriod = await resolveMonthReportPeriod(clientId, periodAnchor ?? now)
   const periodTo = monthPeriod.periodTo
   const periodFrom = monthPeriod.periodFrom
   const periodLabel = monthPeriod.periodLabel
