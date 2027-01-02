@@ -177,13 +177,15 @@ describe('narrated montage', () => {
     assert.throws(() => parseMontageReelProps(raw), /必须绑定镜头标签/)
   })
 
-  test('buildMontageSegments throws when a shot starts too late', () => {
+  test('buildMontageSegments throws when a shot starts too late for any fallback', () => {
     const parsed = parseMontageReelProps(narrated())
     const raw = narrated()
     raw.shots[7].startSec = 9
+    for (const c of raw.clips) {
+      c.lenFrames = 40
+    }
     const late = parseMontageReelProps(raw)
-    assert.throws(() => buildMontageSegments(late), /素材不够长/)
-    // The original fixture still builds fine.
+    assert.throws(() => buildMontageSegments(late), /定格最多|素材不够长/)
     assert.doesNotThrow(() => buildMontageSegments(parsed))
   })
 

@@ -113,7 +113,7 @@ function asNumber(v: unknown): number | null {
 
 const HOOK_BEATS = 4;
 const ITEM_BEATS = 2;
-const REVEAL_BEATS = 8;
+const REVEAL_BEATS = 6;
 
 function fb(beats: number[], i: number): number {
   return Math.round(Math.max(0, beats[i]) * FPS) + 1;

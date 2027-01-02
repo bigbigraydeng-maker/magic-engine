@@ -13,8 +13,12 @@ export const FALLBACK_CTA_ZH = '了解更多'
 export const DEFAULT_BRAND = '#14364A'
 /** Opening overlay length at 30 fps (2 seconds). */
 export const HOOK_WINDOW_FRAMES = 60
-/** End-card overlay length at 30 fps (2.5 seconds). */
+/** End-card overlay length at 30 fps (2.5 seconds) — postcard and other legacy templates. */
 export const END_WINDOW_FRAMES = 75
+/** Shorter end card for narrated montage endings (2 seconds). */
+export const END_WINDOW_FRAMES_SHORT = 60
+/** List price + CTA tail: end overlay within the capped 3 s tail. */
+export const LIST_END_WINDOW_FRAMES = 50
 
 export type HookStyle = 'kinetic' | 'stat' | 'question'
 export type CardZone = 'upper' | 'lower' | 'alternate'
@@ -235,11 +239,23 @@ export function hookActive(template: string, frame: FrameConfig | undefined): bo
   return HOOK_DEFAULT_ON.has(template)
 }
 
+function voiceoverActive(props?: Record<string, unknown>): boolean {
+  return props?.voiceover !== undefined && props?.voiceover !== null
+}
+
 /** True when the shared end card should play. Postcard defaults on only for a title ending, not a price card. */
-export function endCardActive(template: string, frame: FrameConfig | undefined, ending: EndingKind): boolean {
+export function endCardActive(
+  template: string,
+  frame: FrameConfig | undefined,
+  ending: EndingKind,
+  props?: Record<string, unknown>,
+): boolean {
   if (frame?.endCard === false) return false
   if (frame?.endCard && typeof frame.endCard === 'object') return true
-  return template === 'postcard' && ending === 'end'
+  if (template === 'postcard' && ending === 'end') return true
+  if (template === 'montage' && voiceoverActive(props)) return true
+  if (template === 'list' && ending === 'price') return true
+  return false
 }
 
 /** Pick a style from an explicit switch, else a question mark, else a number, else kinetic type. */
@@ -419,7 +435,8 @@ export function resolveEndCard(input: {
 }): ResolvedEndCard {
   const spec = input.spec ?? {}
   const fallback = fallbackCtaLine(input.chinese === true)
-  const cta = trimmed(spec.cta) || trimmed(input.title) || fallback
+  const endTitle = trimmed(input.title)
+  const cta = trimmed(spec.cta) || endTitle || fallback
   const contact = trimmed(spec.contact)
   const brandName = trimmed(spec.brandName)
   const logoFile = trimmed(input.logoFile)
@@ -429,7 +446,7 @@ export function resolveEndCard(input: {
     brandName,
     logoFile,
     monogram: firstGlyph(brandName || cta),
-    fallbackCta: cta === fallback && !trimmed(spec.cta) && !trimmed(input.title),
+    fallbackCta: cta === fallback && !trimmed(spec.cta) && !endTitle,
   }
 }
 
@@ -439,11 +456,10 @@ function endingOf(props: Record<string, unknown>): EndingKind {
   return 'none'
 }
 
-function endTitleOf(props: Record<string, unknown>): string | null {
+/** Postcard end.title for the action button; list revealTitle is not used here. */
+function endButtonTitleOf(props: Record<string, unknown>): string | null {
   const end = asRecord(props.end)
-  const title = end ? trimmed(end.title) : null
-  if (title) return title
-  return trimmed(props.revealTitle)
+  return end ? trimmed(end.title) : null
 }
 
 function isSpec<T extends object>(value: false | T | undefined): value is T {
@@ -480,10 +496,10 @@ export function resolveFramePlan(template: string, props: Record<string, unknown
   const hook = hookActive(template, frame)
     ? resolveHook({ lines: sourceLines(template, props), spec: specOfHook(frame), chinese })
     : null
-  const endCard = endCardActive(template, frame, ending)
+  const endCard = endCardActive(template, frame, ending, props)
     ? resolveEndCard({
         spec: specOfEnd(frame),
-        title: endTitleOf(props),
+        title: endButtonTitleOf(props),
         logoFile: typeof props.logoFile === 'string' ? props.logoFile : null,
         chinese,
       })
@@ -512,11 +528,11 @@ export function extraCaptionLines(template: string, props: Record<string, unknow
     pushSpec(bits, spec?.stat)
     pushSpec(bits, spec?.question)
   }
-  if (endCardActive(template, frame, ending)) {
+  if (endCardActive(template, frame, ending, props)) {
     const spec = specOfEnd(frame)
     const resolved = resolveEndCard({
       spec,
-      title: endTitleOf(props),
+      title: endButtonTitleOf(props),
       logoFile: typeof props.logoFile === 'string' ? props.logoFile : null,
       chinese,
     })
@@ -535,10 +551,13 @@ export function brandColorOf(props: Record<string, unknown>): string {
 }
 
 /** Frame windows for an opt-in overlay. The two windows do not overlap. */
-export function overlayWindows(totalFrames: number): { hookFrames: number; endFrom: number; endFrames: number } {
+export function overlayWindows(
+  totalFrames: number,
+  endWindowFrames: number = END_WINDOW_FRAMES,
+): { hookFrames: number; endFrom: number; endFrames: number } {
   const total = Math.max(0, Math.floor(totalFrames))
   const hookFrames = Math.min(HOOK_WINDOW_FRAMES, total)
-  const endFrames = Math.min(END_WINDOW_FRAMES, Math.max(0, total - hookFrames))
+  const endFrames = Math.min(endWindowFrames, Math.max(0, total - hookFrames))
   return { hookFrames, endFrom: total - endFrames, endFrames }
 }
 

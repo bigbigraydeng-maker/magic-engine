@@ -18,6 +18,7 @@ import {
   HOOK_BEATS,
   ITEM_BEATS,
   LOGO_BEATS,
+  LIST_PRICE_TAIL_MAX_FRAMES,
   REVEAL_BEATS,
   SYNC_SHIFT_FRAMES,
 } from '../src/timing.ts'
@@ -411,7 +412,7 @@ describe('beats', () => {
   })
 
   test('too few beats for the item count is rejected', () => {
-    const props = withItems(4, grid(20))
+    const props = withItems(4, grid(17))
     assert.throws(
       () => parseListReelProps(props),
       (err) => {
@@ -427,9 +428,9 @@ describe('beats', () => {
 
   test('an ending beat above 90 seconds is rejected', () => {
     const beats = grid(30)
-    beats[20] = 95
-    for (let i = 21; i < beats.length; i++) {
-      beats[i] = 95 + (i - 20) * 0.5
+    beats[18] = 95
+    for (let i = 19; i < beats.length; i++) {
+      beats[i] = 95 + (i - 18) * 0.5
     }
     const props = withItems(4, beats)
     assert.throws(
@@ -542,8 +543,14 @@ describe('timing', () => {
     assert.equal(timing.hookFrames, 67)
     assert.deepEqual(timing.itemFrom, [67, 97, 127, 157])
     assert.equal(timing.revealFrom, 187)
-    assert.equal(timing.totalFrames, 307)
-    assert.equal(timing.logoFrom, 277)
+    assert.equal(timing.totalFrames, 277)
+    assert.equal(timing.logoFrom, 247)
+  })
+
+  test('list price tail never exceeds three seconds on the beat grid', () => {
+    const beats = Array.from({ length: 40 }, (_, i) => i * 2)
+    const timing = computeTiming(beats, 4)
+    assert.ok(timing.totalFrames - timing.revealFrom <= LIST_PRICE_TAIL_MAX_FRAMES)
   })
 
   test('the logo appears only during the last LOGO_BEATS beats', () => {
@@ -557,14 +564,14 @@ describe('timing', () => {
     const beats = grid(30)
     const timing = computeTiming(beats, 3)
     assert.equal(timing.itemFrom.length, 3)
-    assert.equal(timing.totalFrames, Math.round(beats[2 * 3 + 12] * 30) + 1)
+    assert.equal(timing.totalFrames, Math.round(beats[2 * 3 + HOOK_BEATS + REVEAL_BEATS] * 30) + 1)
   })
 
   test('seven items produce seven item slots', () => {
     const beats = grid(30)
     const timing = computeTiming(beats, 7)
     assert.equal(timing.itemFrom.length, 7)
-    assert.equal(timing.totalFrames, Math.round(beats[2 * 7 + 12] * 30) + 1)
+    assert.equal(timing.totalFrames, Math.round(beats[2 * 7 + HOOK_BEATS + REVEAL_BEATS] * 30) + 1)
   })
 
   test('too few beats throws', () => {
@@ -582,7 +589,7 @@ describe('timing', () => {
     assert.equal(FPS, 30)
     assert.equal(HOOK_BEATS, 4)
     assert.equal(ITEM_BEATS, 2)
-    assert.equal(REVEAL_BEATS, 8)
+    assert.equal(REVEAL_BEATS, 6)
     assert.equal(SYNC_SHIFT_FRAMES, 1)
   })
 

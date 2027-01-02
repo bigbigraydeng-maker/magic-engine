@@ -4,7 +4,7 @@ import { ListReel } from './ListReel'
 import { parseListReelProps } from './schema'
 import { computeTimingFromProps, FPS, WIDTH, HEIGHT } from './timing'
 import { MontageReel } from './MontageReel'
-import { parseMontageReelProps, computeMontageTiming } from './montage'
+import { parseMontageReelProps, computeMontageTiming, enrichTestimonialMontage } from './montage'
 import { DataCardReel } from './DataCardReel'
 import { parseDataCardProps, computeDataCardTiming } from './datacard'
 import { PostcardReel } from './PostcardReel'
@@ -25,7 +25,7 @@ const calculateMetadata: CalculateMetadataFunction<Record<string, unknown>> = ({
 }
 
 const calculateMontageMetadata: CalculateMetadataFunction<Record<string, unknown>> = ({ props }) => {
-  const parsed = parseMontageReelProps(templateProps(props))
+  const parsed = enrichTestimonialMontage(parseMontageReelProps(templateProps(props)))
   return canvasMeta(props, computeMontageTiming(parsed).totalFrames)
 }
 

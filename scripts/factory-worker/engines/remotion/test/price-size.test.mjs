@@ -1,12 +1,19 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { captionFontSizeFor, dateLineFontSizeFor, footnoteFontSizeFor, priceFontSizeFor } from '../src/priceSize.ts'
+import { captionFontSizeFor, dateLineFontSizeFor, footnoteFontSizeFor, priceFontSizeFor, priceFontSizeForWidth } from '../src/priceSize.ts'
 
 test('legacy (non-fit) sizing is unchanged: 9 chars or fewer keep the base size', () => {
   assert.equal(priceFontSizeFor('AB$', 3480, false), 170)
   assert.equal(priceFontSizeFor('$', 4999, false), 170)
   assert.equal(priceFontSizeFor('AB$', 10899, false), 146)
   assert.equal(priceFontSizeFor('AB$', 1234567, false), Math.floor(146 * (9 / 12)))
+})
+
+test('side-sky band fits NZ$2,699 inside a 210px rail', () => {
+  const px = priceFontSizeForWidth('NZ$', 2699, 210)
+  assert.ok(px >= 30 && px < 80, String(px))
+  const wide = priceFontSizeForWidth('NZ$', 2699, 420)
+  assert.ok(wide > px)
 })
 
 test('fit sizing shrinks 8-character prices so the box stays inside the safe width', () => {

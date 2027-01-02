@@ -260,13 +260,30 @@ describe('template switches', () => {
     assert.equal(endCardActive('postcard', { endCard: { cta: '了解更多' } }, 'price'), true)
   })
 
+  test('list price tail end card uses channel cta or Learn more, not revealTitle', () => {
+    const list = JSON.parse(fs.readFileSync(new URL('../examples/sydney-apartment.props.json', import.meta.url), 'utf8'))
+    const plan = resolveFramePlan('list', list)
+    assert.equal(plan.endCard?.cta, FALLBACK_CTA)
+    assert.notEqual(plan.endCard?.cta, list.revealTitle)
+    const withChannel = resolveFramePlan('list', {
+      ...list,
+      frame: { endCard: { cta: 'Book now' } },
+    })
+    assert.equal(withChannel.endCard?.cta, 'Book now')
+  })
+
   test('list, montage, datacard and atmosphere stay off until a frame object opts in', () => {
-    for (const template of ['list', 'montage', 'datacard', 'atmosphere']) {
+    for (const template of ['datacard', 'atmosphere']) {
       assert.equal(hookActive(template, undefined), false)
       assert.equal(hookActive(template, { hook: {} }), true)
       assert.equal(endCardActive(template, undefined, 'none'), false)
       assert.equal(endCardActive(template, { endCard: {} }, 'price'), true)
     }
+    assert.equal(hookActive('montage', undefined), false)
+    assert.equal(endCardActive('montage', undefined, 'none'), false)
+    assert.equal(endCardActive('montage', undefined, 'none', { voiceover: { file: 'vo/x.mp3' } }), true)
+    assert.equal(endCardActive('list', undefined, 'price'), true)
+    assert.equal(endCardActive('list', { endCard: false }, 'price'), false)
   })
 
   test('a postcard plan uses the hook lines and the end title, with no invented caption lines', () => {
@@ -332,6 +349,7 @@ describe('overlay windows', () => {
     const windows = overlayWindows(30 * 15)
     assert.equal(windows.hookFrames, 60)
     assert.equal(windows.endFrames, 75)
+    assert.equal(overlayWindows(30 * 15, 60).endFrames, 60)
     assert.ok(windows.endFrom >= windows.hookFrames)
   })
 })

@@ -1,4 +1,23 @@
 /** Price font size (px) for the price card. Long price strings shrink so the box stays inside the safe width. */
+/** Shrink a price string until the padded red tag fits inside a pixel width (list side-sky rail). */
+export function priceFontSizeForWidth(
+  currencyPrefix: string,
+  amount: number,
+  bandWidthPx: number,
+  horizontalPadPx = 28,
+): number {
+  const text = `${currencyPrefix}${amount.toLocaleString('en-US')}`
+  const widthAtOnePx = Array.from(text).reduce((sum, ch) => {
+    if (ch === ' ' || ch === ',') return sum + 0.34
+    if (ch === '$') return sum + 0.52
+    return sum + 0.6
+  }, 0)
+  const inner = Math.max(40, bandWidthPx - horizontalPadPx)
+  const fit = Math.floor(inner / widthAtOnePx)
+  const ceiling = priceFontSizeFor(currencyPrefix, amount, true)
+  return Math.max(30, Math.min(ceiling, fit))
+}
+
 export function priceFontSizeFor(currencyPrefix: string, amount: number, fit: boolean): number {
   // 9 chars or fewer keep the base size (legacy); with `fit` (list reels) 8 chars already shrink slightly so the
   // padded box stays within 900px (an 8-character price at 170px measured ~945px wide).
