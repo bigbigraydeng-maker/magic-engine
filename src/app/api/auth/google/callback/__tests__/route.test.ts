@@ -201,14 +201,14 @@ describe('狄仁杰 2026-08-11 攻击验证 — admin/wizard flow 必须验证�
 })
 
 describe('GET /api/auth/google/callback', () => {
-  describe('GSC dual-write (unchanged behaviour)', () => {
-    it('writes a platform_oauth_connections row for google_gsc', async () => {
+  describe('GSC grant', () => {
+    it('stores the grant through storeTokens — the callback writes no google_gsc row of its own', async () => {
       await GET(makeRequest({ code: 'auth-code', state: 'sig.state' }))
 
-      const gscRow = mocks.upsertCalls.find(
-        (c) => c.table === 'platform_oauth_connections' && (c.row as { provider: string }).provider === 'google_gsc',
-      )
-      expect(gscRow).toBeDefined()
+      expect(mocks.storeTokens).toHaveBeenCalledWith(CLIENT_ID, TOKEN_RESPONSE, 'owner@example.com')
+      expect(
+        mocks.upsertCalls.some((c) => (c.row as { provider?: string }).provider === 'google_gsc'),
+      ).toBe(false)
     })
 
     it('writes a connected client_connectors row for anchor=gsc', async () => {
@@ -350,13 +350,10 @@ describe('GET /api/auth/google/callback', () => {
       // The GSC side of this same OAuth callback (already executed earlier in
       // the handler) is completely independent — a GA4 Admin API outage must
       // not degrade the GSC connection this same request just saved.
-      const gscTokenRow = mocks.upsertCalls.find(
-        (c) => c.table === 'platform_oauth_connections' && (c.row as { provider: string }).provider === 'google_gsc',
-      )
       const gscConnectorRow = mocks.upsertCalls.find(
         (c) => c.table === 'client_connectors' && (c.row as { anchor: string }).anchor === 'gsc',
       )
-      expect(gscTokenRow).toBeDefined()
+      expect(mocks.storeTokens).toHaveBeenCalled()
       expect(gscConnectorRow).toBeDefined()
     })
 
@@ -528,9 +525,7 @@ describe('GET /api/auth/google/callback', () => {
       // 整条授权仍标 success（GSC/GA4 已经写好）
       expect(res.headers.get('location')).toContain('oauth=success')
       // GSC 授权照常落
-      expect(mocks.upsertCalls.some(
-        (c) => c.table === 'platform_oauth_connections' && (c.row as { provider: string }).provider === 'google_gsc',
-      )).toBe(true)
+      expect(mocks.storeTokens).toHaveBeenCalled()
       // GA4 授权照常落
       expect(mocks.upsertCalls.some(
         (c) => c.table === 'platform_oauth_connections' && (c.row as { provider: string }).provider === 'google_ga4',

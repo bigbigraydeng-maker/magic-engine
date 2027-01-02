@@ -9,6 +9,7 @@
 
 import type { Metadata } from 'next'
 import { supabaseAdmin } from '@/lib/supabase'
+import { getConnectedGoogleEmail } from '@/lib/google-oauth/client'
 import ConnectScreen from './connect-screen'
 
 export const metadata: Metadata = {
@@ -60,17 +61,13 @@ export default async function ConnectPage({ params, searchParams }: Props) {
 
   if (!client) return <InvalidLink />
 
-  const { data: tokenRow } = await supabaseAdmin
-    .from('google_oauth_tokens')
-    .select('google_email')
-    .eq('client_id', clientId)
-    .maybeSingle<{ google_email: string | null }>()
+  const connectedEmail = await getConnectedGoogleEmail(clientId)
 
   return (
     <ConnectScreen
       clientId={clientId}
       clientName={client.name}
-      connectedEmail={tokenRow?.google_email ?? null}
+      connectedEmail={connectedEmail}
       oauthStatus={toOAuthStatus(searchParams.oauth)}
     />
   )
